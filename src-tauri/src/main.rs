@@ -121,8 +121,8 @@ fn engine_install(st: tauri::State<AppState>, backend: String, on_event: Channel
     let say = |stage: &str, done: u64, total: u64| { let _ = on_event.send(InstallEvent { stage: stage.into(), done, total }); };
     say("check", 0, 0);
     snugbolt_runtime::applog::info(&format!("engine install: backend {chosen:?} (GPU: {})", hw.gpu_name.as_deref().unwrap_or("none detected")));
-    let (tag, assets) = install::latest_release().map_err(|e| { snugbolt_runtime::applog::error(&format!("engine install: {e}")); e })?;
-    let (main, rt) = install::pick_windows_assets(&assets, chosen).ok_or("No matching llama.cpp build was found for this PC. You can point Snugbolt at your own llama-server in Settings.")?;
+    let (tag, main, rt, chosen) = install::find_build(chosen).map_err(|e| { snugbolt_runtime::applog::error(&format!("engine install: {e}")); e })?;
+    snugbolt_runtime::applog::info(&format!("engine install: using {tag} ({chosen:?}): {}", main.name));
     let dest = st.data_dir.join("engine").join(format!("{tag}-{chosen:?}").to_lowercase());
     let tmp = st.data_dir.join("engine").join("download");
     std::fs::create_dir_all(&tmp).map_err(err)?;

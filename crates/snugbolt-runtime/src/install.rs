@@ -48,7 +48,7 @@ pub fn pick_windows_assets(assets: &[Asset], backend: Backend) -> Option<(Asset,
     let engine = assets
         .iter()
         .filter(|a| is_zip_for_windows(&a.name.to_lowercase()) && !a.name.to_lowercase().starts_with("cudart"))
-        .filter(|a| a.name.to_lowercase().contains(keyword))
+        .filter(|a| { let n = a.name.to_lowercase(); n.contains(keyword) || (backend == Backend::Cpu && n.contains("-avx2-")) })
         // Prefer the newest CUDA 12.x build (works with a wide range of drivers).
         .max_by_key(|a| (a.name.contains("12."), a.name.clone()))?
         .clone();
@@ -76,6 +76,55 @@ pub fn latest_release() -> Result<(String, Vec<Asset>), String> {
             Ok((tag.clone(), assets_from_scheme(&tag)))
         }
     }
+}
+
+fn parse_assets(v: &serde_json::Value) -> Vec<Asset> {
+    v.get("assets")
+        .and_then(|a| a.as_array())
+        .map(|a| a.iter().filter_map(|x| Some(Asset { name: x.get("name")?.as_str()?.to_string(), url: x.get("browser_download_url")?.as_str()?.to_string(), size: x.get("size")?.as_u64()? })).collect())
+        .unwrap_or_default()
+}
+
+/// Choose from a list of releases (newest first): the newest one that has a Windows build for this backend.
+/// llama.cpp publishes a release first and uploads its Windows files minutes later, so the very newest
+/// release can have none yet. If no release has the wanted GPU build, the CPU build is used.
+pub fn choose_from_releases(releases: &[(String, Vec<Asset>)], wanted: Backend) -> Option<(String, Asset, Option<Asset>, Backend)> {
+    for b in [wanted, Backend::Cpu] {
+        for (tag, assets) in releases {
+            if let Some((m, rt)) = pick_windows_assets(assets, b) {
+                if b != Backend::Cuda || rt.is_some() {
+                    return Some((tag.clone(), m, rt, b));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The build to install: from the recent releases list, else from the newest tag's fixed file names.
+pub fn find_build(wanted: Backend) -> Result<(String, Asset, Option<Asset>, Backend), String> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases?per_page=15");
+    crate::netlog::record("Engine update check", &url);
+    let listed: Result<Vec<(String, Vec<Asset>)>, String> = crate::http()
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(20))
+        .set("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| e.to_string())
+        .and_then(|r| r.into_json::<serde_json::Value>().map_err(|e| e.to_string()))
+        .map(|v| v.as_array().map(|a| a.iter()
+            .filter(|r| !r.get("draft").and_then(|d| d.as_bool()).unwrap_or(false) && !r.get("prerelease").and_then(|d| d.as_bool()).unwrap_or(false))
+            .filter_map(|r| Some((r.get("tag_name")?.as_str()?.to_string(), parse_assets(r)))).collect()).unwrap_or_default());
+    match listed {
+        Ok(list) if !list.is_empty() => {
+            if let Some(found) = choose_from_releases(&list, wanted) { return Ok(found); }
+            crate::applog::log("WARN", &format!("no Windows build in the last {} llama.cpp releases", list.len()));
+        }
+        Ok(_) => crate::applog::log("WARN", "llama.cpp releases list was empty"),
+        Err(e) => crate::applog::log("WARN", &format!("llama.cpp releases list: {e}")),
+    }
+    let (tag, assets) = latest_release()?;
+    choose_from_releases(&[(tag, assets)], wanted).ok_or_else(|| "No llama.cpp build for Windows was found in the recent releases. Try again in a few minutes, or choose CPU in Models > Engine.".to_string())
 }
 
 fn latest_release_api() -> Result<(String, Vec<Asset>), String> {
@@ -268,6 +317,20 @@ fn search_server_binary(dir: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_newest_release_without_windows_files_is_skipped() {
+        let newest = ("b7400".to_string(), vec![a("llama-b7400-bin-ubuntu-x64.tar.gz"), a("llama-b7400-xcframework.zip")]);
+        let older = ("b7399".to_string(), ["llama-b7399-bin-win-cpu-x64.zip", "llama-b7399-bin-win-cuda-12.4-x64.zip", "cudart-llama-bin-win-cuda-12.4-x64.zip", "llama-b7399-bin-win-vulkan-x64.zip"].iter().map(|n| a(n)).collect());
+        let (tag, m, rt, b) = choose_from_releases(&[newest.clone(), older.clone()], Backend::Cuda).unwrap();
+        assert_eq!((tag.as_str(), m.name.as_str(), b), ("b7399", "llama-b7399-bin-win-cuda-12.4-x64.zip", Backend::Cuda));
+        assert!(rt.is_some());
+        // a GPU build missing everywhere: fall back to the CPU build instead of failing
+        let cpu_only = ("b7398".to_string(), vec![a("llama-b7398-bin-win-cpu-x64.zip")]);
+        let (_, m, _, b) = choose_from_releases(&[newest, cpu_only], Backend::Vulkan).unwrap();
+        assert_eq!((m.name.as_str(), b), ("llama-b7398-bin-win-cpu-x64.zip", Backend::Cpu));
+        assert_eq!(pick_windows_assets(&[a("llama-b5000-bin-win-avx2-x64.zip")], Backend::Cpu).unwrap().0.name, "llama-b5000-bin-win-avx2-x64.zip", "older CPU naming");
+    }
 
     #[test]
     fn release_page_fallback_builds_the_real_windows_names() {

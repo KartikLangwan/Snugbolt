@@ -255,7 +255,7 @@ export default function App() {
         // Settings open as their own full window: only settings, with room to read them.
         <div className="settings-overlay" role="dialog" aria-modal="true" aria-label={t("settings.title")}>
           <Suspense fallback={<div className="screen-loading"><span className="spin" /></div>}>
-            <SettingsScreen info={info} hw={hw} initialSection={settingsSection} onBack={() => setScreen("main")} onCleared={async () => { setActive({ chat: null, code: null }); setFresh((f) => ({ chat: f.chat + 1, code: f.code + 1 })); await refreshChats(); }} />
+            <SettingsScreen info={info} hw={hw} initialSection={settingsSection} onModels={() => setScreen("models")} onBack={() => setScreen("main")} onCleared={async () => { setActive({ chat: null, code: null }); setFresh((f) => ({ chat: f.chat + 1, code: f.code + 1 })); await refreshChats(); }} />
           </Suspense>
         </div>
       )}

@@ -98,7 +98,9 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact 
   const medium = bestMoe(false);
   const mediumUnc = bestMoe(true);
   const tiers = new Map<RecPick, Key>();
-  for (const [p, k] of [[light, "rec.tier.light"], [lightUnc, "rec.tier.lightUnc"], [medium, "rec.tier.medium"], [mediumUnc, "rec.tier.mediumUnc"]] as const) if (p && !tiers.has(p)) tiers.set(p, k);
+  // Three cards fit side by side: light, medium (MoE), and one uncensored choice (the medium one if it runs well).
+  const unc = mediumUnc ?? lightUnc;
+  for (const [p, k] of [[light, "rec.tier.light"], [medium, "rec.tier.medium"], [unc, unc === mediumUnc ? "rec.tier.mediumUnc" : "rec.tier.lightUnc"]] as const) if (p && !tiers.has(p)) tiers.set(p, k);
   const main = [...tiers.keys()];
   const rest = rec.picks.filter((p) => !tiers.has(p));
   const toggleVision = (repo: string) => setNoVision((cur) => { const n = new Set(cur); if (n.has(repo)) n.delete(repo); else n.add(repo); return n; });

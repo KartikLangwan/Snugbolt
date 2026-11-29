@@ -3,10 +3,10 @@ import { useEffect } from "react";
 import { backend, inWeb, type AppInfo, type NetEvent, type StorageItem, type WebStatus } from "../lib/backend";
 import { openExternal } from "../lib/external";
 import { fmtBytes } from "../components/ModelPicker";
-import { Icon } from "../lib/icons";
+import { Icon, type IconName } from "../lib/icons";
 import { LANGUAGES, type Key, type Lang } from "../i18n";
 import { DEFAULTS, setSetting, useSettings, type Settings, type Theme } from "../lib/settings";
-import type { Hardware } from "../lib/types";
+import type { EngineStatus, Hardware, LocalModel } from "../lib/types";
 import { ACCENTS } from "../lib/appearance";
 import { CloudEditor } from "./CloudEditor";
 import { McpEditor } from "./McpEditor";
@@ -22,7 +22,7 @@ type Field =
   | { kind: "text" | "password"; setting: string; label: Key; help?: Key; phase?: number }
   | { kind: "textarea"; setting: string; label: Key; help?: Key; max?: number; phase?: undefined };
 
-interface Section { id: string; title: Key; group: Key; fields?: Field[]; special?: "privacy" | "shortcuts" | "advanced" | "hardware" | "diagnostics" | "personas" | "memory" | "mcp" | "cloud" | "accent" | "hf" | "storage" | "about" | "web" }
+interface Section { id: string; title: Key; group: Key; fields?: Field[]; special?: "privacy" | "shortcuts" | "advanced" | "hardware" | "diagnostics" | "personas" | "memory" | "mcp" | "cloud" | "accent" | "hf" | "storage" | "about" | "web" | "engine" }
 
 const SECTIONS: Section[] = [
   { id: "general", title: "settings.general", group: "sg.basics", fields: [
@@ -30,7 +30,6 @@ const SECTIONS: Section[] = [
     { kind: "toggle", setting: "autoload", label: "set.autoload" },
     { kind: "toggle", setting: "updateCheck", label: "set.updateCheck", help: "set.updateCheck.help" },
     { kind: "toggle", setting: "startup", label: "set.startup", help: "set.startup.help" },
-    { kind: "toggle", setting: "tray", label: "set.tray", phase: 6 },
   ] },
   { id: "appearance", title: "settings.appearance", group: "sg.basics", special: "accent", fields: [
     { kind: "select", setting: "theme", label: "set.theme", options: [{ value: "system", label: "set.theme.system", tr: true }, { value: "light", label: "set.theme.light", tr: true }, { value: "dark", label: "set.theme.dark", tr: true }] },
@@ -39,11 +38,11 @@ const SECTIONS: Section[] = [
     { kind: "toggle", setting: "reduceMotion", label: "set.reduceMotion", help: "set.reduceMotion.help" },
     { kind: "toggle", setting: "highContrast", label: "set.highContrast" },
   ] },
-  { id: "models", title: "settings.models", group: "sg.ai", fields: [
+  { id: "models", title: "settings.models", group: "sg.ai", special: "engine", fields: [
+    { kind: "select", setting: "idleUnload", label: "set.idleUnload", help: "set.idleUnload.help", options: [["0", "idle.never"], ["5", "idle.5"], ["10", "idle.10"], ["15", "idle.15"], ["30", "idle.30"], ["60", "idle.60"]].map(([value, label]) => ({ value, label, tr: true })) },
     { kind: "number", setting: "context", label: "set.context", help: "set.context.help", step: 1024, min: 1024, max: 131072 },
-    { kind: "number", setting: "threads", label: "set.threads", min: 0, max: 128 },
-    { kind: "toggle", setting: "flash", label: "set.flash" },
-    { kind: "number", setting: "idleUnload", label: "set.idleUnload", min: 0, max: 1440 },
+    { kind: "number", setting: "threads", label: "set.threads", help: "set.threads.help", min: 0, max: 128 },
+    { kind: "toggle", setting: "flash", label: "set.flash", help: "set.flash.help" },
   ] },
   { id: "chat", title: "settings.chat", group: "sg.ai", fields: [
     { kind: "number", setting: "temperature", label: "set.temperature", step: 0.1, min: 0, max: 2 },
@@ -61,7 +60,6 @@ const SECTIONS: Section[] = [
     { kind: "toggle", setting: "webSearch", label: "set.searchEnabled" },
     { kind: "select", setting: "searchEngine", label: "set.searchEngine", help: "set.searchEngine.help", options: [{ value: "exa", label: "set.searchEngine.exa", tr: true }, { value: "duckduckgo", label: "DuckDuckGo" }] },
   ] },
-  { id: "hf", title: "settings.hf", group: "sg.connections", special: "hf" },
   { id: "mcp", title: "settings.mcp", group: "sg.connections", special: "mcp" },
   { id: "web", title: "settings.web", group: "sg.connections", special: "web" },
   { id: "code", title: "settings.code", group: "sg.code", fields: [
@@ -77,6 +75,12 @@ const SECTIONS: Section[] = [
   { id: "diagnostics", title: "settings.diagnostics", group: "sg.system", special: "diagnostics" },
   { id: "advanced", title: "settings.about", group: "sg.system", special: "about" },
 ];
+
+/** One icon per section, shown in the list and above the page. */
+const SECTION_ICON: Record<string, IconName> = {
+  general: "settings", appearance: "eye", models: "cpu", chat: "chat", personas: "edit", memory: "pin", api: "globe", search: "search",
+  mcp: "command", web: "send", code: "code", privacy: "shield", storage: "folderOpen", hardware: "bolt", shortcuts: "terminal", diagnostics: "alert", advanced: "dot",
+};
 
 /** Sections that work when Snugbolt is opened in a browser (the rest need the desktop app). */
 const WEB_SECTIONS = ["general", "appearance", "chat", "personas", "memory", "privacy", "shortcuts", "advanced"];
@@ -121,6 +125,55 @@ function MemoryEditor() {
         <input style={{ flex: 1 }} value={draft} maxLength={200} placeholder={t("memory.placeholder")} aria-label={t("memory.placeholder")} onChange={(e) => setDraft(e.target.value)} />
         <button className="btn-primary" type="submit" disabled={!draft.trim()}>{t("memory.add")}</button>
       </form>
+    </>
+  );
+}
+
+/** AI & Models: the engine, your models (import, library) and the Hugging Face token, all in one place. */
+function EnginePane({ onModels }: { onModels: () => void }) {
+  const t = useT();
+  const [eng, setEng] = useState<EngineStatus | null>(null);
+  const [models, setModels] = useState<LocalModel[]>([]);
+  const [choice, setChoice] = useState("auto");
+  const [prog, setProg] = useState<string | null>(null);
+  const [err, setErr] = useState("");
+  const load = () => { void backend.engineStatus().then(setEng).catch(() => {}); void backend.listModels().then(setModels).catch(() => {}); };
+  useEffect(load, []);
+  const install = async () => {
+    setErr(""); setProg(t("models.installing"));
+    try {
+      if (eng?.running) await backend.unloadModel();
+      await backend.engineInstall(choice, (e) => setProg(`${t("models.installing")} ${e.total > 1 ? Math.round((e.done / e.total) * 100) + "%" : ""}`));
+      toast.ok(t("setup.done"));
+    } catch (e) { setErr(String(e)); }
+    setProg(null); load();
+  };
+  const importFile = async () => {
+    try { const f = await backend.pickGguf(); if (f) { await backend.importModel(f); toast.ok(t("models.imported.ok2")); load(); } } catch (e) { toast.error(String(e)); }
+  };
+  return (
+    <>
+      <div className="set-card">
+        <div className="sc-head"><Icon name="bolt" size={18} /><div><div className="label">{t("models.engine")}</div><div className="help">{eng ? (eng.installed ? t("models.engine.ready", { v: eng.version ?? "" }) : t("models.engine.missing")) : "…"}</div></div>
+          {eng?.installed && <span className="pill ok">{t("setup.done")}</span>}</div>
+        <div className="sc-row">
+          <select value={choice} onChange={(e) => setChoice(e.target.value)} disabled={prog !== null} aria-label={t("models.engine.backend")}>
+            <option value="auto">{t("models.engine.auto")}</option><option value="cuda">CUDA (NVIDIA)</option><option value="vulkan">Vulkan (AMD / Intel)</option><option value="cpu">CPU</option>
+          </select>
+          <button className="btn-primary" disabled={prog !== null} onClick={() => void install()}>{prog !== null ? <><span className="spin" />{prog}</> : <><Icon name="download" size={15} />{eng?.installed ? t("models.engine.reinstall") : t("setup.install")}</>}</button>
+          {prog !== null && <button className="btn" onClick={() => void backend.cancelInstall()}>{t("rec.cancel")}</button>}
+        </div>
+        {err && <div className="err-inline">{err}</div>}
+      </div>
+      <div className="set-card">
+        <div className="sc-head"><Icon name="cpu" size={18} /><div><div className="label">{t("settings.yourModels")}</div><div className="help">{t("settings.yourModels.help", { n: models.length })}</div></div></div>
+        <div className="sc-row">
+          <button className="btn-primary" onClick={() => void importFile()}><Icon name="plus" size={15} />{t("models.import")}</button>
+          <button className="btn" onClick={onModels}><Icon name="search" size={15} />{t("settings.openLibrary")}</button>
+        </div>
+      </div>
+      <div className="set-card"><HfTokenEditor /></div>
+      <h3>{t("settings.modelBehaviour")}</h3>
     </>
   );
 }
@@ -250,7 +303,7 @@ function Diagnostics() {
   );
 }
 
-export function SettingsScreen({ info, hw, initialSection, onBack, onCleared }: { info: AppInfo | null; hw: Hardware | null; initialSection?: string; onBack: () => void; onCleared: () => void | Promise<void> }) {
+export function SettingsScreen({ info, hw, initialSection, onBack, onCleared, onModels }: { info: AppInfo | null; hw: Hardware | null; initialSection?: string; onBack: () => void; onCleared: () => void | Promise<void>; onModels: () => void }) {
   const t = useT();
   const s = useSettings();
   const [active, setActive] = useState(initialSection || "general");
@@ -327,7 +380,7 @@ export function SettingsScreen({ info, hw, initialSection, onBack, onCleared }: 
           {visible.map((sec, i) => (
             <div key={sec.id} className="nav-entry">
               {(i === 0 || visible[i - 1].group !== sec.group) && <div className="nav-group">{t(sec.group)}</div>}
-              <button className={"nav-item" + (section?.id === sec.id ? " active" : "")} onClick={() => setActive(sec.id)}>{t(sec.title)}</button>
+              <button className={"nav-item" + (section?.id === sec.id ? " active" : "")} onClick={() => setActive(sec.id)}><Icon name={SECTION_ICON[sec.id] ?? "dot"} size={16} />{t(sec.title)}</button>
             </div>
           ))}
         </nav>
@@ -335,7 +388,8 @@ export function SettingsScreen({ info, hw, initialSection, onBack, onCleared }: 
           {section && (
             <div className="settings-pane" key={section.id}>
               <div className="sp-kicker">{t(section.group)}</div>
-              <h2>{t(section.title)}</h2>
+              <h2><span className="sp-icon"><Icon name={SECTION_ICON[section.id] ?? "dot"} size={20} /></span>{t(section.title)}</h2>
+              {section.special === "engine" && <EnginePane onModels={onModels} />}
               {section.fields?.map(renderField)}
               {section.special === "privacy" && (
                 <>

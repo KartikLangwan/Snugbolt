@@ -35,8 +35,8 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.4.0' }}
-          name: Snugbolt ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.4.0' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', '1.4.1') }}
+          name: Snugbolt ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', '1.4.1') }}
           generate_release_notes: false
           body: |
             ## Snugbolt - Fast AI that stays home.
@@ -46,7 +46,9 @@ jobs:
             - `Snugbolt_*_x64-setup.exe`: installer
             - `Snugbolt-portable.zip`: no install, all data stays next to the app
 
-            **New in 1.4**
+            **New in 1.4.1:** the engine installs even when the newest llama.cpp release has no Windows files yet (it uses the newest one that has them, and falls back to CPU), a clearer first-run screen (3 models, "I have my own model", engine-only install), Settings rebuilt with icons and one AI & Models page.
+
+            **In 1.4**
             - New owl look, calmer low-glare light and dark themes, Settings in their own window
             - Tool calling that small models handle: forgiving names and arguments, tool calls written as text are understood
             - Quick tool check when a model is first loaded or imported, with a good / weak / no-tools badge

@@ -1,6 +1,6 @@
 [package]
 name = "snugbolt"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2021"
 description = "Snugbolt: fast AI that stays home."
 publish = false

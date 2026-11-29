@@ -4396,7 +4396,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "snugbolt"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "base64 0.22.1",
  "dunce",
@@ -4413,7 +4413,7 @@ dependencies = [
 
 [[package]]
 name = "snugbolt-core"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "dunce",
  "rusqlite",
@@ -4426,7 +4426,7 @@ dependencies = [
 
 [[package]]
 name = "snugbolt-runtime"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "base64 0.22.1",
  "boa_engine",
