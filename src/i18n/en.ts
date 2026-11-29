@@ -566,6 +566,7 @@ export const en = {
   "models.confirmRemove": "Remove this model from the list? The file stays where it is.",
   "rec.installed": "Installed",
   "rec.use": "Use this model",
+  "progress.left": "{t} left",
 } as const;
 
 export type Key = keyof typeof en;

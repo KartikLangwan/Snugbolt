@@ -18,6 +18,8 @@ await p.click(".setup .btn-primary");
 await p.waitForSelector(".setup .install-inline .spin");
 ok((await p.locator(".welcome, .page-screen").count()) === 0, "Install engine does not open the model catalog or the welcome screen");
 ok(/Checking|Downloading|Installing/.test(await p.locator(".setup .install-inline").innerText()), "the install shows what it is doing");
+await p.waitForSelector("[data-testid=progress-details]", { timeout: 5000 });
+ok(/%/.test(await p.locator("[data-testid=progress-details]").innerText()), "the install shows a percentage with sizes, speed and time left");
 await p.keyboard.press("Control+4");
 await p.waitForSelector(".settings-overlay");
 await p.click(".nav-item:has-text('AI & Models')");

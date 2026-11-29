@@ -182,7 +182,7 @@ export const backend = {
   diagnostics: (): Promise<string> => (live ? invoke("diagnostics") : mock.diagnostics()),
   netLog: (): Promise<NetEvent[]> => (live ? invoke("net_log") : mock.netLog()),
   clearNetLog: (): Promise<void> => (live ? invoke("clear_net_log") : mock.clearNetLog()),
-  updateInstall: (url: string, size: number): Promise<void> => invoke("update_install", { url, size }),
+  updateInstall: (url: string, size: number, on: (e: InstallEvent) => void): Promise<void> => invoke("update_install", { url, size, onEvent: chan(on) }),
   launchedAtLogin: (): Promise<boolean> => (inTauri ? invoke("launched_at_login") : Promise.resolve(false)),
   autostartSet: (on: boolean): Promise<void> => (inTauri ? invoke("autostart_set", { on }) : Promise.resolve()),
   checkUpdate: (): Promise<UpdateInfo | null> => (live ? invoke("check_update") : mock.checkUpdate()),

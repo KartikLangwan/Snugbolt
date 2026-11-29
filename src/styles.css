@@ -645,3 +645,4 @@ body.resizing { cursor: col-resize; user-select: none; }
 .sc-head > div { flex: 1; }
 .sc-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
 .rc-meta { flex-wrap: wrap; row-gap: 6px; } .rc-meta .muted { white-space: nowrap; }
+.progress-details { font-size: 12px; margin-top: 6px; }

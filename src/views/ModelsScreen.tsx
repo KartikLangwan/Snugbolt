@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { fitUi, fmtBytes } from "../components/ModelPicker";
 import { EngineCard } from "../components/EngineInstall";
 import { ModelList, isUncensored } from "../components/ModelList";
+import { ProgressDetails } from "../components/ProgressDetails";
 import { Recommended } from "../components/Recommended";
 import { backend, type Fit } from "../lib/backend";
 import { cancelDownload, downloadModel, useEngineStore } from "../lib/engineStore";
@@ -102,6 +103,7 @@ export function ModelsScreen(p: Props) {
                           : have ? <span className="pill ok"><Icon name="check" size={13} />{t("models.installed")}</span>
                           : <button className="btn-primary sm" onClick={() => void download(r.id, f.name)}><Icon name="download" size={14} />{t("models.download")}</button>}
                         {running && <div className="bar full"><i style={{ width: pct(e) + "%" }} /></div>}
+                        {running && <div className="full"><ProgressDetails done={e.done} total={e.total} rate={e.rate} /></div>}
                         {e?.state === "error" && <div className="err-inline full">{e.error}</div>}
                       </div>
                     );

@@ -6,6 +6,7 @@ import { downloadModel, getEngineState, installEngine, refresh, useEngineStore }
 import { cleanError, toast } from "../lib/toast";
 import type { RecommendResult, RecPick } from "../lib/types";
 import { useT } from "../lib/useT";
+import { ProgressDetails } from "./ProgressDetails";
 import { fitUi } from "./ModelPicker";
 import type { Key } from "../i18n";
 
@@ -82,6 +83,7 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact 
           })}
         </ol>
         {progress && progress.total > 1 && !failed && <div className="bar"><i style={{ width: pct + "%" }} /></div>}
+        {progress && !failed && progress.stage !== "load" && progress.stage !== "done" && <ProgressDetails done={progress.done} total={progress.total} rate={progress.rate} />}
         {failed && <div className="err-inline"><b>{t("setup.failed")}</b><div>{failed}</div></div>}
         <div className="row gap" style={{ justifyContent: "flex-start", marginTop: 12 }}>
           {failed && <button className="btn-primary" onClick={() => void start(running)}>{t("setup.resume")}</button>}

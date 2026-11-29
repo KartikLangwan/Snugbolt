@@ -2,7 +2,7 @@
 import type { DownloadEvent, InstallEvent, RecPick } from "./types";
 
 export type SetupStage = "engine" | "model" | "vision" | "load" | "done";
-export interface SetupProgress { stage: SetupStage; done: number; total: number }
+export interface SetupProgress { stage: SetupStage; done: number; total: number; rate?: number }
 
 export interface SetupApi {
   /** Asks the app (not the screen that started the setup) whether the engine is installed right now. */
@@ -32,16 +32,16 @@ export async function runSetup(pick: RecPick, engineInstalled: boolean, api: Set
   if (!engineInstalled && api.engineInstalled) engineInstalled = await api.engineInstalled();
   if (!engineInstalled) {
     onProgress({ stage: "engine", done: 0, total: 0 });
-    await api.engineInstall((e) => onProgress({ stage: "engine", done: e.done, total: e.total }));
+    await api.engineInstall((e) => onProgress({ stage: "engine", done: e.done, total: e.total, rate: e.rate }));
   }
   check();
   onProgress({ stage: "model", done: 0, total: pick.size_bytes });
   const name = savedName(pick);
-  await api.downloadModel(pick.repo, pick.file, (e) => onProgress({ stage: "model", done: e.done, total: e.total || pick.size_bytes }), name === pick.file ? undefined : name);
+  await api.downloadModel(pick.repo, pick.file, (e) => onProgress({ stage: "model", done: e.done, total: e.total || pick.size_bytes, rate: e.rate }), name === pick.file ? undefined : name);
   check();
   if (pick.mmproj) {
     onProgress({ stage: "vision", done: 0, total: pick.mmproj.size });
-    await api.downloadModel(pick.repo, pick.mmproj.name, (e) => onProgress({ stage: "vision", done: e.done, total: e.total || pick.mmproj!.size }), mmprojName(name));
+    await api.downloadModel(pick.repo, pick.mmproj.name, (e) => onProgress({ stage: "vision", done: e.done, total: e.total || pick.mmproj!.size, rate: e.rate }), mmprojName(name));
     check();
   }
   onProgress({ stage: "load", done: 0, total: 0 });

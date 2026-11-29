@@ -568,4 +568,5 @@ export const hi: Record<Key, string> = {
   "models.confirmRemove": "इस मॉडल को लिस्ट से हटा दें? फ़ाइल जहाँ है वहीं रहेगी।",
   "rec.installed": "इंस्टॉल है",
   "rec.use": "यह मॉडल इस्तेमाल करें",
+  "progress.left": "{t} बाकी",
 };

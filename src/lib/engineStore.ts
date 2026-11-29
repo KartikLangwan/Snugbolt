@@ -4,6 +4,7 @@
 import { useSyncExternalStore } from "react";
 import { backend } from "./backend";
 import { toast, cleanError } from "./toast";
+import { Rate } from "./progress";
 import type { DownloadEvent, EngineStatus, InstallEvent, LocalModel } from "./types";
 
 export const EMPTY_ENGINE: EngineStatus = { installed: false, version: null, running: false, model: null, loading: false, load_ms: 0 };
@@ -52,6 +53,8 @@ export function refresh(): Promise<void> {
 }
 
 /** Download + unpack the engine. Resolves true when it is installed afterwards. */
+const installRate = new Rate();
+const dlRates = new Map<string, Rate>();
 let running: Promise<boolean> | null = null;
 export function installEngine(choice = "auto", onEvent?: (e: InstallEvent) => void): Promise<boolean> {
   if (running) return running; // one install at a time: a second start joins the running one
@@ -61,11 +64,15 @@ export function installEngine(choice = "auto", onEvent?: (e: InstallEvent) => vo
 }
 
 async function doInstall(choice: string, onEvent?: (e: InstallEvent) => void): Promise<boolean> {
+  installRate.reset();
   set({ install: { stage: "check", done: 0, total: 0 }, installError: "" });
   onEvent?.(state.install!);
   let ok = false;
   try {
-    await backend.engineInstall(choice, (e) => { set({ install: e }); onEvent?.(e); });
+    await backend.engineInstall(choice, (e) => {
+      const ev = { ...e, rate: e.stage === "engine" || e.stage === "runtime" ? installRate.push(e.done) : 0 };
+      set({ install: ev }); onEvent?.(ev);
+    });
     ok = true;
   } catch (e) {
     const msg = cleanError(e);
@@ -95,7 +102,10 @@ export async function uninstallEngine(): Promise<void> {
 export async function downloadModel(repo: string, file: string, saveAs?: string, onEvent?: (e: DownloadEvent) => void): Promise<string> {
   const id = `${repo}/${saveAs ?? file}`;
   try {
-    const path = await backend.downloadModel(repo, file, (e) => {
+    const rate = dlRates.get(id) ?? new Rate();
+    dlRates.set(id, rate); rate.reset();
+    const path = await backend.downloadModel(repo, file, (e0) => {
+      const e = e0.state === "running" ? { ...e0, rate: rate.push(e0.done) } : e0;
       if (e.state === "running") set({ downloads: { ...state.downloads, [id]: e } });
       onEvent?.(e);
     }, saveAs);

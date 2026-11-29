@@ -3,6 +3,7 @@ import { Icon } from "../lib/icons";
 import type { InstallEvent } from "../lib/types";
 import { useT } from "../lib/useT";
 import { useState } from "react";
+import { ProgressDetails } from "./ProgressDetails";
 
 type T = ReturnType<typeof useT>;
 
@@ -36,6 +37,7 @@ export function InstallInline({ choice = "auto", label, className = "btn-primary
         {busy && <button className="btn" onClick={() => void cancelInstall()}>{t("rec.cancel")}</button>}
       </div>
       {busy && <div className="bar"><i style={{ width: barWidth(es.install) }} /></div>}
+      {busy && es.install && es.install.stage !== "check" && <ProgressDetails done={es.install.done} total={es.install.total} rate={es.install.rate} />}
       {es.installError && !busy && <div className="err-inline"><b>{t("install.failed")}</b><div>{es.installError}</div><button className="link-btn" onClick={dismissInstallError}>{t("models.dismiss")}</button></div>}
     </div>
   );
@@ -64,6 +66,7 @@ export function EngineCard() {
         {(e.installed || e.broken) && !busy && <button className="btn" onClick={() => { if (window.confirm(t("engine.uninstall.confirm"))) void uninstallEngine(); }}><Icon name="trash" size={14} />{t("engine.uninstall")}</button>}
       </div>
       {busy && <div className="bar"><i style={{ width: barWidth(es.install) }} /></div>}
+      {busy && es.install && es.install.stage !== "check" && <ProgressDetails done={es.install.done} total={es.install.total} rate={es.install.rate} />}
       {es.installError && !busy && <div className="err-inline"><b>{t("install.failed")}</b><div>{es.installError}</div></div>}
     </div>
   );

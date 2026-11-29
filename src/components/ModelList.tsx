@@ -9,6 +9,7 @@ import { cancelDownload, deleteModel, dismissDownload, importModel, useEngineSto
 import { Icon } from "../lib/icons";
 import { toast, cleanError } from "../lib/toast";
 import { useT } from "../lib/useT";
+import { ProgressDetails } from "./ProgressDetails";
 
 /** Community builds with the refusal behaviour removed are named "abliterated", "uncensored" or "heretic". */
 export const isUncensored = (id: string) => /abliterat|uncensor|heretic/i.test(id);
@@ -72,6 +73,7 @@ export function DownloadsNow() {
             ? <button className="btn sm" onClick={() => void cancelDownload(d.id)}>{t("models.cancel")} {pctOf(d.done, d.total)}%</button>
             : <button className="btn sm" onClick={() => dismissDownload(d.id)}>{t("models.dismiss")}</button>}
           {d.state === "running" && <div className="bar full"><i style={{ width: pctOf(d.done, d.total) + "%" }} /></div>}
+          {d.state === "running" && <div className="full"><ProgressDetails done={d.done} total={d.total} rate={d.rate} /></div>}
         </div>
       ))}
     </div>

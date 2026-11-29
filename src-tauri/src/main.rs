@@ -983,7 +983,7 @@ fn clear_net_log() { snugbolt_runtime::netlog::clear(); }
 
 /// "Update now": download the new installer from GitHub, start it, and close the app so it can replace files.
 #[tauri::command(async)]
-fn update_install(app: AppHandle, url: String, size: u64) -> Res<()> {
+fn update_install(app: AppHandle, url: String, size: u64, on_event: Channel<InstallEvent>) -> Res<()> {
     let st = app.state::<AppState>();
     if st.portable { return Err("This is the portable version: download the new zip from the release page.".into()); }
     if !url.starts_with("https://github.com/KartikLangwan/") || !url.to_lowercase().ends_with(".exe") { return Err("Unexpected update address.".into()); }
@@ -991,7 +991,7 @@ fn update_install(app: AppHandle, url: String, size: u64) -> Res<()> {
     std::fs::create_dir_all(&dir).map_err(err)?;
     let dest = dir.join(url.rsplit('/').next().unwrap_or("Snugbolt-setup.exe"));
     let never = std::sync::atomic::AtomicBool::new(false);
-    install::download_to(&url, &dest, size, &never, &mut |_, _| {})?;
+    install::download_to(&url, &dest, size, &never, &mut |d, t| { let _ = on_event.send(InstallEvent { stage: "engine".into(), done: d, total: t }); })?;
     snugbolt_runtime::applog::info(&format!("starting the update installer {}", dest.display()));
     std::process::Command::new(&dest).spawn().map_err(|e| format!("Could not start the installer: {e}"))?;
     if let Some(mut e) = st.engine.lock().unwrap().take() { e.stop(); }

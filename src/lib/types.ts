@@ -8,8 +8,8 @@ export interface EngineStatus { installed: boolean; version: string | null; runn
 export interface LocalModel { id: string; path: string; size_bytes: number; external: boolean; vision?: boolean }
 export interface HfModel { id: string; downloads: number; likes: number; updated: string }
 export interface HfFile { name: string; size_bytes: number }
-export interface DownloadEvent { id: string; done: number; total: number; state: "running" | "done" | "error" | "cancelled"; error?: string | null }
-export interface InstallEvent { stage: string; done: number; total: number }
+export interface DownloadEvent { id: string; done: number; total: number; state: "running" | "done" | "error" | "cancelled"; error?: string | null; /** Bytes per second over the last seconds (added by the app, not by Rust). */ rate?: number }
+export interface InstallEvent { stage: string; done: number; total: number; rate?: number }
 export interface Entry { name: string; path: string; is_dir: boolean }
 export interface Source { title: string; url: string }
 export interface TermEvent { kind: "out" | "err" | "cwd" | "exit"; text: string; code?: number | null }
