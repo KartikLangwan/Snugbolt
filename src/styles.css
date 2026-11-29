@@ -383,3 +383,27 @@ select:disabled, input:disabled { opacity: 0.55; }
 .net-row { display: flex; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
 .net-row .when { color: var(--muted); width: 80px; flex: none; } .net-row .host { margin-left: auto; color: var(--muted); }
 .update-pill { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: var(--blue-soft); color: var(--blue); font-weight: 600; padding: 8px 10px; border-radius: 10px; text-align: left; font-size: 12.5px; }
+
+/* ---------- chat extras 2: edit, pins, search hits, suggestions, palette, personas ---------- */
+.msg-user { position: relative; }
+.edit-btn { position: absolute; left: -30px; top: 6px; width: 24px; height: 24px; border-radius: 7px; border: 0; background: transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; opacity: 0; }
+.msg-user:hover .edit-btn, .edit-btn:focus-visible { opacity: 1; } .edit-btn:hover { background: var(--hover); color: var(--text); }
+.msg-user.editing { min-width: min(520px, 80%); } .edit-area { width: 100%; min-height: 64px; border: 1px solid var(--blue-2); border-radius: 10px; padding: 8px 10px; background: var(--panel); resize: vertical; }
+.edit-actions { display: flex; gap: 8px; margin-top: 8px; }
+.pin-mark { color: var(--blue); display: inline-flex; flex: none; }
+.hit { display: flex; flex-direction: column; align-items: flex-start; width: 100%; border: 0; background: transparent; padding: 7px 10px; border-radius: 10px; text-align: left; gap: 1px; }
+.hit:hover { background: var(--hover); } .hit .t { font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .hit .sn { font-size: 12px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggest { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; max-width: 720px; margin-top: 6px; }
+.suggest-chip { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 7px 14px; font-size: 13px; color: var(--text); }
+.suggest-chip:hover { background: var(--blue-soft); border-color: transparent; }
+.mini-select { padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); min-width: 110px; font-size: 12.5px; }
+.persona-card { border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 8px; background: var(--panel); }
+.persona-card textarea { width: 100%; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel); resize: vertical; }
+.btn.active { background: var(--blue-soft); border-color: transparent; color: var(--blue); }
+.palette-backdrop { position: fixed; inset: 0; background: rgba(10, 18, 40, 0.35); z-index: 90; display: flex; justify-content: center; align-items: flex-start; padding-top: 14vh; }
+.palette { width: min(620px, calc(100vw - 32px)); background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow-pop); overflow: hidden; }
+.palette-input { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); color: var(--muted); }
+.palette-input input { flex: 1; border: 0; outline: 0; background: transparent; font-size: 15px; color: var(--text); }
+.palette-list { max-height: 50vh; overflow: auto; padding: 6px; }
+.palette-item { display: flex; align-items: center; gap: 12px; width: 100%; border: 0; background: transparent; padding: 9px 12px; border-radius: 10px; text-align: left; }
+.palette-item.on { background: var(--blue-soft); } .palette-item .pl { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .palette-item .pg { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }

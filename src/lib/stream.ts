@@ -8,7 +8,7 @@ export const nextKey = (p: string) => `${p}${++counter}`;
 export function itemsFromMessages(msgs: Message[]): Item[] {
   const out: Item[] = [];
   for (const m of msgs) {
-    if (m.role === "user") out.push({ kind: "user", key: `m${m.id}`, text: m.content });
+    if (m.role === "user") out.push({ kind: "user", key: `m${m.id}`, text: m.content, id: m.id });
     else if (m.role === "assistant") out.push({ kind: "ai", key: `m${m.id}`, text: m.content });
     else if (m.role === "think") out.push({ kind: "think", key: `m${m.id}`, text: m.content });
     else if (m.role === "tool") {
@@ -28,6 +28,11 @@ export function itemsFromMessages(msgs: Message[]): Item[] {
 export function applyEvent(items: Item[], ev: StreamEvent): Item[] {
   const last = items[items.length - 1];
   switch (ev.type) {
+    case "saved": {
+      // The newest user message now has a stored id, which is what "edit" needs.
+      const i = items.map((x) => x.kind === "user").lastIndexOf(true);
+      return i < 0 ? items : items.map((x, j) => (j === i && x.kind === "user" ? { ...x, id: ev.id, key: `m${ev.id}` } : x));
+    }
     case "think":
       if (last && last.kind === "think" && last.live) return [...items.slice(0, -1), { ...last, text: last.text + ev.text }];
       return [...items, { kind: "think", key: nextKey("k"), text: ev.text, live: true }];

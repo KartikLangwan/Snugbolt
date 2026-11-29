@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Key } from "../i18n";
 import { Icon } from "../lib/icons";
 import type { Attachment } from "../lib/attachments";
+import type { Persona } from "../lib/instructions";
 import { useSettings } from "../lib/settings";
 import { Popover } from "./Popover";
 import { useT } from "../lib/useT";
@@ -19,10 +20,15 @@ interface Props {
   right?: ReactNode;
   disabledReason?: string;
   sendDisabled?: boolean;
+  /** Change this number to move the cursor into the message box. */
+  focusTick?: number;
   interpreterOn: boolean;
   onToggleInterpreter: () => void;
   thinking: string;
   onThinking: (m: "auto" | "on" | "off") => void;
+  personas: Persona[];
+  activePersona: string;
+  onPersona: (id: string) => void;
   attachments: Attachment[];
   onAttach: () => void;
   onRemoveAttachment: (i: number) => void;
@@ -89,6 +95,8 @@ export function Composer(p: Props) {
     ta.current?.focus();
   };
 
+  useEffect(() => { if (p.focusTick) ta.current?.focus(); }, [p.focusTick]);
+
   // Auto-grow up to a limit.
   useEffect(() => {
     const el = ta.current;
@@ -142,6 +150,11 @@ export function Composer(p: Props) {
                   <div className="menu-sep" />
                   <button className="menu-item" role="menuitemcheckbox" aria-checked={p.webOn} onClick={p.onToggleWeb}><Icon name="globe" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.web")}</div></div><span className={"switch" + (p.webOn ? " on" : "")} /></button>
                   <button className="menu-item" role="menuitemcheckbox" aria-checked={p.interpreterOn} onClick={p.onToggleInterpreter}><Icon name="code" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.interpreter")}</div><div className="mi-sub">{t("tools.interpreter.help")}</div></div><span className={"switch" + (p.interpreterOn ? " on" : "")} /></button>
+                  <div className="menu-item static"><Icon name="chat" size={16} /><div className="mi-main"><div className="mi-title">{t("persona.menu")}</div></div>
+                    <select className="mini-select" value={p.activePersona} onChange={(e) => p.onPersona(e.target.value)} aria-label={t("persona.menu")}>
+                      <option value="">{t("persona.none")}</option>
+                      {p.personas.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                    </select></div>
                   <div className="menu-item static"><Icon name="bolt" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.thinking")}</div></div>
                     <div className="seg-mini" role="group" aria-label={t("tools.thinking")}>
                       {(["auto", "on", "off"] as const).map((m) => <button key={m} className={p.thinking === m ? "on" : ""} onClick={() => p.onThinking(m)}>{t(`tools.thinking.${m}` as Key)}</button>)}
@@ -151,6 +164,7 @@ export function Composer(p: Props) {
             </Popover>
             {p.webOn && <button className="chip toggle-chip on icon-only" onClick={p.onToggleWeb} aria-pressed aria-label={t("chat.webOn")} title={t("chat.webOn")}><Icon name="globe" size={14} /><span className="chip-t">{t("chat.webOn")}</span></button>}
             {p.interpreterOn && <button className="chip toggle-chip on icon-only" onClick={p.onToggleInterpreter} aria-pressed aria-label={t("tools.interpreter")} title={t("tools.interpreter")}><Icon name="code" size={14} /><span className="chip-t">{t("chip.interpreter")}</span></button>}
+            {p.activePersona && p.personas.some((x) => x.id === p.activePersona) && <button className="chip toggle-chip on" onClick={() => p.onPersona("")} title={t("persona.menu")}><Icon name="chat" size={14} /><span className="chip-t">{p.personas.find((x) => x.id === p.activePersona)?.name}</span><Icon name="x" size={12} /></button>}
             {p.thinking !== "auto" && <button className="chip toggle-chip on" onClick={() => p.onThinking("auto")} title={t("tools.thinking")}><Icon name="bolt" size={14} /><span className="chip-t">{p.thinking === "on" ? t("chip.think.on") : t("chip.think.off")}</span></button>}
             {p.left}
           </div>

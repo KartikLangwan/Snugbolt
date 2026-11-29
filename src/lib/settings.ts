@@ -35,6 +35,10 @@ export interface Settings {
   welcomeDone: boolean;
   updateCheck: boolean;
   lastUpdateCheck: number;
+  personas: string;
+  activePersona: string;
+  memoryOn: boolean;
+  memory: string;
   [k: string]: string | number | boolean;
 }
 
@@ -70,6 +74,10 @@ export const DEFAULTS: Settings = {
   welcomeDone: false,
   updateCheck: false,
   lastUpdateCheck: 0,
+  personas: "",
+  activePersona: "",
+  memoryOn: false,
+  memory: "[]",
 };
 
 const KEY = "snugbolt.settings.v1";

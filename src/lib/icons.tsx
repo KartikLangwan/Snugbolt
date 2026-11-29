@@ -34,6 +34,8 @@ const P: Record<string, string> = {
   more: "M5 12h.01M12 12h.01M19 12h.01",
   paperclip: "M21 11l-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7",
   back: "M15 6l-6 6 6 6",
+  pin: "M9 4h6l-1 6 3 3v2H7v-2l3-3-1-6zM12 15v6",
+  command: "M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z",
 };
 
 export type IconName = keyof typeof P;

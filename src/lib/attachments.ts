@@ -30,3 +30,8 @@ export function attachmentTokens(files: Attachment[]): number {
 export function totalChars(files: Attachment[]): number {
   return files.reduce((n, f) => n + f.text.length, 0);
 }
+
+/** The raw attachment blocks of a message (so an edited message keeps its documents). */
+export function attachmentBlocks(content: string): string {
+  return (content.match(BLOCK) ?? []).map((b) => b.trim()).join("\n\n");
+}

@@ -6,12 +6,26 @@ import { useSettings } from "../lib/settings";
 import type { Source } from "../lib/types";
 import { useT } from "../lib/useT";
 
-export function UserMsg({ text }: { text: string }) {
+export function UserMsg({ text, onEdit }: { text: string; onEdit?: (newText: string) => void }) {
+  const t = useT();
   const { text: body, files } = splitAttachments(text);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(body);
+  const save = () => { const v = draft.trim(); if (v || files.length) { setEditing(false); onEdit?.(v); } };
   return (
-    <div className="msg-user">
+    <div className={"msg-user" + (editing ? " editing" : "")}>
       {files.length > 0 && <div className="file-chips">{files.map((f, i) => <span key={i} className="file-chip"><Icon name="file" size={13} />{f.name}<span className="muted">{Math.max(1, Math.round(f.chars / 1000))}k</span></span>)}</div>}
-      {body && <div>{body}</div>}
+      {editing ? (
+        <>
+          <textarea className="edit-area" autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); save(); } if (e.key === "Escape") setEditing(false); }} aria-label={t("chat.edit")} />
+          <div className="edit-actions"><button className="btn-primary sm" onClick={save}>{t("chat.edit.save")}</button><button className="btn sm" onClick={() => setEditing(false)}>{t("chat.edit.cancel")}</button></div>
+        </>
+      ) : (
+        <>
+          {body && <div>{body}</div>}
+          {onEdit && <button className="edit-btn" onClick={() => { setDraft(body); setEditing(true); }} aria-label={t("chat.edit")} title={t("chat.edit")}><Icon name="edit" size={13} /></button>}
+        </>
+      )}
     </div>
   );
 }

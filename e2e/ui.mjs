@@ -58,7 +58,7 @@ ok(true, "Stop ends the answer and frees the composer");
 // delete the chat while it is answering
 await send("one more question");
 await p.waitForSelector(".composer .send.stop", { timeout: 3000 }).catch(() => {});
-await p.hover(`.chat-item.active`); await p.click(`.chat-item.active .x`);
+await p.hover('.chat-item.active'); await p.click("button[aria-label='Delete']");
 await p.waitForSelector(".empty-hero", { timeout: 5000 });
 ok(true, "deleting the open chat mid-answer returns to a clean new chat");
 await send("fresh chat works"); await p.waitForSelector(".msg-actions", { timeout: 15000 }); await idle();
@@ -119,6 +119,49 @@ const [download] = await Promise.all([p.waitForEvent("download"), p.click("butto
 ok(download.suggestedFilename().endsWith(".md"), "export downloads a Markdown file");
 const exported = await (await import("node:fs/promises")).readFile(await download.path(), "utf8");
 ok(exported.includes("**You:**") && exported.includes("Attached: notes.md"), "the exported chat has the conversation and attachment names");
+
+// ---- chat extras 2: suggestions, edit, pin, search, palette, personas, memory
+await p.click("text=New chat"); await p.waitForSelector(".suggest-chip");
+await p.locator(".suggest-chip").nth(1).click();
+ok((await p.inputValue("textarea")).includes("rainbow"), "a suggestion chip fills the message box");
+await p.keyboard.press("Enter"); await p.waitForSelector(".msg-actions", { timeout: 15000 }); await idle();
+await p.hover(".msg-user"); await p.click(".msg-user .edit-btn");
+await p.fill(".edit-area", "Explain how a rainbow forms to a small child"); await p.click("button:has-text('Save and resend')");
+await p.waitForSelector(".msg-actions", { timeout: 15000 }); await idle();
+ok((await p.locator(".msg-user").count()) === 1 && (await p.locator(".msg-user").innerText()).includes("small child"), "editing a message replaces it and asks again");
+ok((await p.locator(".msg-ai").count()) === 1, "the old answer is gone after an edit");
+
+// pin the chat, and search inside chats
+await p.hover(".chat-item.active"); await p.click(".chat-item.active button[aria-label='Pin chat']");
+await p.waitForSelector(".group-label:has-text('Pinned')");
+ok((await p.locator(".chat-list > div").first().innerText()).includes("rainbow"), "a pinned chat moves to the top under Pinned");
+await p.click("text=New chat"); await p.fill(".sidebar .searchbox input", "small child");
+await p.waitForSelector(".hit"); ok((await p.locator(".hit").first().innerText()).toLowerCase().includes("child"), "search finds text inside chats, not only titles");
+await p.locator(".hit").first().click(); await p.waitForSelector(".msg-user:has-text('small child')");
+await p.fill(".sidebar .searchbox input", "");
+ok(true, "clicking a search result opens that chat");
+
+// command palette
+await p.keyboard.press("Control+k"); await p.waitForSelector(".palette");
+await p.fill(".palette-input input", "settings"); ok((await p.locator(".palette-item.on").innerText()).includes("Settings"), "the palette finds an action");
+await p.keyboard.press("Enter"); await p.waitForSelector(".settings");
+await p.keyboard.press("Control+k"); await p.fill(".palette-input input", "rainbow"); await p.waitForSelector(".palette-item:has-text('rainbow')");
+await p.keyboard.press("Enter"); await p.waitForSelector(".msg-user:has-text('small child')");
+ok(true, "the palette jumps to a chat");
+await p.keyboard.press("Control+k"); await p.keyboard.press("Escape"); ok((await p.locator(".palette").count()) === 0, "Escape closes the palette");
+
+// persona and memory reach the model
+await p.click(".composer .icon-btn[aria-haspopup='menu']"); await p.selectOption(".mini-select", "translator"); await p.keyboard.press("Escape");
+ok((await p.locator(".chip:has-text('Translator')").count()) === 1, "an active persona shows as a chip");
+await send("hello there"); await p.waitForSelector(".msg-actions:last-of-type, .md", { timeout: 15000 }); await idle();
+ok(((await p.evaluate(() => window.__lastSend.customInstructions)) || "").includes("Role (Translator)"), "the persona is sent with the message");
+await p.click(".chip:has-text('Translator')");
+await p.keyboard.press("Control+4"); await p.waitForSelector(".settings"); await p.click(".nav-item:has-text('Memory')");
+await p.click("button[role='switch'][aria-label='Use memory in chats']"); await p.fill("input[aria-label^='For example']", "I write Rust"); await p.keyboard.press("Enter");
+await p.keyboard.press("Control+1"); await p.waitForSelector(".modeswitch"); await p.click("text=New chat");
+await send("hi again"); await p.waitForSelector(".msg-actions", { timeout: 15000 }); await idle();
+ok(((await p.evaluate(() => window.__lastSend.customInstructions)) || "").includes("- I write Rust"), "memory notes are sent when memory is on");
+await p.keyboard.press("Control+4"); await p.click(".nav-item:has-text('Memory')"); await p.click("button[role='switch'][aria-label='Use memory in chats']"); await p.keyboard.press("Control+1"); await p.waitForSelector(".modeswitch");
 
 // ---- diagnostics, links, updates, crash screen
 await p.keyboard.press("Control+4"); await p.waitForSelector(".settings");

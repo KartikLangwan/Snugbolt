@@ -31,6 +31,7 @@ export interface ToolCard {
 export type StreamEvent =
   | { type: "token"; text: string }
   | { type: "think"; text: string }
+  | { type: "saved"; id: number }
   | { type: "break" }
   | { type: "sources"; items: Source[] }
   | { type: "tool"; card: ToolCard }
@@ -39,7 +40,7 @@ export type StreamEvent =
 
 /** What the chat screen renders. Built from stored messages and live events. */
 export type Item =
-  | { kind: "user"; key: string; text: string }
+  | { kind: "user"; key: string; text: string; id?: number }
   | { kind: "ai"; key: string; text: string; live?: boolean; stats?: { tps: number; tokens: number } }
   | { kind: "think"; key: string; text: string; live?: boolean }
   | { kind: "tool"; key: string; card: ToolCard }
@@ -56,6 +57,7 @@ export interface ChatSendArgs {
   web: boolean;
   searchEngine: string;
   regenerate?: boolean;
+  editFrom?: number;
   maxSteps?: number;
   cmdTimeoutSecs?: number;
   projectInstructions?: boolean;
@@ -71,3 +73,5 @@ export interface RecPick {
 }
 export interface RecommendResult { picks: RecPick[]; default_repo: string | null; hardware: Hardware }
 export interface Bench { gen_tps: number; prompt_tps: number; gen_tokens: number }
+
+export interface SearchHit { chat_id: number; title: string; mode: string; snippet: string }

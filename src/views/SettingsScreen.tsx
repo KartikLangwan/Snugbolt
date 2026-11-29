@@ -5,6 +5,7 @@ import { Icon } from "../lib/icons";
 import { LANGUAGES, type Key, type Lang } from "../i18n";
 import { setSetting, useSettings, type Settings, type Theme } from "../lib/settings";
 import type { Hardware } from "../lib/types";
+import { DEFAULT_PERSONAS, parseMemory, parsePersonas, type Persona } from "../lib/instructions";
 import { toast } from "../lib/toast";
 import { useT } from "../lib/useT";
 
@@ -16,7 +17,7 @@ type Field =
   | { kind: "text" | "password"; setting: string; label: Key; help?: Key; phase?: number }
   | { kind: "textarea"; setting: string; label: Key; help?: Key; max?: number; phase?: undefined };
 
-interface Section { id: string; title: Key; fields?: Field[]; special?: "privacy" | "shortcuts" | "advanced" | "hardware" | "diagnostics" }
+interface Section { id: string; title: Key; fields?: Field[]; special?: "privacy" | "shortcuts" | "advanced" | "hardware" | "diagnostics" | "personas" | "memory" }
 
 const SECTIONS: Section[] = [
   { id: "general", title: "settings.general", fields: [
@@ -42,6 +43,8 @@ const SECTIONS: Section[] = [
     { kind: "select", setting: "thinking", label: "set.thinking", options: [{ value: "auto", label: "tools.thinking.auto", tr: true }, { value: "on", label: "tools.thinking.on", tr: true }, { value: "off", label: "tools.thinking.off", tr: true }] },
     { kind: "textarea", setting: "customInstructions", label: "set.customInstructions", help: "set.customInstructions.help", max: 1000 },
   ] },
+  { id: "personas", title: "settings.personas", special: "personas" },
+  { id: "memory", title: "settings.memory", special: "memory" },
   { id: "search", title: "settings.webSearch", fields: [
     { kind: "toggle", setting: "webSearch", label: "set.searchEnabled" },
     { kind: "select", setting: "searchEngine", label: "set.searchEngine", help: "set.searchEngine.help", options: [{ value: "exa", label: "Exa (no key needed)" }, { value: "duckduckgo", label: "DuckDuckGo" }] },
@@ -64,6 +67,50 @@ const SECTIONS: Section[] = [
   { id: "diagnostics", title: "settings.diagnostics", special: "diagnostics" },
   { id: "advanced", title: "settings.advanced", special: "advanced" },
 ];
+
+function PersonasEditor() {
+  const t = useT();
+  const s = useSettings();
+  const list = parsePersonas(String(s.personas || ""));
+  const save = (next: Persona[]) => setSetting("personas", JSON.stringify(next));
+  return (
+    <>
+      <h3>{t("persona.title")}</h3>
+      <p className="muted">{t("persona.help")}</p>
+      {list.map((p, i) => (
+        <div className="persona-card" key={p.id}>
+          <input aria-label={t("persona.name")} placeholder={t("persona.name")} value={p.name} maxLength={40} onChange={(e) => save(list.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
+          <textarea rows={3} aria-label={t("persona.prompt")} placeholder={t("persona.prompt")} value={p.prompt} maxLength={1000} onChange={(e) => save(list.map((x, j) => (j === i ? { ...x, prompt: e.target.value } : x)))} />
+          <div className="row gap" style={{ justifyContent: "flex-start" }}>
+            <button className={"btn sm" + (s.activePersona === p.id ? " active" : "")} onClick={() => setSetting("activePersona", s.activePersona === p.id ? "" : p.id)}>{s.activePersona === p.id ? "✓ " : ""}{t("persona.menu")}</button>
+            <button className="btn sm" onClick={() => { save(list.filter((_, j) => j !== i)); if (s.activePersona === p.id) setSetting("activePersona", ""); }}><Icon name="trash" size={13} />{t("persona.delete")}</button>
+          </div>
+        </div>
+      ))}
+      <p><button className="btn" onClick={() => save([...(list.length || s.personas ? list : DEFAULT_PERSONAS), { id: "p" + Date.now(), name: "", prompt: "" }])}><Icon name="plus" size={15} />{t("persona.add")}</button></p>
+    </>
+  );
+}
+
+function MemoryEditor() {
+  const t = useT();
+  const s = useSettings();
+  const notes = parseMemory(String(s.memory || "[]"));
+  const [draft, setDraft] = useState("");
+  const save = (next: string[]) => setSetting("memory", JSON.stringify(next));
+  const add = () => { const v = draft.trim().slice(0, 200); if (v) { save([...notes, v].slice(0, 40)); setDraft(""); } };
+  return (
+    <>
+      <div className="setting"><div><div className="label">{t("memory.on")}</div><div className="help">{t("memory.help")}</div></div>
+        <button role="switch" aria-checked={!!s.memoryOn} aria-label={t("memory.on")} className={"toggle" + (s.memoryOn ? " on" : "")} onClick={() => setSetting("memoryOn", !s.memoryOn)} /></div>
+      {notes.map((n, i) => <div className="net-row" key={i}><span>{n}</span><button className="icon-btn" style={{ marginLeft: "auto" }} aria-label={t("persona.delete")} onClick={() => save(notes.filter((_, j) => j !== i))}><Icon name="trash" size={14} /></button></div>)}
+      <form className="searchrow" style={{ marginTop: 12 }} onSubmit={(e) => { e.preventDefault(); add(); }}>
+        <input style={{ flex: 1 }} value={draft} maxLength={200} placeholder={t("memory.placeholder")} aria-label={t("memory.placeholder")} onChange={(e) => setDraft(e.target.value)} />
+        <button className="btn-primary" type="submit" disabled={!draft.trim()}>{t("memory.add")}</button>
+      </form>
+    </>
+  );
+}
 
 function Diagnostics() {
   const t = useT();
@@ -89,10 +136,11 @@ function Diagnostics() {
   );
 }
 
-export function SettingsScreen({ info, hw, onBack, onCleared }: { info: AppInfo | null; hw: Hardware | null; onBack: () => void; onCleared: () => void | Promise<void> }) {
+export function SettingsScreen({ info, hw, initialSection, onBack, onCleared }: { info: AppInfo | null; hw: Hardware | null; initialSection?: string; onBack: () => void; onCleared: () => void | Promise<void> }) {
   const t = useT();
   const s = useSettings();
-  const [active, setActive] = useState("general");
+  const [active, setActive] = useState(initialSection || "general");
+  useEffect(() => { if (initialSection) setActive(initialSection); }, [initialSection]);
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -169,6 +217,8 @@ export function SettingsScreen({ info, hw, onBack, onCleared }: { info: AppInfo 
                 </>
               )}
               {section.special === "diagnostics" && <Diagnostics />}
+              {section.special === "personas" && <PersonasEditor />}
+              {section.special === "memory" && <MemoryEditor />}
               {section.special === "hardware" && (
                 <>
                   <div className="setting"><span className="label">{t("set.hw.cpu")}</span><span>{hw ? `${hw.cpu_name || "CPU"} · ${hw.cpu_threads} threads` : "…"}</span></div>
@@ -177,7 +227,7 @@ export function SettingsScreen({ info, hw, onBack, onCleared }: { info: AppInfo 
                 </>
               )}
               {section.special === "shortcuts" && (
-                <>{([["set.shortcuts.chat", "Ctrl+1"], ["set.shortcuts.code", "Ctrl+2"], ["set.shortcuts.models", "Ctrl+3"], ["set.shortcuts.settings", "Ctrl+4"], ["set.shortcuts.new", "Ctrl+N"], ["set.shortcuts.sidebar", "Ctrl+B"]] as const).map(([k, keys]) => (
+                <>{([["set.shortcuts.chat", "Ctrl+1"], ["set.shortcuts.code", "Ctrl+2"], ["set.shortcuts.models", "Ctrl+3"], ["set.shortcuts.settings", "Ctrl+4"], ["set.shortcuts.new", "Ctrl+N"], ["set.shortcuts.sidebar", "Ctrl+B"], ["set.shortcuts.palette", "Ctrl+K"]] as const).map(([k, keys]) => (
                   <div className="setting" key={k}><span className="label">{t(k)}</span><kbd className="pill plain">{keys}</kbd></div>
                 ))}</>
               )}

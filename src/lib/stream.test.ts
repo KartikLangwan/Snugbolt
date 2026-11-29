@@ -65,7 +65,7 @@ describe("groupByDay", () => {
   });
 });
 
-import { attachmentTokens, splitAttachments, withAttachments } from "./attachments";
+import { attachmentBlocks, attachmentTokens, splitAttachments, withAttachments } from "./attachments";
 import { chatToMarkdown, safeFileName } from "./exportChat";
 
 describe("thinking", () => {
@@ -100,6 +100,12 @@ describe("attachments", () => {
     expect(files).toHaveLength(1);
     expect(msg).toContain("[file cut here]");
     expect(splitAttachments("plain message")).toEqual({ text: "plain message", files: [] });
+  });
+  it("keeps the document blocks when a message is edited", () => {
+    const msg = withAttachments("old question", [f("a.md", "BODY")]);
+    const edited = ["new question", attachmentBlocks(msg)].join("\n\n");
+    expect(splitAttachments(edited)).toEqual({ text: "new question", files: [{ name: "a.md", chars: 4 }] });
+    expect(attachmentBlocks("no documents here")).toBe("");
   });
   it("estimates tokens", () => {
     expect(attachmentTokens([f("a", "x".repeat(400))])).toBe(100);

@@ -44,6 +44,10 @@ fn delete_chat(st: tauri::State<AppState>, id: i64) -> Res<()> { st.store.lock()
 #[tauri::command]
 fn list_messages(st: tauri::State<AppState>, chat_id: i64) -> Res<Vec<Message>> { st.store.lock().unwrap().messages(chat_id).map_err(err) }
 #[tauri::command]
+fn pin_chat(st: tauri::State<AppState>, id: i64, pinned: bool) -> Res<()> { st.store.lock().unwrap().set_pinned(id, pinned).map_err(err) }
+#[tauri::command(async)]
+fn search_chats(st: tauri::State<AppState>, query: String) -> Res<Vec<snugbolt_core::store::SearchHit>> { st.store.lock().unwrap().search(&query, 30).map_err(err) }
+#[tauri::command]
 fn clear_all_data(st: tauri::State<AppState>) -> Res<()> { st.store.lock().unwrap().clear_all().map_err(err) }
 
 #[derive(Serialize)]
@@ -295,6 +299,9 @@ struct SendOpts {
     /// Re-run the last user message: drop the old answer instead of adding a new user message.
     #[serde(default)]
     regenerate: bool,
+    /// Edit and resend: delete this message and everything after it, then send the new text.
+    #[serde(default)]
+    edit_from: Option<i64>,
     #[serde(default)]
     max_steps: Option<usize>,
     #[serde(default)]
@@ -328,7 +335,11 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     {
         let store = st.store.lock().unwrap();
         if opts.regenerate { store.delete_after_last_user(opts.chat_id).map_err(err)?; }
-        else { store.add_message(opts.chat_id, "user", &opts.text, "local", now()).map_err(err)?; }
+        else {
+            if let Some(from) = opts.edit_from { store.delete_from(opts.chat_id, from).map_err(err)?; }
+            let saved = store.add_message(opts.chat_id, "user", &opts.text, "local", now()).map_err(err)?;
+            let _ = on_event.send(StreamEvent::Saved { id: saved.id });
+        }
     }
     let base = st.engine.lock().unwrap().as_mut().and_then(|e| if e.is_running() { Some(e.base_url()) } else { None });
     let Some(base) = base else {
@@ -343,7 +354,7 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     let flags = ToolFlags { web: opts.web, interpreter: opts.interpreter };
     let mut sys = build_system_prompt_for(&opts.date, m, flags);
     if let Some(ci) = opts.custom_instructions.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
-        sys.push_str(&format!("\nThe user's own instructions:\n{}", ci.chars().take(1000).collect::<String>()));
+        sys.push_str(&format!("\nThe user's own instructions:\n{}", ci.chars().take(2500).collect::<String>()));
     }
     if m == Mode::Code && opts.project_instructions {
         let ws0 = Workspace::new(st.workspaces().into_iter().map(PathBuf::from).collect());
@@ -561,7 +572,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            app_info, list_chats, create_chat, rename_chat, delete_chat, list_messages, clear_all_data, system_prompt, model_fit,
+            app_info, list_chats, create_chat, rename_chat, delete_chat, pin_chat, search_chats, list_messages, clear_all_data, system_prompt, model_fit,
             hardware_info, engine_status, engine_install, cancel_install,
             recommend_models, benchmark_model, list_models, import_model, delete_model, hf_search, hf_files, download_model, cancel_download, load_model, unload_model,
             list_workspaces, add_workspace, remove_workspace, workspace_dir,

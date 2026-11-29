@@ -4,10 +4,10 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { mock } from "./mock";
 import type { Attachment } from "./attachments";
 import type {
-  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, StreamEvent, TermEvent,
+  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, StreamEvent, TermEvent,
 } from "./types";
 
-export interface Chat { id: number; title: string; mode: string; updated_at: number }
+export interface Chat { id: number; title: string; mode: string; updated_at: number; pinned?: boolean }
 export interface Message { id: number; chat_id: number; role: string; content: string; origin: string; created_at: number }
 export interface AppInfo { name: string; version: string; portable: boolean; tagline: string; data_dir: string; runtime: "tauri" | "browser" }
 export type Fit = "gpu" | "tight" | "partial" | "too_big";
@@ -33,6 +33,8 @@ export const backend = {
   createChat: (title: string, mode: string): Promise<Chat> => (inTauri ? invoke("create_chat", { title, mode }) : mock.createChat(title, mode)),
   renameChat: (id: number, title: string): Promise<void> => (inTauri ? invoke("rename_chat", { id, title }) : mock.renameChat(id, title)),
   deleteChat: (id: number): Promise<void> => (inTauri ? invoke("delete_chat", { id }) : mock.deleteChat(id)),
+  pinChat: (id: number, pinned: boolean): Promise<void> => (inTauri ? invoke("pin_chat", { id, pinned }) : mock.pinChat(id, pinned)),
+  searchChats: (query: string): Promise<SearchHit[]> => (inTauri ? invoke("search_chats", { query }) : mock.searchChats(query)),
   listMessages: (chatId: number): Promise<Message[]> => (inTauri ? invoke("list_messages", { chatId }) : mock.listMessages(chatId)),
   clearAll: (): Promise<void> => (inTauri ? invoke("clear_all_data") : mock.clearAll()),
   modelFit: (modelBytes: number, vramBytes: number, ramBytes: number): Promise<Fit> =>
@@ -67,7 +69,7 @@ export const backend = {
   cancelChat: (): Promise<void> => (inTauri ? invoke("cancel_chat") : mock.cancelChat()),
   chatSend(a: ChatSendArgs, on: (e: StreamEvent) => void): Promise<void> {
     if (!inTauri) return mock.chatSend(a, on);
-    return invoke("chat_send", { opts: { chatId: a.chatId, mode: a.mode, text: a.text, posture: a.posture, date: a.date, temperature: a.temperature, web: a.web, searchEngine: a.searchEngine, regenerate: !!a.regenerate, maxSteps: a.maxSteps, cmdTimeoutSecs: a.cmdTimeoutSecs, projectInstructions: !!a.projectInstructions, think: a.think ?? "auto", interpreter: a.interpreter !== false, customInstructions: a.customInstructions ?? "" }, onEvent: chan(on) });
+    return invoke("chat_send", { opts: { chatId: a.chatId, mode: a.mode, text: a.text, posture: a.posture, date: a.date, temperature: a.temperature, web: a.web, searchEngine: a.searchEngine, regenerate: !!a.regenerate, editFrom: a.editFrom ?? null, maxSteps: a.maxSteps, cmdTimeoutSecs: a.cmdTimeoutSecs, projectInstructions: !!a.projectInstructions, think: a.think ?? "auto", interpreter: a.interpreter !== false, customInstructions: a.customInstructions ?? "" }, onEvent: chan(on) });
   },
 
   termRun: (root: string, command: string, timeoutSecs: number, on: (e: TermEvent) => void): Promise<void> =>

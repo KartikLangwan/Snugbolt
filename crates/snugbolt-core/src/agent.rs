@@ -102,6 +102,8 @@ pub enum StreamEvent {
     Token { text: String },
     /// Reasoning text from a thinking model.
     Think { text: String },
+    /// The user's message was stored with this id (so the UI can offer "edit").
+    Saved { id: i64 },
     /// The current assistant text segment ended (a tool call follows).
     Break,
     /// Web sources for the UI to show as chips. The model never sees URLs.

@@ -6,7 +6,8 @@ import { PosturePicker } from "../components/PosturePicker";
 import { RightPanel, type PanelTab } from "../components/RightPanel";
 import type { AgentRun } from "../components/Terminal";
 import { ToolCardView } from "../components/ToolCardView";
-import { MAX_FILES, MAX_TOTAL_CHARS, attachmentTokens, totalChars, withAttachments, type Attachment } from "../lib/attachments";
+import { MAX_FILES, MAX_TOTAL_CHARS, attachmentBlocks, attachmentTokens, totalChars, withAttachments, type Attachment } from "../lib/attachments";
+import { buildInstructions, parsePersonas } from "../lib/instructions";
 import { backend, inTauri } from "../lib/backend";
 import { chatToMarkdown, safeFileName } from "../lib/exportChat";
 import { cleanError, toast } from "../lib/toast";
@@ -14,6 +15,7 @@ import { Icon } from "../lib/icons";
 import { setSetting, useSettings } from "../lib/settings";
 import { applyEvent, changesFromItems, itemsFromMessages } from "../lib/stream";
 import type { EngineStatus, Hardware, Item, LocalModel, Mode, Posture } from "../lib/types";
+import type { Key } from "../i18n";
 import { useT } from "../lib/useT";
 
 interface Props {
@@ -47,6 +49,7 @@ export function ChatScreen(p: Props) {
   const busyRef = useRef(false);
   const [panelTab, setPanelTab] = useState<PanelTab>("files");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [focusTick, setFocusTick] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const posture = (["plan", "ask", "accept_edits", "full"].includes(s.posture) ? s.posture : "ask") as Posture;
@@ -112,11 +115,12 @@ export function ChatScreen(p: Props) {
     } catch (e) { toast.error(cleanError(e)); }
   }, [p.title, items, t]);
 
-  const send = useCallback(async (regenerate = false) => {
+  const send = useCallback(async (opts: { regenerate?: boolean; edit?: { from: number; text: string } } = {}) => {
+    const regenerate = !!opts.regenerate;
     const typed = input.trim();
     if (busyRef.current || p.loadingId !== null) return;
-    if (!regenerate && !typed && attachments.length === 0) return;
-    const text = regenerate ? typed : withAttachments(typed || t("attach.default"), attachments);
+    if (!regenerate && !opts.edit && !typed && attachments.length === 0) return;
+    const text = opts.edit ? opts.edit.text : regenerate ? typed : withAttachments(typed || t("attach.default"), attachments);
     const lastUser = [...items].reverse().find((i) => i.kind === "user");
     const sendText = regenerate ? (lastUser?.kind === "user" ? lastUser.text : "") : text;
     if (regenerate && !sendText) return;
@@ -130,6 +134,9 @@ export function ChatScreen(p: Props) {
       if (regenerate) {
         // Drop the old answer from the screen; Rust drops it from storage.
         setItems((x) => { const i = x.map((y) => y.kind === "user").lastIndexOf(true); return i >= 0 ? x.slice(0, i + 1) : x; });
+      } else if (opts.edit) {
+        // Drop the old message and everything after it from the screen; Rust drops it from storage.
+        setItems((x) => { const i = x.findIndex((y) => y.kind === "user" && y.id === opts.edit!.from); return [...(i >= 0 ? x.slice(0, i) : x), { kind: "user", key: "u" + Date.now(), text }]; });
       } else {
         setInput("");
         setAttachments([]);
@@ -143,7 +150,7 @@ export function ChatScreen(p: Props) {
       }
       if (cid === null) return;
       await backend.chatSend(
-        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: Number(s.temperature) || 0.7, web: s.webSearch, searchEngine: String(s.searchEngine), regenerate, maxSteps: Number(s.maxSteps) || 20, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, think: (["auto", "on", "off"].includes(s.thinking) ? s.thinking : "auto") as "auto" | "on" | "off", interpreter: !!s.interpreter, customInstructions: String(s.customInstructions || "") },
+        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: Number(s.temperature) || 0.7, web: s.webSearch, searchEngine: String(s.searchEngine), regenerate, editFrom: opts.edit?.from, maxSteps: Number(s.maxSteps) || 20, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, think: (["auto", "on", "off"].includes(s.thinking) ? s.thinking : "auto") as "auto" | "on" | "off", interpreter: !!s.interpreter, customInstructions: buildInstructions({ customInstructions: String(s.customInstructions || ""), personas: String(s.personas || ""), activePersona: String(s.activePersona || ""), memoryOn: !!s.memoryOn, memory: String(s.memory || "[]") }) },
         (ev) => live(() => setItems((x) => applyEvent(x, ev))),
       );
     } catch (e) {
@@ -153,7 +160,7 @@ export function ChatScreen(p: Props) {
       await p.onChanged();
       await p.refreshEngine(); // the engine may have stopped; keep the model indicator honest
     }
-  }, [input, items, attachments, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, s.thinking, s.interpreter, s.customInstructions, posture, p, t]);
+  }, [input, items, attachments, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, s.thinking, s.interpreter, s.customInstructions, s.personas, s.activePersona, s.memoryOn, s.memory, posture, p, t]);
 
   const agentRuns = useMemo<AgentRun[]>(() => items.flatMap((i) => (i.kind === "tool" && i.card.name === "run_command" && (i.card.status === "done" || i.card.status === "error") ? [{ id: i.card.id, command: i.card.args.command ?? "", output: i.card.output ?? "", ok: i.card.status === "done" }] : [])), [items]);
 
@@ -173,6 +180,14 @@ export function ChatScreen(p: Props) {
     else if (id === "terminal") { setSetting("rightPanel", true); setPanelTab("terminal"); }
   }, [p]);
 
+  const personas = useMemo(() => parsePersonas(String(s.personas || "")), [s.personas]);
+
+  const editMessage = useCallback((it: Extract<Item, { kind: "user" }>, newBody: string) => {
+    if (it.id === undefined || busyRef.current) return;
+    const blocks = attachmentBlocks(it.text);
+    void send({ edit: { from: it.id, text: [newBody.trim(), blocks].filter(Boolean).join("\n\n") } });
+  }, [send]);
+
   const lastAiIdx = useMemo(() => items.map((i) => i.kind === "ai").lastIndexOf(true), [items]);
   const changes = useMemo(() => changesFromItems(items), [items]);
   const noFolder = isCode && p.workspaces.length === 0;
@@ -181,16 +196,18 @@ export function ChatScreen(p: Props) {
 
   const composer = (
     <Composer
-      value={input} onChange={setInput} onSend={() => void send(false)} onStop={() => void backend.cancelChat()} busy={busy}
+      value={input} onChange={setInput} onSend={() => void send()} onStop={() => void backend.cancelChat()} busy={busy}
       placeholder={isCode ? t("chat.placeholderCode") : t("chat.placeholder")}
       webOn={s.webSearch} onToggleWeb={() => setSetting("webSearch", !s.webSearch)}
       interpreterOn={!!s.interpreter} onToggleInterpreter={() => setSetting("interpreter", !s.interpreter)}
       thinking={String(s.thinking)} onThinking={(m) => setSetting("thinking", m)}
+      personas={personas} activePersona={String(s.activePersona || "")} onPersona={(id) => setSetting("activePersona", id)}
       attachments={attachments} onAttach={() => void attach()} onRemoveAttachment={(i) => setAttachments((a) => a.filter((_, j) => j !== i))}
       left={isCode ? <PosturePicker value={posture} onChange={(v) => setSetting("posture", v)} /> : undefined}
       right={<ModelPicker engine={p.engine} models={p.models} hw={p.hw} loadingId={p.loadingId} onLoad={p.onLoad} onUnload={p.onUnload} onManage={p.onManage} />}
       disabledReason={p.loadingId !== null ? t("picker.loading") : noFolder ? t("code.needFolder") : undefined}
       sendDisabled={p.loadingId !== null}
+      focusTick={focusTick}
       onSlash={isCode ? slash : undefined}
       fileSearch={isCode && p.workspaces[0] ? (q) => backend.workspaceFiles(p.workspaces[0], q) : undefined}
     />
@@ -231,6 +248,14 @@ export function ChatScreen(p: Props) {
                   <button className="btn-primary" onClick={p.onManage}>{p.engine.installed ? t("setup.openModels") : t("setup.install")}</button>
                 </div>
               )}
+              {!needsSetup && (
+                <div className="suggest">
+                  {([1, 2, 3, 4] as const).map((n) => {
+                    const text = t(`${isCode ? "sug.code" : "sug.chat"}.${n}` as Key);
+                    return <button key={n} className="suggest-chip" onClick={() => { setInput(text); setFocusTick((n) => n + 1); }}>{text}</button>;
+                  })}
+                </div>
+              )}
               {noFolder && !needsSetup && <button className="btn-primary" onClick={p.onAddFolder}><Icon name="folder" size={16} />{t("code.addFolder")}</button>}
             </div>
             {composer}
@@ -241,8 +266,8 @@ export function ChatScreen(p: Props) {
               <div className="thread">
                 {items.map((it, i) => {
                   switch (it.kind) {
-                    case "user": return <UserMsg key={it.key} text={it.text} />;
-                    case "ai": return <AiMsg key={it.key} text={it.text} live={it.live} stats={it.stats} onRetry={i === lastAiIdx && !busy ? () => void send(true) : undefined} />;
+                    case "user": return <UserMsg key={it.key} text={it.text} onEdit={it.id !== undefined && !busy ? (nt) => editMessage(it, nt) : undefined} />;
+                    case "ai": return <AiMsg key={it.key} text={it.text} live={it.live} stats={it.stats} onRetry={i === lastAiIdx && !busy ? () => void send({ regenerate: true }) : undefined} />;
                     case "think": return <ThinkBlock key={it.key} text={it.text} live={it.live} />;
                     case "tool": return <ToolCardView key={it.key} card={it.card} onDecide={(id, allow) => void backend.approveTool(id, allow)} onUndo={isCode ? (id) => void undo(id) : undefined} />;
                     case "sources": return <SourcesRow key={it.key} items={it.items} />;

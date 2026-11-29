@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
 import { Sidebar } from "./components/Sidebar";
 import { Toasts } from "./components/Toasts";
 import { toast } from "./lib/toast";
@@ -38,6 +39,8 @@ export default function App() {
   const refreshChats = useCallback(async () => setChats(await backend.listChats()), []);
   const [dataReady, setDataReady] = useState(false);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState("general");
   const refreshEngine = useCallback(async () => { setEngine(await backend.engineStatus()); setModels(await backend.listModels()); setDataReady(true); }, []);
 
   useEffect(() => {
@@ -137,10 +140,29 @@ export default function App() {
       else if (k === "4") { e.preventDefault(); setScreen("settings"); }
       else if (k === "n") { e.preventDefault(); newChat(); }
       else if (k === "b") { e.preventDefault(); setSetting("sidebarOpen", !getSettings().sidebarOpen); }
+      else if (k === "k") { e.preventDefault(); setPaletteOpen((o) => !o); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [goMode, newChat]);
+
+  const paletteItems = useMemo<PaletteItem[]>(() => {
+    const act = (id: string, label: string, icon: PaletteItem["icon"], run: () => void, hint?: string): PaletteItem => ({ id, label, icon, run, hint, group: "actions" });
+    const items: PaletteItem[] = [
+      act("new", mode === "code" ? t("nav.newSession") : t("nav.newChat"), "plus", newChat),
+      act("chat", t("nav.chat"), "chat", () => goMode("chat"), "Ctrl+1"),
+      act("code", t("nav.code"), "code", () => goMode("code"), "Ctrl+2"),
+      act("models", t("nav.models"), "cpu", () => setScreen("models"), "Ctrl+3"),
+      act("settings", t("nav.settings"), "settings", () => { setScreen("settings"); }, "Ctrl+4"),
+      act("diag", t("palette.diagnostics"), "alert", () => { setSettingsSection("diagnostics"); setScreen("settings"); }),
+      act("theme", t("palette.theme"), "eye", () => setSetting("theme", document.documentElement.dataset.theme === "dark" ? "light" : "dark")),
+      act("sidebar", t("palette.sidebar"), "sidebar", () => setSetting("sidebarOpen", !getSettings().sidebarOpen), "Ctrl+B"),
+      ...(["plan", "ask", "accept_edits", "full"] as const).map((pst) => act("posture-" + pst, t(`posture.${pst}` as const), "shield", () => setSetting("posture", pst), t("nav.code"))),
+      ...models.map((m) => act("model-" + m.id, m.id.replace(/\.gguf$/i, ""), "cpu", () => void loadModel(m), t("picker.noModel"))),
+    ];
+    for (const c of chats) items.push({ id: "chat-" + c.id, label: c.title, hint: c.mode === "code" ? t("nav.code") : t("nav.chat"), icon: c.mode === "code" ? "code" : "chat", group: "chats", run: () => { setMode(c.mode === "code" ? "code" : "chat"); setActive((a) => ({ ...a, [c.mode === "code" ? "code" : "chat"]: c.id })); setScreen("main"); } });
+    return items;
+  }, [chats, models, mode, t, newChat, goMode, loadModel]);
 
   const activeId = active[mode];
   const activeChat = chats.find((c) => c.id === activeId);
@@ -153,7 +175,8 @@ export default function App() {
           mode={mode} chats={chats} activeId={screen === "main" ? activeId : null}
           engineRunning={engine.running} engineModel={engine.model}
           onMode={goMode} onNew={newChat}
-          onOpen={(id) => { setActive((a) => ({ ...a, [mode]: id })); setScreen("main"); }}
+          onOpen={(id, m) => { const target = m ?? mode; setMode(target); setActive((a) => ({ ...a, [target]: id })); setScreen("main"); }}
+          onPin={async (id, pinned) => { try { await backend.pinChat(id, pinned); await refreshChats(); } catch (e) { toast.error(String(e)); } }}
           onDelete={async (id) => { await backend.deleteChat(id); if (id === activeId) { setActive((a) => ({ ...a, [mode]: null })); setFresh((f) => ({ ...f, [mode]: f[mode] + 1 })); } await refreshChats(); }}
           onRename={async (id, ti) => { await backend.renameChat(id, ti); await refreshChats(); }}
           onSettings={() => setScreen("settings")} onModels={() => setScreen("models")}
@@ -176,8 +199,9 @@ export default function App() {
         )}
         {screen === "welcome" && <Welcome hw={hw} engine={engine} onLoadModel={loadByName} onDone={() => setScreen("main")} onImported={refreshEngine} />}
         {screen === "models" && <ModelsScreen engine={engine} models={models} hw={hw} loadingId={loadingId} onLoad={(m) => void loadModel(m)} onUnload={() => void unload()} onBack={() => setScreen("main")} refresh={refreshEngine} onLoadByName={loadByName} />}
-        {screen === "settings" && <SettingsScreen info={info} hw={hw} onBack={() => setScreen("main")} onCleared={async () => { setActive({ chat: null, code: null }); setFresh((f) => ({ chat: f.chat + 1, code: f.code + 1 })); await refreshChats(); }} />}
+        {screen === "settings" && <SettingsScreen info={info} hw={hw} initialSection={settingsSection} onBack={() => setScreen("main")} onCleared={async () => { setActive({ chat: null, code: null }); setFresh((f) => ({ chat: f.chat + 1, code: f.code + 1 })); await refreshChats(); }} />}
       </main>
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} items={paletteItems} />
       <Toasts />
     </div>
   );

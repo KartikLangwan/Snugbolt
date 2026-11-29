@@ -1,7 +1,7 @@
 // Browser-only stand-in for the Rust backend: lets the UI be built, previewed and screenshotted
 // without Tauri. Never used inside the desktop app. Behaviour is scripted, not a model.
 import type {
-  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, StreamEvent, TermEvent, ToolCard,
+  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, StreamEvent, TermEvent, ToolCard,
 } from "./types";
 import type { AppInfo, Chat, Message } from "./backend";
 import type { Attachment } from "./attachments";
@@ -34,8 +34,20 @@ const push = (chat_id: number, role: string, content: string): Message => {
 
 export const mock = {
   async appInfo(): Promise<AppInfo> { return { name: "Snugbolt", version: "0.2.0", portable: false, tagline: "Fast AI that stays home.", data_dir: "(browser preview)", runtime: "browser" }; },
-  async listChats(): Promise<Chat[]> { return [...db.chats].sort((a, b) => b.updated_at - a.updated_at || b.id - a.id); },
-  async createChat(title: string, mode: string): Promise<Chat> { const c = { id: db.nc++, title, mode, updated_at: nowS() }; db.chats.push(c); return c; },
+  async listChats(): Promise<Chat[]> { return [...db.chats].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updated_at - a.updated_at || b.id - a.id); },
+  async createChat(title: string, mode: string): Promise<Chat> { const c: Chat = { id: db.nc++, title, mode, updated_at: nowS(), pinned: false }; db.chats.push(c); return c; },
+  async pinChat(id: number, pinned: boolean) { const c = db.chats.find((x) => x.id === id); if (c) c.pinned = pinned; },
+  async searchChats(q: string): Promise<SearchHit[]> {
+    const needle = q.trim().toLowerCase();
+    if (needle.length < 2) return [];
+    const out: SearchHit[] = [];
+    for (const c of db.chats) {
+      const m = db.messages.find((x) => x.chat_id === c.id && (x.role === "user" || x.role === "assistant") && x.content.toLowerCase().includes(needle));
+      if (c.title.toLowerCase().includes(needle)) out.push({ chat_id: c.id, title: c.title, mode: c.mode, snippet: c.title });
+      else if (m) out.push({ chat_id: c.id, title: c.title, mode: c.mode, snippet: m.content.slice(0, 70) });
+    }
+    return out;
+  },
   async renameChat(id: number, title: string) { const c = db.chats.find((x) => x.id === id); if (c) c.title = title; },
   async deleteChat(id: number) { db.chats = db.chats.filter((c) => c.id !== id); db.messages = db.messages.filter((m) => m.chat_id !== id); },
   async listMessages(id: number): Promise<Message[]> { return db.messages.filter((m) => m.chat_id === id); },
@@ -131,10 +143,15 @@ export const mock = {
 
   async chatSend(a: ChatSendArgs, on: (e: StreamEvent) => void): Promise<void> {
     cancelled = false;
+    (window as unknown as { __lastSend?: ChatSendArgs }).__lastSend = a; // read by the browser tests
     if (a.regenerate) {
       const lastUser = [...db.messages].reverse().find((m) => m.chat_id === a.chatId && m.role === "user");
       db.messages = db.messages.filter((m) => m.chat_id !== a.chatId || !lastUser || m.id <= lastUser.id);
-    } else push(a.chatId, "user", a.text);
+    } else {
+      if (a.editFrom !== undefined) db.messages = db.messages.filter((m) => m.chat_id !== a.chatId || m.id < a.editFrom!);
+      const saved = push(a.chatId, "user", a.text);
+      on({ type: "saved", id: saved.id });
+    }
     if (!loaded) { on({ type: "error", message: "No model is loaded. Pick a model at the bottom of the chat (or open Models to download one)." }); return; }
     const say = async (text: string) => { for (const w of text.split(/(\s+)/)) { if (cancelled) return; on({ type: "token", text: w }); await sleep(14); } };
     const tool = async (card: ToolCard, needsApproval: boolean): Promise<boolean> => {

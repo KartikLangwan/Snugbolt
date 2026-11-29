@@ -1,8 +1,8 @@
-import { useMemo, useState } from "react";
-import type { Chat } from "../lib/backend";
+import { useEffect, useMemo, useState } from "react";
+import { backend, type Chat } from "../lib/backend";
 import { Icon } from "../lib/icons";
 import { groupByDay } from "../lib/stream";
-import type { Mode } from "../lib/types";
+import type { Mode, SearchHit } from "../lib/types";
 import { useT } from "../lib/useT";
 
 interface Props {
@@ -13,7 +13,8 @@ interface Props {
   engineModel: string | null;
   onMode: (m: Mode) => void;
   onNew: () => void;
-  onOpen: (id: number) => void;
+  onOpen: (id: number, mode?: Mode) => void;
+  onPin: (id: number, pinned: boolean) => void;
   onDelete: (id: number) => void;
   onRename: (id: number, title: string) => void;
   onSettings: () => void;
@@ -27,10 +28,35 @@ export function Sidebar(p: Props) {
   const [q, setQ] = useState("");
   const [editing, setEditing] = useState<number | null>(null);
   const [draft, setDraft] = useState("");
+  const [hits, setHits] = useState<SearchHit[]>([]);
 
   const rows = useMemo(() => p.chats.filter((c) => c.mode === p.mode && c.title.toLowerCase().includes(q.trim().toLowerCase())), [p.chats, p.mode, q]);
-  const groups = useMemo(() => groupByDay(rows), [rows]);
+  const pinned = useMemo(() => rows.filter((c) => c.pinned), [rows]);
+  const groups = useMemo(() => groupByDay(rows.filter((c) => !c.pinned)), [rows]);
+
+  // Search inside chat text too (not only titles), a moment after typing stops.
+  useEffect(() => {
+    if (q.trim().length < 2) { setHits([]); return; }
+    let live = true;
+    const timer = setTimeout(() => { void backend.searchChats(q).then((h) => { if (live) setHits(h); }).catch(() => {}); }, 200);
+    return () => { live = false; clearTimeout(timer); };
+  }, [q]);
   const label = { today: t("nav.today"), yesterday: t("nav.yesterday"), earlier: t("nav.earlier") };
+
+  const renderItem = (c: Chat) => (
+    <div key={c.id} className={"chat-item" + (c.id === p.activeId ? " active" : "")} onClick={() => p.onOpen(c.id)} onDoubleClick={() => { setEditing(c.id); setDraft(c.title); }}>
+      {editing === c.id ? (
+        <input className="rename" autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter") commit(); if (e.key === "Escape") setEditing(null); }} onClick={(e) => e.stopPropagation()} />
+      ) : (
+        <>
+          {c.pinned && <span className="pin-mark"><Icon name="pin" size={12} /></span>}
+          <span className="t">{c.title}</span>
+          <button className="x" aria-label={c.pinned ? t("nav.unpin") : t("nav.pin")} title={c.pinned ? t("nav.unpin") : t("nav.pin")} onClick={(e) => { e.stopPropagation(); p.onPin(c.id, !c.pinned); }}><Icon name="pin" size={14} /></button>
+          <button className="x" aria-label={t("chat.delete")} title={t("chat.delete")} onClick={(e) => { e.stopPropagation(); p.onDelete(c.id); }}><Icon name="trash" size={14} /></button>
+        </>
+      )}
+    </div>
+  );
 
   const commit = () => { if (editing !== null && draft.trim()) p.onRename(editing, draft.trim()); setEditing(null); };
 
@@ -52,23 +78,28 @@ export function Sidebar(p: Props) {
 
       <div className="chat-list">
         {rows.length === 0 && <div className="empty-note">{p.mode === "code" ? t("nav.noSessions") : t("nav.noChats")}</div>}
+        {pinned.length > 0 && (
+          <div>
+            <div className="group-label">{t("nav.pinned")}</div>
+            {pinned.map((c) => renderItem(c))}
+          </div>
+        )}
         {groups.map((g) => (
           <div key={g.key}>
             <div className="group-label">{label[g.key]}</div>
-            {g.rows.map((c) => (
-              <div key={c.id} className={"chat-item" + (c.id === p.activeId ? " active" : "")} onClick={() => p.onOpen(c.id)} onDoubleClick={() => { setEditing(c.id); setDraft(c.title); }}>
-                {editing === c.id ? (
-                  <input className="rename" autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter") commit(); if (e.key === "Escape") setEditing(null); }} onClick={(e) => e.stopPropagation()} />
-                ) : (
-                  <>
-                    <span className="t">{c.title}</span>
-                    <button className="x" aria-label={t("chat.delete")} title={t("chat.delete")} onClick={(e) => { e.stopPropagation(); p.onDelete(c.id); }}><Icon name="trash" size={14} /></button>
-                  </>
-                )}
-              </div>
-            ))}
+            {g.rows.map((c) => renderItem(c))}
           </div>
         ))}
+        {hits.length > 0 && (
+          <div>
+            <div className="group-label">{t("nav.searchHits")}</div>
+            {hits.map((h) => (
+              <button key={h.chat_id} className="hit" onClick={() => p.onOpen(h.chat_id, h.mode === "code" ? "code" : "chat")}>
+                <span className="t">{h.title}</span><span className="muted sn">{h.snippet}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {p.update && <button className="update-pill" onClick={p.update.onOpen}><Icon name="download" size={14} />{t("update.available", { v: p.update.version })}</button>}
