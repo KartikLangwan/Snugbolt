@@ -6,7 +6,7 @@ import { fmtSize, runSetup, type SetupProgress, type SetupStage } from "../lib/s
 import { cleanError } from "../lib/toast";
 import type { RecommendResult, RecPick } from "../lib/types";
 import { useT } from "../lib/useT";
-import { FIT_UI } from "./ModelPicker";
+import { fitUi } from "./ModelPicker";
 import type { Key } from "../i18n";
 
 interface Props {
@@ -98,7 +98,7 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact 
   const rest = rec.picks.filter((p) => !main.includes(p));
   const toggleVision = (repo: string) => setNoVision((cur) => { const n = new Set(cur); if (n.has(repo)) n.delete(repo); else n.add(repo); return n; });
   const card = (p: RecPick, big: boolean) => {
-    const f = FIT_UI[p.fit];
+    const f = fitUi(p.fit, rec.hardware.vram_mb > 0);
     const isDefault = p.repo === rec.default_repo;
     const withVision = !!p.mmproj && !noVision.has(p.repo);
     const size = p.size_bytes + (withVision ? p.mmproj!.size : 0);

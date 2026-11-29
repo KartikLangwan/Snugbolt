@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FIT_UI, fmtBytes } from "../components/ModelPicker";
+import { fitUi, fmtBytes } from "../components/ModelPicker";
 import { Recommended } from "../components/Recommended";
 import { backend, type Fit } from "../lib/backend";
 import { Icon } from "../lib/icons";
@@ -118,7 +118,7 @@ export function ModelsScreen(p: Props) {
             const active = p.engine.running && p.engine.model === m.id;
             return (
               <div key={m.path} className="card row model-row">
-                <div className="mi-main"><div className="mi-title">{m.id.replace(/\.gguf$/i, "")}</div><div className="muted">{fmtBytes(m.size_bytes)}{m.external ? " · imported" : ""}</div></div>
+                <div className="mi-main"><div className="mi-title">{m.id.replace(/\.gguf$/i, "")}{m.vision && <span className="vis-mark" title={t("model.vision")}><Icon name="eye" size={13} /> {t("model.vision")}</span>}</div><div className="muted">{fmtBytes(m.size_bytes)}{m.external ? " · imported" : ""}</div></div>
                 <div className="row gap">
                   {active ? <button className="btn sm" onClick={p.onUnload}>{t("models.unload")}</button>
                     : <button className="btn-primary sm" disabled={!p.engine.installed || p.loadingId !== null} onClick={() => p.onLoad(m)}>{p.loadingId === m.id ? t("picker.loading") : t("models.load")}</button>}
@@ -154,7 +154,7 @@ export function ModelsScreen(p: Props) {
                     const e = dl[id];
                     const running = e?.state === "running";
                     const have = p.models.some((m) => m.id === f.name);
-                    const fit = fits[f.name] ? FIT_UI[fits[f.name]] : null;
+                    const fit = fits[f.name] ? fitUi(fits[f.name], vram > 0) : null;
                     return (
                       <div key={f.name} className="file-row">
                         <div className="mi-main"><div className="mi-title">{f.name}</div><div className="muted">{fmtBytes(f.size_bytes)}</div></div>

@@ -188,7 +188,7 @@ export function SettingsScreen({ info, hw, initialSection, onBack, onCleared }: 
     return (
       <div className="setting" key={String(f.setting)}>
         <div>
-          <div className="label">{t(f.label)} {disabled && <span className="pill warn">{t("settings.phase", { n: f.phase! })}</span>}</div>
+          <div className="label">{t(f.label)} {disabled && <span className="pill warn">{t("settings.phase")}</span>}</div>
           {"help" in f && f.help && <div className="help">{t(f.help)}</div>}
         </div>
         {control}

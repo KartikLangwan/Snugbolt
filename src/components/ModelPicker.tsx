@@ -29,6 +29,11 @@ export const FIT_UI: Record<Fit, { key: Key; cls: string }> = {
   too_big: { key: "model.fit.tooBig", cls: "bad" },
 };
 
+/** On a PC without a graphics card "partial" is simply how every model runs, so it is not a warning. */
+export function fitUi(fit: Fit, hasGpu: boolean): { key: Key; cls: string } {
+  return fit === "partial" && !hasGpu ? { key: "model.fit.cpu", cls: "ok" } : FIT_UI[fit];
+}
+
 export const fmtBytes = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${Math.round(n / 1024 ** 2)} MB`);
 
 export function ModelPicker({ engine, models, hw, loadingId, onLoad, onUnload, onManage, cloud = [], activeCloud = "", onPickCloud }: Props) {
@@ -55,10 +60,10 @@ export function ModelPicker({ engine, models, hw, loadingId, onLoad, onUnload, o
           {engine.installed && models.length === 0 && <div className="menu-note">{t("picker.empty")}</div>}
           {models.map((m) => {
             const active = !usingCloud && engine.running && engine.model === m.id;
-            const f = fits[m.id] ? FIT_UI[fits[m.id]] : null;
+            const f = fits[m.id] ? fitUi(fits[m.id], (hw?.vram_mb ?? 0) > 0) : null;
             return (
               <button key={m.id} role="option" aria-selected={active} className={"menu-item" + (active ? " active" : "")} disabled={!engine.installed || loadingId !== null} onClick={() => { close(); if (!active) onLoad(m); }}>
-                <div className="mi-main"><div className="mi-title">{m.id.replace(/\.gguf$/i, "")}</div><div className="mi-sub">{fmtBytes(m.size_bytes)}{active && engine.load_ms > 0 ? ` · ${t("picker.loaded", { ms: engine.load_ms })}` : ""}</div></div>
+                <div className="mi-main"><div className="mi-title">{m.id.replace(/\.gguf$/i, "")}{m.vision && <span className="vis-mark" title={t("model.vision")} aria-label={t("model.vision")}><Icon name="eye" size={13} /></span>}</div><div className="mi-sub">{fmtBytes(m.size_bytes)}{active && engine.load_ms > 0 ? ` · ${t("picker.loaded", { ms: engine.load_ms })}` : ""}</div></div>
                 {f && <span className={"pill " + f.cls}>{t(f.key)}</span>}
                 {active && <Icon name="check" size={16} />}
               </button>

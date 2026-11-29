@@ -507,3 +507,4 @@ body { transition: background-color 0.25s ease, color 0.25s ease; }
 .chat-item:hover { transform: translateX(2px); }
 .btn:active:not([disabled]), .btn-primary:active:not([disabled]) { transform: scale(0.97); }
 .toast { animation: rise 0.25s ease both; }
+.vis-mark { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; color: var(--blue); font-size: 12px; font-weight: 600; vertical-align: middle; }
