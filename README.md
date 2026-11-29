@@ -8,27 +8,40 @@ and let a local model read, edit and test a project, with every change shown as 
 ## What it does
 
 **Chat**
-- Streaming answers with Markdown, code blocks and copy buttons, Local/Cloud badge, speed readout, regenerate, stop
-- Attach documents (text, code, Markdown, CSV, JSON, logs) with a "+" tools menu, or drag them in
+- Streaming answers with Markdown, code blocks and copy buttons, a Local or Cloud badge on every answer, speed readout, regenerate, stop
+- Edit and resend a message, pinned chats, search inside chat text, personas, memory notes, a Ctrl+K command palette
+- Pictures: attach, paste or drop images for vision models (shrunk on your PC first)
+- Attach documents: PDF, Word, Excel, PowerPoint, text, code, CSV, JSON (text is read locally)
 - Web search (Exa keyless, DuckDuckGo fallback) with source chips
 - Code interpreter: JavaScript in an isolated sandbox (no files, no network) for maths and data
 - Thinking mode for reasoning models, shown as a collapsible "thought process"
-- Custom instructions, chat export to Markdown, search, rename, delete
+- Custom instructions, chat export to Markdown
 
 **Code** (Claude Code / Codex style)
 - Add project folders; four permission modes: Plan (read-only), Ask, Accept edits, Full access
-- Agent tools: read, list, glob, grep, edit, write, run command. Every edit shows a diff; undo any applied edit
+- Agent tools: read, list, glob, grep, edit, write, run command, plus a live task list. Every edit shows a diff; undo one edit or the whole session
 - Right panel: Files, Changes (session edits + `git status` with diffs) and a Terminal (streaming output, stop, history)
 - Slash commands (`/plan`, `/ask`, `/accept`, `/full`, `/terminal`, `/clear`) and `@file` mentions
 - Project notes file (`SNUGBOLT.md`, `AGENTS.md` or `CLAUDE.md`) is given to the model
 - Safety: paths cannot leave the project folder, dangerous commands are always blocked, timeouts and output caps
 
+**Tools (MCP)**
+- Add MCP servers (a program on your PC, or a web address). Off until you enable them; every call asks first
+  (a server can be marked trusted). Blocked in Plan mode. Paste a config from other apps to import it.
+
 **Models**
-- One-click engine install (llama.cpp, matched to your GPU), Hugging Face search and download with resume
-- "Fits your GPU" badge, import any `.gguf`, the last model loads automatically, idle unload
+- Recommended models for *your* PC, including Mixture-of-Experts models that answer like a big model and run like a small one
+  (see [docs/MODELS.md](docs/MODELS.md) for the research and measured speeds)
+- One-click engine install (llama.cpp, matched to your GPU), Hugging Face search and download with resume, speed test
+- "Fits your GPU" badge with an estimated speed on CPU, import any `.gguf`, the last model loads automatically, idle unload
+
+**Cloud (optional, secondary)**
+- Add OpenAI, Anthropic, OpenRouter, Groq, DeepSeek, Gemini or any OpenAI-compatible server with your own key.
+  Keys live in the OS keychain only. One warning before the first cloud message. No automatic switching between local and cloud.
 
 **Everything else**
-- Chats in local SQLite, no telemetry, API keys (later) in the OS keychain, English UI + Hindi, light/dark themes
+- Chats in local SQLite, no telemetry, English UI + Hindi, light/dark themes, accent colours, text size, spacing,
+  reduced motion and high contrast
 
 ## Develop
 ```bash

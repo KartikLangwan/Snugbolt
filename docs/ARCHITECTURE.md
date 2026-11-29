@@ -2,7 +2,8 @@
 
 ```
 crates/snugbolt-core      pure Rust: prompt, tool validation, permissions, workspace sandbox, agent loop, store, fit
-crates/snugbolt-runtime   I/O: llama-server manager, streaming client, HF, web search, sandbox (Boa), commands, git
+crates/snugbolt-runtime   I/O: llama-server manager, streaming client, HF, web search, sandbox (Boa), commands, git,
+                          MCP client, cloud providers, OS keychain, document reading (PDF/Office)
 src-tauri                 thin Tauri v2 shell: commands + events, app state, persistence glue
 src                       React UI (no UI library, hand-written CSS), mock backend for browser preview
 ```
@@ -20,6 +21,16 @@ the permission layer (Plan/Ask/Accept edits/Full), asks the user when needed, ex
 Limits: 3 calls per message, configurable total steps, repeated identical calls stopped, two invalid calls in a row
 force a plain answer. Tool schemas are sent only for the active mode and enabled tools; the startup prompt stays tiny.
 
+## Extra tools and the cloud
+- **MCP** (`runtime/mcp.rs`): stdio and HTTP transports, JSON-RPC, paged tool lists, timeouts, process-tree kill (job object on Windows).
+  Tools reach the model as `mcp_<server>_<tool>` functions through `Host::external_tools`; Rust checks the arguments against
+  the tool's schema and treats every call like running a command (never in Plan mode, ask unless the server is trusted).
+- **Cloud** (`runtime/cloud.rs`, `secrets.rs`): the same streaming client with a different base URL and the user's key.
+  Keys are read from the OS keychain only when a request is made, never returned to the UI, never in files or logs.
+  The UI chooses local or cloud per message; there is no fallback in either direction.
+- **Pictures**: stored as small JPEG files, referenced by `[[image: name]]` markers in the message; sent as image parts when
+  the loaded model has a projector (`<model>.mmproj.gguf` next to it, passed as `--mmproj`).
+
 ## Safety model
 - Paths are resolved and must stay inside a workspace folder (symlinks and `..` cannot escape).
 - Dangerous commands (`rm -rf /`, `format`, `curl | sh`, ...) never run, in any mode.
@@ -30,7 +41,7 @@ force a plain answer. Tool schemas are sent only for the active mode and enabled
 - No telemetry. Network use is limited to what the user asks: search, model downloads, engine updates.
 
 ## Testing
-- `cargo test`: core (55) and runtime (49) unit tests, including real git repos, streaming commands, cancel/timeout,
+- `cargo test`: core (74) and runtime (81) unit tests, including real git repos, streaming commands, cancel/timeout,
   the sandbox and its escape attempts, Hugging Face parsing, engine arguments.
 - Live tests (opt-in): a real llama-server and model: chat, file tools, edit with approval, code sandbox, web, HF download/resume.
 - `npm test`: i18n parity (Hindi = English keys), markdown safety, stream/attachment/export logic.
@@ -40,5 +51,6 @@ force a plain answer. Tool schemas are sent only for the active mode and enabled
 ## Known limits
 - GPU speed and the Windows installer must be measured on a real Windows PC (CI builds them).
 - Terminal is a line terminal (one command at a time), not a full PTY.
-- PDF/Office attachments and images are not supported yet.
-- Cloud API providers and the OS-keychain key store are planned, not built.
+- Scanned PDFs (pictures of pages) have no text; OCR is not included.
+- MCP and cloud providers were tested against mock servers and local OpenAI-compatible endpoints, not against live paid services.
+- Voice input/output is not built.
