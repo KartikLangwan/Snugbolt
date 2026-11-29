@@ -71,10 +71,20 @@ pub struct ToolCard {
     pub diff: Option<Vec<DiffLine>>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Source {
+    pub title: String,
+    pub url: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamEvent {
     Token { text: String },
+    /// The current assistant text segment ended (a tool call follows).
+    Break,
+    /// Web sources for the UI to show as chips. The model never sees URLs.
+    Sources { items: Vec<Source> },
     Tool { card: ToolCard },
     Done { tokens: u32, tps: f32, ms: u64 },
     Error { message: String },
@@ -156,6 +166,7 @@ pub fn run_agent(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mode: M
             return Ok(out);
         }
         steps += 1;
+        host.emit(&StreamEvent::Break);
 
         for (i, req) in reply.tool_calls.iter().enumerate() {
             if host.cancelled() {

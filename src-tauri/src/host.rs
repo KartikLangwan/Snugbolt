@@ -1,0 +1,166 @@
+//! Glue between the pure agent loop (snugbolt-core) and the app: shared state, a `Host` that talks to
+//! the UI over a channel, asks for approvals, runs commands/searches, and persists the conversation.
+
+use serde::Serialize;
+use snugbolt_core::agent::{Host, Source, StreamEvent, ToolCard};
+use snugbolt_core::search::{format_for_model, trim_results, QueryCache, SearchProvider};
+use snugbolt_core::store::Store;
+use snugbolt_runtime::{engine::{Engine, EngineOpts}, hardware::Hardware, process, web};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
+use tauri::{ipc::Channel, AppHandle, Manager};
+
+#[derive(Serialize, Clone)]
+pub struct DownloadEvent { pub id: String, pub done: u64, pub total: u64, pub state: String, pub error: Option<String> }
+#[derive(Serialize, Clone)]
+pub struct InstallEvent { pub stage: String, pub done: u64, pub total: u64 }
+
+pub struct AppState {
+    pub store: Mutex<Store>,
+    pub data_dir: PathBuf,
+    pub portable: bool,
+    pub hardware: Mutex<Option<Hardware>>,
+    pub engine: Mutex<Option<Engine>>,
+    pub opts: Mutex<EngineOpts>,
+    pub loading: AtomicBool,
+    pub cancel: Arc<AtomicBool>,
+    pub install_cancel: AtomicBool,
+    pub approvals: Mutex<HashMap<String, mpsc::Sender<bool>>>,
+    pub downloads: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    pub search_cache: Mutex<QueryCache>,
+}
+
+impl AppState {
+    pub fn new(store: Store, data_dir: PathBuf, portable: bool) -> Self {
+        Self {
+            store: Mutex::new(store), data_dir, portable, hardware: Mutex::new(None), engine: Mutex::new(None), opts: Mutex::new(EngineOpts::default()),
+            loading: AtomicBool::new(false), cancel: Arc::new(AtomicBool::new(false)), install_cancel: AtomicBool::new(false),
+            approvals: Mutex::new(HashMap::new()), downloads: Mutex::new(HashMap::new()), search_cache: Mutex::new(QueryCache::default()),
+        }
+    }
+    pub fn models_dir(&self) -> PathBuf { self.data_dir.join("models") }
+    fn json_list(&self, name: &str) -> Vec<String> {
+        std::fs::read_to_string(self.data_dir.join(name)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+    fn save_json_list(&self, name: &str, v: &[String]) -> Result<(), String> {
+        std::fs::write(self.data_dir.join(name), serde_json::to_string_pretty(v).unwrap()).map_err(|e| e.to_string())
+    }
+    pub fn workspaces(&self) -> Vec<String> { self.json_list("workspaces.json") }
+    pub fn save_workspaces(&self, v: &[String]) -> Result<(), String> { self.save_json_list("workspaces.json", v) }
+    pub fn external_models(&self) -> Vec<String> { self.json_list("external_models.json") }
+    pub fn save_external_models(&self, v: &[String]) -> Result<(), String> { self.save_json_list("external_models.json", v) }
+
+    /// `SNUGBOLT_LLAMA_SERVER` overrides everything (development, or a user's own llama.cpp build).
+    pub fn find_binary(&self) -> Option<PathBuf> {
+        if let Ok(p) = std::env::var("SNUGBOLT_LLAMA_SERVER") {
+            let p = PathBuf::from(p);
+            if p.exists() { return Some(p); }
+        }
+        snugbolt_runtime::install::find_server_binary(&self.data_dir.join("engine"))
+    }
+    pub fn engine_version(&self) -> Option<String> {
+        std::fs::read_to_string(self.data_dir.join("engine").join("version.txt")).ok().map(|s| s.trim().to_string())
+    }
+}
+
+pub struct TauriHost {
+    app: AppHandle,
+    chat_id: i64,
+    channel: Channel<StreamEvent>,
+    root: Option<PathBuf>,
+    web: bool,
+    seg: String,
+    card_msgs: HashMap<String, i64>,
+}
+
+impl TauriHost {
+    pub fn new(app: AppHandle, chat_id: i64, channel: Channel<StreamEvent>, root: Option<PathBuf>, web: bool) -> Self {
+        Self { app, chat_id, channel, root, web, seg: String::new(), card_msgs: HashMap::new() }
+    }
+    fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) }
+
+    /// Persist the assistant text written so far as one message.
+    pub fn flush_segment(&mut self) {
+        if self.seg.trim().is_empty() { self.seg.clear(); return; }
+        let st = self.app.state::<AppState>();
+        let _ = st.store.lock().unwrap().add_message(self.chat_id, "assistant", &self.seg, "local", Self::now());
+        self.seg.clear();
+    }
+
+    fn persist_card(&mut self, card: &ToolCard) {
+        let st = self.app.state::<AppState>();
+        let json = serde_json::to_string(card).unwrap_or_default();
+        let store = st.store.lock().unwrap();
+        match self.card_msgs.get(&card.id) {
+            Some(id) => { let _ = store.update_message(*id, &json); }
+            None => {
+                if let Ok(m) = store.add_message(self.chat_id, "tool", &json, "local", Self::now()) { self.card_msgs.insert(card.id.clone(), m.id); }
+            }
+        }
+    }
+}
+
+impl Host for TauriHost {
+    fn emit(&mut self, ev: &StreamEvent) {
+        match ev {
+            StreamEvent::Token { text } => self.seg.push_str(text),
+            StreamEvent::Break => self.flush_segment(),
+            StreamEvent::Tool { card } => self.persist_card(card),
+            StreamEvent::Sources { items } => {
+                let st = self.app.state::<AppState>();
+                let _ = st.store.lock().unwrap().add_message(self.chat_id, "sources", &serde_json::to_string(items).unwrap_or_default(), "local", Self::now());
+            }
+            _ => {}
+        }
+        let _ = self.channel.send(ev.clone());
+    }
+
+    fn approve(&mut self, card: &ToolCard) -> bool {
+        let st = self.app.state::<AppState>();
+        let (tx, rx) = mpsc::channel();
+        st.approvals.lock().unwrap().insert(card.id.clone(), tx);
+        let decision = loop {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(v) => break v,
+                Err(mpsc::RecvTimeoutError::Timeout) => { if st.cancel.load(Ordering::Relaxed) { break false; } }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break false,
+            }
+        };
+        st.approvals.lock().unwrap().remove(&card.id);
+        decision
+    }
+
+    fn cancelled(&self) -> bool { self.app.state::<AppState>().cancel.load(Ordering::Relaxed) }
+
+    fn run_command(&mut self, command: &str) -> Result<String, String> {
+        let cwd = self.root.clone().ok_or("No workspace folder is open. Add a folder first.")?;
+        process::run_shell(command, &cwd, Duration::from_secs(120))
+    }
+
+    fn web_search(&mut self, query: &str) -> Result<String, String> {
+        if !self.web { return Err("Web search is turned off in Settings.".into()); }
+        let st = self.app.state::<AppState>();
+        let now = Self::now();
+        let cached = st.search_cache.lock().unwrap().get(query, now, 600).cloned();
+        let results = match cached {
+            Some(r) => r,
+            None => {
+                let r = web::DuckDuckGo.search(query, 8).map_err(|e| e.to_string())?;
+                let r = trim_results(r);
+                st.search_cache.lock().unwrap().put(query, now, r.clone());
+                r
+            }
+        };
+        if results.is_empty() { return Ok("No results found.".into()); }
+        self.emit(&StreamEvent::Sources { items: results.iter().map(|r| Source { title: r.title.clone(), url: r.url.clone() }).collect() });
+        Ok(format_for_model(&results))
+    }
+
+    fn fetch_page(&mut self, url: &str) -> Result<String, String> {
+        if !self.web { return Err("Web access is turned off in Settings.".into()); }
+        web::fetch_page_text(url, 6000)
+    }
+}

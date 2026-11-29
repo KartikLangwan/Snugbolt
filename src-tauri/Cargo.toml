@@ -13,3 +13,5 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 snugbolt-core = { path = "../crates/snugbolt-core" }
+snugbolt-runtime = { path = "../crates/snugbolt-runtime" }
+tauri-plugin-dialog = "2"

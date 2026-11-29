@@ -95,6 +95,11 @@ impl Store {
         Ok(Message { id: self.conn.last_insert_rowid(), chat_id, role: role.into(), content: content.into(), origin: origin.into(), created_at: now })
     }
 
+    pub fn update_message(&self, id: i64, content: &str) -> Result<(), StoreError> {
+        let n = self.conn.execute("UPDATE messages SET content=?2 WHERE id=?1", params![id, content])?;
+        if n == 0 { Err(StoreError::NotFound) } else { Ok(()) }
+    }
+
     pub fn messages(&self, chat_id: i64) -> Result<Vec<Message>, StoreError> {
         let mut st = self.conn.prepare("SELECT id,chat_id,role,content,origin,created_at FROM messages WHERE chat_id=?1 ORDER BY id")?;
         let rows = st.query_map(params![chat_id], |r| {
@@ -148,6 +153,16 @@ mod tests {
         assert_eq!(s.list_chats().unwrap()[0].title, "new");
         s.clear_all().unwrap();
         assert!(s.list_chats().unwrap().is_empty());
+    }
+
+    #[test]
+    fn update_message_changes_content() {
+        let s = Store::open_in_memory().unwrap();
+        let c = s.create_chat("x", "code", 1).unwrap();
+        let m = s.add_message(c.id, "tool", "{\"status\":\"running\"}", "local", 2).unwrap();
+        s.update_message(m.id, "{\"status\":\"done\"}").unwrap();
+        assert!(s.messages(c.id).unwrap()[0].content.contains("done"));
+        assert!(matches!(s.update_message(999, "x"), Err(StoreError::NotFound)));
     }
 
     #[test]

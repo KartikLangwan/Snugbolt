@@ -1,120 +1,311 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod host;
+
+use host::{AppState, DownloadEvent, InstallEvent};
 use serde::Serialize;
 use snugbolt_core::{
+    agent::{run_agent, ChatMsg, StreamEvent},
     fit::{estimate_fit, Fit},
     paths,
+    permissions::Posture,
     prompt::{build_system_prompt, estimate_tokens},
     store::{Chat, Message, Store},
     tools::Mode,
+    workspace::{Entry, Workspace},
 };
-use std::sync::Mutex;
-use tauri::Manager;
+use snugbolt_runtime::{engine::{Engine, EngineOpts}, hardware::{self, Hardware}, hf, install, llm::ChatClient};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use tauri::{ipc::Channel, AppHandle, Manager};
 
-struct AppState {
-    store: Mutex<Store>,
-    portable: bool,
+type Res<T> = Result<T, String>;
+fn err<E: std::fmt::Display>(e: E) -> String { e.to_string() }
+fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) }
+
+// ---------- app + chats ----------
+#[derive(Serialize)]
+struct AppInfo { name: &'static str, version: &'static str, portable: bool, tagline: &'static str, data_dir: String }
+
+#[tauri::command]
+fn app_info(st: tauri::State<AppState>) -> AppInfo {
+    AppInfo { name: snugbolt_core::APP_NAME, version: env!("CARGO_PKG_VERSION"), portable: st.portable, tagline: snugbolt_core::TAGLINE, data_dir: st.data_dir.display().to_string() }
 }
+#[tauri::command]
+fn list_chats(st: tauri::State<AppState>) -> Res<Vec<Chat>> { st.store.lock().unwrap().list_chats().map_err(err) }
+#[tauri::command]
+fn create_chat(st: tauri::State<AppState>, title: String, mode: String) -> Res<Chat> { st.store.lock().unwrap().create_chat(&title, &mode, now()).map_err(err) }
+#[tauri::command]
+fn rename_chat(st: tauri::State<AppState>, id: i64, title: String) -> Res<()> { st.store.lock().unwrap().rename_chat(id, &title).map_err(err) }
+#[tauri::command]
+fn delete_chat(st: tauri::State<AppState>, id: i64) -> Res<()> { st.store.lock().unwrap().delete_chat(id).map_err(err) }
+#[tauri::command]
+fn list_messages(st: tauri::State<AppState>, chat_id: i64) -> Res<Vec<Message>> { st.store.lock().unwrap().messages(chat_id).map_err(err) }
+#[tauri::command]
+fn clear_all_data(st: tauri::State<AppState>) -> Res<()> { st.store.lock().unwrap().clear_all().map_err(err) }
 
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+#[derive(Serialize)]
+struct PromptInfo { text: String, tokens: usize }
+#[tauri::command]
+fn system_prompt(date: String, mode: String) -> PromptInfo {
+    let text = build_system_prompt(&date, if mode == "code" { Mode::Code } else { Mode::Chat });
+    PromptInfo { tokens: estimate_tokens(&text), text }
 }
+#[tauri::command]
+fn model_fit(model_bytes: u64, vram_bytes: u64, ram_bytes: u64) -> Fit { estimate_fit(model_bytes, vram_bytes, ram_bytes) }
 
-fn err<E: std::fmt::Display>(e: E) -> String {
-    e.to_string()
+// ---------- hardware + engine ----------
+#[tauri::command(async)]
+fn hardware_info(st: tauri::State<AppState>) -> Hardware {
+    st.hardware.lock().unwrap().get_or_insert_with(hardware::detect).clone()
 }
 
 #[derive(Serialize)]
-struct AppInfo {
-    name: &'static str,
-    version: &'static str,
-    portable: bool,
-    tagline: &'static str,
+struct EngineStatus { installed: bool, version: Option<String>, running: bool, model: Option<String>, loading: bool, load_ms: u128 }
+
+#[tauri::command]
+fn engine_status(st: tauri::State<AppState>) -> EngineStatus {
+    let mut g = st.engine.lock().unwrap();
+    let running = g.as_mut().map(|e| e.is_running()).unwrap_or(false);
+    EngineStatus {
+        installed: st.find_binary().is_some(),
+        version: st.engine_version(),
+        running,
+        model: if running { g.as_ref().and_then(|e| e.model.file_name().map(|n| n.to_string_lossy().into_owned())) } else { None },
+        loading: st.loading.load(Ordering::Relaxed),
+        load_ms: g.as_ref().map(|e| e.load_ms).unwrap_or(0),
+    }
+}
+
+#[tauri::command(async)]
+fn engine_install(st: tauri::State<AppState>, backend: String, on_event: Channel<InstallEvent>) -> Res<String> {
+    let hw = st.hardware.lock().unwrap().get_or_insert_with(hardware::detect).clone();
+    let chosen = match backend.as_str() {
+        "cuda" => install::Backend::Cuda,
+        "vulkan" => install::Backend::Vulkan,
+        "cpu" => install::Backend::Cpu,
+        _ => install::choose_backend(hw.gpu_name.is_some(), cfg!(windows)),
+    };
+    st.install_cancel.store(false, Ordering::Relaxed);
+    let say = |stage: &str, done: u64, total: u64| { let _ = on_event.send(InstallEvent { stage: stage.into(), done, total }); };
+    say("check", 0, 0);
+    let (tag, assets) = install::latest_release()?;
+    let (main, rt) = install::pick_windows_assets(&assets, chosen).ok_or("No matching llama.cpp build was found for this PC. You can point Snugbolt at your own llama-server in Settings.")?;
+    let dest = st.data_dir.join("engine").join(format!("{tag}-{chosen:?}").to_lowercase());
+    let tmp = st.data_dir.join("engine").join("download");
+    std::fs::create_dir_all(&tmp).map_err(err)?;
+    for (label, asset) in std::iter::once(("engine", main)).chain(rt.into_iter().map(|a| ("runtime", a))) {
+        let zip = tmp.join(&asset.name);
+        install::download_to(&asset.url, &zip, &st.install_cancel, &mut |d, t| say(label, d, t))?;
+        say("unpack", 0, 0);
+        install::unzip(&zip, &dest)?;
+        let _ = std::fs::remove_file(&zip);
+    }
+    std::fs::write(st.data_dir.join("engine").join("version.txt"), format!("{tag} ({chosen:?})")).map_err(err)?;
+    say("done", 1, 1);
+    Ok(tag)
 }
 
 #[tauri::command]
-fn app_info(state: tauri::State<AppState>) -> AppInfo {
-    AppInfo {
-        name: snugbolt_core::APP_NAME,
-        version: env!("CARGO_PKG_VERSION"),
-        portable: state.portable,
-        tagline: snugbolt_core::TAGLINE,
+fn cancel_install(st: tauri::State<AppState>) { st.install_cancel.store(true, Ordering::Relaxed); }
+
+// ---------- local models ----------
+#[derive(Serialize)]
+struct LocalModel { id: String, path: String, size_bytes: u64, external: bool }
+
+#[tauri::command]
+fn list_models(st: tauri::State<AppState>) -> Vec<LocalModel> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(st.models_dir()) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().map(|x| x.eq_ignore_ascii_case("gguf")).unwrap_or(false) {
+                out.push(LocalModel { id: e.file_name().to_string_lossy().into_owned(), path: p.display().to_string(), size_bytes: e.metadata().map(|m| m.len()).unwrap_or(0), external: false });
+            }
+        }
+    }
+    for p in st.external_models() {
+        let pb = PathBuf::from(&p);
+        if pb.exists() {
+            out.push(LocalModel { id: pb.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(p.clone()), size_bytes: pb.metadata().map(|m| m.len()).unwrap_or(0), path: p, external: true });
+        }
+    }
+    out.sort_by(|a, b| a.id.to_lowercase().cmp(&b.id.to_lowercase()));
+    out
+}
+
+#[tauri::command]
+fn import_model(st: tauri::State<AppState>, path: String) -> Res<()> {
+    let p = PathBuf::from(&path);
+    if !p.is_file() || !p.extension().map(|x| x.eq_ignore_ascii_case("gguf")).unwrap_or(false) { return Err("Choose a .gguf model file.".into()); }
+    let mut v = st.external_models();
+    if !v.contains(&path) { v.push(path); }
+    st.save_external_models(&v)
+}
+
+#[tauri::command]
+fn delete_model(st: tauri::State<AppState>, path: String) -> Res<()> {
+    let p = PathBuf::from(&path);
+    let mut ext = st.external_models();
+    if ext.contains(&path) {
+        ext.retain(|x| x != &path);
+        return st.save_external_models(&ext); // imported files are only un-listed, never deleted
+    }
+    if p.parent() != Some(st.models_dir().as_path()) { return Err("That file is not in the Snugbolt models folder.".into()); }
+    std::fs::remove_file(p).map_err(err)
+}
+
+#[tauri::command(async)]
+fn hf_search(query: String, token: Option<String>) -> Res<Vec<hf::HfModel>> { hf::search(&query, token.as_deref()) }
+#[tauri::command(async)]
+fn hf_files(repo: String, token: Option<String>) -> Res<Vec<hf::HfFile>> { hf::files(&repo, token.as_deref()) }
+
+#[tauri::command(async)]
+fn download_model(st: tauri::State<AppState>, repo: String, file: String, token: Option<String>, on_event: Channel<DownloadEvent>) -> Res<String> {
+    let id = format!("{repo}/{file}");
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    st.downloads.lock().unwrap().insert(id.clone(), cancel.clone());
+    let send = |state: &str, done: u64, total: u64, error: Option<String>| { let _ = on_event.send(DownloadEvent { id: id.clone(), done, total, state: state.into(), error }); };
+    send("running", 0, 0, None);
+    let r = hf::download(&repo, &file, &st.models_dir(), token.as_deref(), &cancel, &mut |p| send("running", p.done, p.total, None));
+    st.downloads.lock().unwrap().remove(&id);
+    match r {
+        Ok(p) => { send("done", 1, 1, None); Ok(p.display().to_string()) }
+        Err(e) if e == "cancelled" => { send("cancelled", 0, 0, None); Err(e) }
+        Err(e) => { send("error", 0, 0, Some(e.clone())); Err(e) }
     }
 }
 
 #[tauri::command]
-fn list_chats(state: tauri::State<AppState>) -> Result<Vec<Chat>, String> {
-    state.store.lock().unwrap().list_chats().map_err(err)
+fn cancel_download(st: tauri::State<AppState>, id: String) {
+    if let Some(c) = st.downloads.lock().unwrap().get(&id) { c.store(true, Ordering::Relaxed); }
+}
+
+#[tauri::command(async)]
+fn load_model(st: tauri::State<AppState>, path: String, ctx: u32, idle_minutes: u32, threads: u32, flash_attn: bool) -> Res<u64> {
+    let bin = st.find_binary().ok_or("The engine is not installed yet. Open Models and install it first.")?;
+    st.loading.store(true, Ordering::Relaxed);
+    if let Some(mut old) = st.engine.lock().unwrap().take() { old.stop(); }
+    let opts = EngineOpts { ctx: ctx.clamp(512, 131072), threads, flash_attn, idle_minutes };
+    let r = Engine::start(&bin, &PathBuf::from(&path), &opts, &st.data_dir.join("logs"), 300);
+    st.loading.store(false, Ordering::Relaxed);
+    match r {
+        Ok(e) => { let ms = e.load_ms as u64; *st.opts.lock().unwrap() = opts; *st.engine.lock().unwrap() = Some(e); Ok(ms) }
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 #[tauri::command]
-fn create_chat(state: tauri::State<AppState>, title: String, mode: String) -> Result<Chat, String> {
-    state.store.lock().unwrap().create_chat(&title, &mode, now()).map_err(err)
+fn unload_model(st: tauri::State<AppState>) {
+    if let Some(mut e) = st.engine.lock().unwrap().take() { e.stop(); }
 }
 
+// ---------- workspaces (Code mode) ----------
 #[tauri::command]
-fn rename_chat(state: tauri::State<AppState>, id: i64, title: String) -> Result<(), String> {
-    state.store.lock().unwrap().rename_chat(id, &title).map_err(err)
-}
-
+fn list_workspaces(st: tauri::State<AppState>) -> Vec<String> { st.workspaces() }
 #[tauri::command]
-fn delete_chat(state: tauri::State<AppState>, id: i64) -> Result<(), String> {
-    state.store.lock().unwrap().delete_chat(id).map_err(err)
+fn add_workspace(st: tauri::State<AppState>, path: String) -> Res<Vec<String>> {
+    let p = std::fs::canonicalize(&path).map_err(|_| "That folder does not exist.".to_string())?;
+    if !p.is_dir() { return Err("Choose a folder.".into()); }
+    let mut v = st.workspaces();
+    let s = p.display().to_string();
+    if !v.contains(&s) { v.push(s); }
+    st.save_workspaces(&v)?;
+    Ok(v)
 }
-
 #[tauri::command]
-fn list_messages(state: tauri::State<AppState>, chat_id: i64) -> Result<Vec<Message>, String> {
-    state.store.lock().unwrap().messages(chat_id).map_err(err)
+fn remove_workspace(st: tauri::State<AppState>, path: String) -> Res<Vec<String>> {
+    let mut v = st.workspaces();
+    v.retain(|x| x != &path);
+    st.save_workspaces(&v)?;
+    Ok(v)
 }
-
 #[tauri::command]
-fn add_message(state: tauri::State<AppState>, chat_id: i64, role: String, content: String, origin: String) -> Result<Message, String> {
-    state.store.lock().unwrap().add_message(chat_id, &role, &content, &origin, now()).map_err(err)
+fn workspace_dir(root: String, rel: String) -> Res<Vec<Entry>> {
+    Workspace::new(vec![PathBuf::from(root)]).list_dir(&rel).map_err(err)
 }
 
+// ---------- chat ----------
 #[tauri::command]
-fn clear_all_data(state: tauri::State<AppState>) -> Result<(), String> {
-    state.store.lock().unwrap().clear_all().map_err(err)
+fn approve_tool(st: tauri::State<AppState>, id: String, allow: bool) {
+    if let Some(tx) = st.approvals.lock().unwrap().get(&id) { let _ = tx.send(allow); }
 }
-
-#[derive(Serialize)]
-struct PromptInfo {
-    text: String,
-    tokens: usize,
-}
-
 #[tauri::command]
-fn system_prompt(date: String, mode: String) -> PromptInfo {
+fn cancel_chat(st: tauri::State<AppState>) { st.cancel.store(true, Ordering::Relaxed); }
+
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
+fn chat_send(app: AppHandle, chat_id: i64, mode: String, text: String, posture: String, date: String, temperature: f32, web: bool, on_event: Channel<StreamEvent>) -> Res<()> {
+    let st = app.state::<AppState>();
+    st.cancel.store(false, Ordering::Relaxed);
     let m = if mode == "code" { Mode::Code } else { Mode::Chat };
-    let text = build_system_prompt(&date, m);
-    PromptInfo { tokens: estimate_tokens(&text), text }
-}
+    let posture = match posture.as_str() { "plan" => Posture::Plan, "accept_edits" => Posture::AcceptEdits, "full" => Posture::Full, _ => Posture::Ask };
 
-#[tauri::command]
-fn model_fit(model_bytes: u64, vram_bytes: u64, ram_bytes: u64) -> Fit {
-    estimate_fit(model_bytes, vram_bytes, ram_bytes)
+    st.store.lock().unwrap().add_message(chat_id, "user", &text, "local", now()).map_err(err)?;
+    let base = st.engine.lock().unwrap().as_mut().and_then(|e| if e.is_running() { Some(e.base_url()) } else { None });
+    let Some(base) = base else {
+        let _ = on_event.send(StreamEvent::Error { message: "No model is loaded. Pick a model at the bottom of the chat (or open Models to download one).".into() });
+        return Ok(());
+    };
+
+    // History: user/assistant text only, newest kept, trimmed to ~60% of the context window.
+    let ctx = st.opts.lock().unwrap().ctx as usize;
+    let history = st.store.lock().unwrap().messages(chat_id).map_err(err)?;
+    let mut msgs: Vec<ChatMsg> = history.iter().filter(|h| h.role == "user" || h.role == "assistant").map(|h| ChatMsg::new(&h.role, &h.content)).collect();
+    let sys = build_system_prompt(&date, m);
+    let mut budget = (ctx * 6 / 10).saturating_sub(estimate_tokens(&sys) + 400);
+    let mut keep = 0usize;
+    for h in msgs.iter().rev() { let t = estimate_tokens(&h.content); if t > budget && keep > 0 { break; } budget = budget.saturating_sub(t); keep += 1; }
+    let start = msgs.len() - keep;
+    let mut convo = vec![ChatMsg::new("system", &sys)];
+    convo.extend(msgs.drain(start..));
+
+    let ws = if m == Mode::Code { Workspace::new(st.workspaces().into_iter().map(PathBuf::from).collect()) } else { Workspace::default() };
+    let mut client = ChatClient::local(base, st.cancel.clone());
+    client.temperature = temperature.clamp(0.0, 2.0);
+    let mut host = host::TauriHost::new(app.clone(), chat_id, on_event.clone(), ws.roots().first().cloned(), web);
+
+    let t0 = std::time::Instant::now();
+    let result = run_agent(&mut client, &mut host, &ws, m, posture, &mut convo);
+    host.flush_segment();
+    match result {
+        Ok(out) => {
+            let ms = t0.elapsed().as_millis() as u64;
+            let tps = if ms > 0 { out.tokens as f32 / (ms as f32 / 1000.0) } else { 0.0 };
+            let _ = on_event.send(StreamEvent::Done { tokens: out.tokens, tps, ms });
+        }
+        Err(e) => { let _ = on_event.send(StreamEvent::Error { message: e }); }
+    }
+    Ok(())
 }
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let exe_dir = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-                .unwrap_or_default();
+            let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_default();
             let os_dir = app.path().app_data_dir()?;
             let data_dir = paths::resolve_data_dir(&exe_dir, &os_dir);
             std::fs::create_dir_all(&data_dir)?;
             let store = Store::open(&data_dir.join("chats.db"))?;
-            app.manage(AppState { store: Mutex::new(store), portable: paths::is_portable(&exe_dir) });
+            app.manage(AppState::new(store, data_dir, paths::is_portable(&exe_dir)));
             Ok(())
         })
+        .on_window_event(|w, ev| {
+            // Stop the engine process when the app closes, so no llama-server is left behind.
+            if let tauri::WindowEvent::Destroyed = ev {
+                if let Some(st) = w.try_state::<AppState>() {
+                    if let Some(mut e) = st.engine.lock().unwrap().take() { e.stop(); }
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
-            app_info, list_chats, create_chat, rename_chat, delete_chat, list_messages,
-            add_message, clear_all_data, system_prompt, model_fit
+            app_info, list_chats, create_chat, rename_chat, delete_chat, list_messages, clear_all_data, system_prompt, model_fit,
+            hardware_info, engine_status, engine_install, cancel_install,
+            list_models, import_model, delete_model, hf_search, hf_files, download_model, cancel_download, load_model, unload_model,
+            list_workspaces, add_workspace, remove_workspace, workspace_dir,
+            approve_tool, cancel_chat, chat_send
         ])
         .run(tauri::generate_context!())
         .expect("error while running Snugbolt");
