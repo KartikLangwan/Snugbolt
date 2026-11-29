@@ -61,16 +61,38 @@ pub fn pick_windows_assets(assets: &[Asset], backend: Backend) -> Option<(Asset,
     Some((engine, cudart))
 }
 
+pub const REPO: &str = "ggml-org/llama.cpp";
+
+/// The newest llama.cpp release and its files. Uses the GitHub API; if that is refused (its limit is
+/// 60 requests an hour per IP, and some networks block it), the release page's redirect gives the tag
+/// and the Windows file names are built from llama.cpp's fixed naming scheme.
 pub fn latest_release() -> Result<(String, Vec<Asset>), String> {
-    crate::netlog::record("Engine update check", "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest");
+    match latest_release_api() {
+        Ok(r) if !r.1.is_empty() => Ok(r),
+        api => {
+            let why = api.err().unwrap_or_else(|| "the release lists no files".into());
+            crate::applog::log("WARN", &format!("llama.cpp release API: {why}; using the release page instead"));
+            let tag = latest_tag_via_redirect().map_err(|e| format!("could not check llama.cpp releases ({why}; {e})"))?;
+            Ok((tag.clone(), assets_from_scheme(&tag)))
+        }
+    }
+}
+
+fn latest_release_api() -> Result<(String, Vec<Asset>), String> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    crate::netlog::record("Engine update check", &url);
     let v: serde_json::Value = crate::http()
-        .get("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest")
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(20))
         .set("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|e| format!("could not check llama.cpp releases: {e}"))?
+        .map_err(|e| match e {
+            ureq::Error::Status(403, _) | ureq::Error::Status(429, _) => "GitHub's request limit was reached".to_string(),
+            other => other.to_string(),
+        })?
         .into_json()
         .map_err(|e| e.to_string())?;
-    let tag = v.get("tag_name").and_then(|t| t.as_str()).unwrap_or("unknown").to_string();
+    let tag = v.get("tag_name").and_then(|t| t.as_str()).ok_or("no tag in the answer")?.to_string();
     let assets = v
         .get("assets")
         .and_then(|a| a.as_array())
@@ -79,14 +101,75 @@ pub fn latest_release() -> Result<(String, Vec<Asset>), String> {
     Ok((tag, assets))
 }
 
-pub fn download_to(url: &str, dest: &Path, cancel: &AtomicBool, on_progress: &mut dyn FnMut(u64, u64)) -> Result<(), String> {
+fn latest_tag_via_redirect() -> Result<String, String> {
+    let url = format!("https://github.com/{REPO}/releases/latest");
+    crate::netlog::record("Engine update check", &url);
+    let agent = ureq::AgentBuilder::new().try_proxy_from_env(true).redirects(0).timeout(std::time::Duration::from_secs(20)).user_agent("Snugbolt").build();
+    let resp = match agent.get(&url).call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => return Err(e.to_string()),
+    };
+    let loc = resp.header("location").ok_or("no redirect from the release page")?;
+    tag_from_location(loc).ok_or_else(|| format!("unexpected release address {loc}"))
+}
+
+pub fn tag_from_location(loc: &str) -> Option<String> {
+    let tag = loc.rsplit("/tag/").next().filter(|_| loc.contains("/tag/"))?.trim_end_matches('/');
+    (!tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_')).then(|| tag.to_string())
+}
+
+/// Windows x64 file names as llama.cpp publishes them (release-publish.yml): `llama-<tag>-bin-win-<backend>-x64.zip`,
+/// plus `cudart-llama-bin-win-cuda-<ver>-x64.zip` with the CUDA DLLs. Sizes are unknown here (0).
+pub fn assets_from_scheme(tag: &str) -> Vec<Asset> {
+    let base = format!("https://github.com/{REPO}/releases/download/{tag}");
+    ["cpu", "vulkan", "cuda-12.4"]
+        .iter()
+        .map(|b| format!("llama-{tag}-bin-win-{b}-x64.zip"))
+        .chain(std::iter::once("cudart-llama-bin-win-cuda-12.4-x64.zip".to_string()))
+        .map(|name| Asset { url: format!("{base}/{name}"), name, size: 0 })
+        .collect()
+}
+
+/// Download with resume: a broken connection continues where it stopped (up to 4 tries), and the result
+/// must have the size GitHub announced, so a cut-off download is never unpacked.
+pub fn download_to(url: &str, dest: &Path, expected: u64, cancel: &AtomicBool, on_progress: &mut dyn FnMut(u64, u64)) -> Result<(), String> {
     crate::netlog::record("Engine download", url);
-    let resp = crate::http().get(url).call().map_err(|e| format!("download failed: {e}"))?;
-    let total: u64 = resp.header("Content-Length").and_then(|v| v.parse().ok()).unwrap_or(0);
-    let mut out = fs::File::create(dest).map_err(|e| e.to_string())?;
+    let part = dest.with_extension("part");
+    let _ = fs::remove_file(&part);
+    let mut last_err = String::new();
+    for attempt in 0..4 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(2 * attempt as u64));
+        }
+        match download_once(url, &part, expected, cancel, on_progress) {
+            Ok(()) => {
+                fs::rename(&part, dest).map_err(|e| e.to_string())?;
+                return Ok(());
+            }
+            Err(e) if e == "cancelled" => { let _ = fs::remove_file(&part); return Err(e); }
+            Err(e) => { crate::applog::log("WARN", &format!("engine download try {}: {e}", attempt + 1)); last_err = e; }
+        }
+    }
+    let _ = fs::remove_file(&part);
+    Err(format!("download failed after 4 tries: {last_err}"))
+}
+
+fn download_once(url: &str, part: &Path, expected: u64, cancel: &AtomicBool, on_progress: &mut dyn FnMut(u64, u64)) -> Result<(), String> {
+    let have = fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+    let agent = if crate::is_local_url(url) { crate::http_local() } else { crate::http() };
+    let mut req = agent.get(url);
+    if have > 0 {
+        req = req.set("Range", &format!("bytes={have}-"));
+    }
+    let resp = req.call().map_err(|e| e.to_string())?;
+    let resumed = have > 0 && resp.status() == 206;
+    let len: u64 = resp.header("Content-Length").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let total = if expected > 0 { expected } else if resumed { have + len } else { len };
+    let mut out = fs::OpenOptions::new().create(true).write(true).append(resumed).truncate(!resumed).open(part).map_err(|e| e.to_string())?;
+    let mut done = if resumed { have } else { 0 };
     let mut r = resp.into_reader();
     let mut buf = vec![0u8; 256 * 1024];
-    let mut done = 0u64;
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled".into());
@@ -98,6 +181,10 @@ pub fn download_to(url: &str, dest: &Path, cancel: &AtomicBool, on_progress: &mu
         out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
         done += n as u64;
         on_progress(done, total);
+    }
+    out.flush().map_err(|e| e.to_string())?;
+    if total > 0 && done != total {
+        return Err(format!("the download stopped early ({done} of {total} bytes)"));
     }
     Ok(())
 }
@@ -127,7 +214,39 @@ pub fn unzip(zip_path: &Path, dest: &Path) -> Result<usize, String> {
 }
 
 /// Find `llama-server(.exe)` anywhere inside an install folder.
+/// The engine folder named in `current.txt` wins; older installs without that file fall back to a search.
 pub fn find_server_binary(dir: &Path) -> Option<PathBuf> {
+    if let Some(cur) = fs::read_to_string(dir.join(CURRENT_FILE)).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && !s.contains(['/', '\\', '.'])) {
+        return search_server_binary(&dir.join(cur));
+    }
+    search_server_binary(dir)
+}
+
+pub const CURRENT_FILE: &str = "current.txt";
+
+/// After an install: remember which folder is current, then delete older engine folders (a CUDA build is
+/// hundreds of MB). Folders still in use (locked on Windows) are left and removed at a later start.
+pub fn set_current_and_prune(dir: &Path, current: &str) -> std::io::Result<()> {
+    fs::write(dir.join(CURRENT_FILE), current)?;
+    prune_old(dir);
+    Ok(())
+}
+
+pub fn prune_old(dir: &Path) {
+    let Some(cur) = fs::read_to_string(dir.join(CURRENT_FILE)).ok().map(|s| s.trim().to_string()) else { return };
+    if cur.is_empty() || search_server_binary(&dir.join(&cur)).is_none() { return; } // never delete the only working engine
+    if let Ok(rd) = fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if p.is_dir() && name != cur {
+                let _ = fs::remove_dir_all(&p);
+            }
+        }
+    }
+}
+
+fn search_server_binary(dir: &Path) -> Option<PathBuf> {
     let name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
     fn rec(d: &Path, name: &str, depth: usize) -> Option<PathBuf> {
         for e in fs::read_dir(d).ok()?.flatten() {
@@ -149,6 +268,74 @@ pub fn find_server_binary(dir: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_page_fallback_builds_the_real_windows_names() {
+        assert_eq!(tag_from_location("https://github.com/ggml-org/llama.cpp/releases/tag/b7310"), Some("b7310".into()));
+        assert_eq!(tag_from_location("https://github.com/ggml-org/llama.cpp/releases"), None);
+        let a = assets_from_scheme("b7310");
+        let (main, rt) = pick_windows_assets(&a, Backend::Cuda).unwrap();
+        assert_eq!(main.name, "llama-b7310-bin-win-cuda-12.4-x64.zip");
+        assert_eq!(main.url, "https://github.com/ggml-org/llama.cpp/releases/download/b7310/llama-b7310-bin-win-cuda-12.4-x64.zip");
+        assert_eq!(rt.unwrap().name, "cudart-llama-bin-win-cuda-12.4-x64.zip");
+        assert_eq!(pick_windows_assets(&a, Backend::Vulkan).unwrap().0.name, "llama-b7310-bin-win-vulkan-x64.zip");
+        assert_eq!(pick_windows_assets(&a, Backend::Cpu).unwrap().0.name, "llama-b7310-bin-win-cpu-x64.zip");
+    }
+
+    #[test]
+    fn current_release_names_with_arm64_and_cuda13_pick_x64_cuda12() {
+        let names = ["llama-b7310-bin-win-cpu-arm64.zip", "llama-b7310-bin-win-cpu-x64.zip", "llama-b7310-bin-win-cuda-12.4-x64.zip", "llama-b7310-bin-win-cuda-13.5-x64.zip",
+            "llama-b7310-bin-win-cuda-13.5-arm64.zip", "cudart-llama-bin-win-cuda-12.4-x64.zip", "cudart-llama-bin-win-cuda-13.5-x64.zip", "llama-b7310-bin-win-vulkan-x64.zip",
+            "llama-b7310-bin-win-vulkan-arm64.zip", "llama-b7310-bin-win-openvino-2026.4.1-x64.zip", "llama-b7310-bin-ubuntu-x64.tar.gz"];
+        let a: Vec<Asset> = names.iter().map(|n| a(n)).collect();
+        let (m, rt) = pick_windows_assets(&a, Backend::Cuda).unwrap();
+        assert_eq!(m.name, "llama-b7310-bin-win-cuda-12.4-x64.zip");
+        assert_eq!(rt.unwrap().name, "cudart-llama-bin-win-cuda-12.4-x64.zip");
+        assert_eq!(pick_windows_assets(&a, Backend::Vulkan).unwrap().0.name, "llama-b7310-bin-win-vulkan-x64.zip");
+    }
+
+    #[test]
+    fn downloads_resume_after_a_broken_connection_and_check_the_size() {
+        use std::io::{BufRead, BufReader};
+        let body: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/f.zip", l.local_addr().unwrap().port());
+        let b2 = body.clone();
+        std::thread::spawn(move || {
+            for (i, s) in l.incoming().enumerate().take(2) {
+                let mut s = s.unwrap();
+                let mut start = 0usize;
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                loop { let mut line = String::new(); r.read_line(&mut line).unwrap(); if line.trim().is_empty() { break; }
+                    if let Some(v) = line.to_lowercase().strip_prefix("range: bytes=") { start = v.trim().trim_end_matches('-').parse().unwrap(); } }
+                if i == 0 {
+                    // first try: announce everything, send half, hang up
+                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", b2.len()).as_bytes());
+                    let _ = s.write_all(&b2[..100_000]);
+                } else {
+                    let _ = s.write_all(format!("HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\n\r\n", b2.len() - start).as_bytes());
+                    let _ = s.write_all(&b2[start..]);
+                }
+            }
+        });
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("f.zip");
+        download_to(&url, &dest, body.len() as u64, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), body);
+        assert!(!d.path().join("f.part").exists());
+    }
+
+    #[test]
+    fn the_current_engine_folder_wins_and_old_ones_are_pruned() {
+        let d = tempfile::tempdir().unwrap();
+        let exe = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+        for v in ["b100-cuda", "b200-cuda"] { fs::create_dir_all(d.path().join(v)).unwrap(); fs::write(d.path().join(v).join(exe), "x").unwrap(); }
+        fs::create_dir_all(d.path().join("download")).unwrap();
+        set_current_and_prune(d.path(), "b200-cuda").unwrap();
+        assert_eq!(find_server_binary(d.path()).unwrap(), d.path().join("b200-cuda").join(exe));
+        assert!(!d.path().join("b100-cuda").exists());
+        assert!(!d.path().join("download").exists());
+    }
 
     fn a(n: &str) -> Asset {
         Asset { name: n.into(), url: format!("https://x/{n}"), size: 1 }

@@ -9,24 +9,39 @@ export interface SetupApi {
   downloadModel: (repo: string, file: string, on: (e: DownloadEvent) => void, saveAs?: string) => Promise<string>;
   /** Refresh lists and start the model with this file name. */
   loadModel: (fileName: string) => Promise<void>;
+  /** True once the user pressed Cancel: setup stops before the next step. */
+  cancelled?: () => boolean;
 }
+
+/** Download ids as the Rust side names them (`repo/saved file name`), so Cancel can find every one. */
+export const downloadIds = (pick: RecPick) => [`${pick.repo}/${savedName(pick)}`, ...(pick.mmproj ? [`${pick.repo}/${mmprojName(savedName(pick))}`] : [])];
 
 export const stem = (file: string) => file.replace(/\.gguf$/i, "");
 export const mmprojName = (file: string) => `${stem(file)}.mmproj.gguf`;
 
+/** The name the model is saved under. An uncensored build whose file is named like the original model gets
+ *  a prefix, so the two never overwrite each other and it is clear which one is which. */
+export const savedName = (pick: Pick<RecPick, "file" | "role">) =>
+  pick.role === "uncensored" && !/abliterat|uncensor|heretic/i.test(pick.file) ? `abliterated-${pick.file}` : pick.file;
+
 export async function runSetup(pick: RecPick, engineInstalled: boolean, api: SetupApi, onProgress: (p: SetupProgress) => void): Promise<void> {
+  const check = () => { if (api.cancelled?.()) throw new Error("cancelled"); };
   if (!engineInstalled) {
     onProgress({ stage: "engine", done: 0, total: 0 });
     await api.engineInstall((e) => onProgress({ stage: "engine", done: e.done, total: e.total }));
   }
+  check();
   onProgress({ stage: "model", done: 0, total: pick.size_bytes });
-  await api.downloadModel(pick.repo, pick.file, (e) => onProgress({ stage: "model", done: e.done, total: e.total || pick.size_bytes }));
+  const name = savedName(pick);
+  await api.downloadModel(pick.repo, pick.file, (e) => onProgress({ stage: "model", done: e.done, total: e.total || pick.size_bytes }), name === pick.file ? undefined : name);
+  check();
   if (pick.mmproj) {
     onProgress({ stage: "vision", done: 0, total: pick.mmproj.size });
-    await api.downloadModel(pick.repo, pick.mmproj.name, (e) => onProgress({ stage: "vision", done: e.done, total: e.total || pick.mmproj!.size }), mmprojName(pick.file));
+    await api.downloadModel(pick.repo, pick.mmproj.name, (e) => onProgress({ stage: "vision", done: e.done, total: e.total || pick.mmproj!.size }), mmprojName(name));
+    check();
   }
   onProgress({ stage: "load", done: 0, total: 0 });
-  await api.loadModel(pick.file);
+  await api.loadModel(name);
   onProgress({ stage: "done", done: 1, total: 1 });
 }
 

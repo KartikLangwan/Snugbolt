@@ -1,19 +1,23 @@
 import { applyAppearance } from "./lib/appearance";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
 import { Sidebar } from "./components/Sidebar";
+import { prettyModel } from "./components/ModelPicker";
+import { effective } from "./lib/modelPrefs";
+import { runQuickTest, scoreFor } from "./lib/toolTest";
 import { Toasts } from "./components/Toasts";
 import { toast } from "./lib/toast";
-import { backend, inTauri, type AppInfo, type Chat, type UpdateInfo } from "./lib/backend";
+import { backend, inTauri, inWeb, type AppInfo, type Chat, type UpdateInfo } from "./lib/backend";
 import { openExternal } from "./lib/external";
 import { Icon } from "./lib/icons";
 import { getSettings, setSetting, useSettings } from "./lib/settings";
 import type { EngineStatus, Hardware, LocalModel, Mode } from "./lib/types";
 import { useT } from "./lib/useT";
 import { ChatScreen } from "./views/ChatScreen";
-import { Welcome } from "./views/Welcome";
-import { ModelsScreen } from "./views/ModelsScreen";
-import { SettingsScreen } from "./views/SettingsScreen";
+// Screens that are not needed at start load on first use, so the app opens faster.
+const Welcome = lazy(() => import("./views/Welcome").then((m) => ({ default: m.Welcome })));
+const ModelsScreen = lazy(() => import("./views/ModelsScreen").then((m) => ({ default: m.ModelsScreen })));
+const SettingsScreen = lazy(() => import("./views/SettingsScreen").then((m) => ({ default: m.SettingsScreen })));
 
 type Screen = "main" | "models" | "settings" | "welcome";
 const EMPTY_ENGINE: EngineStatus = { installed: false, version: null, running: false, model: null, loading: false, load_ms: 0 };
@@ -25,6 +29,8 @@ export default function App() {
   const settings = useSettings();
   const [mode, setMode] = useState<Mode>("chat");
   const [screen, setScreen] = useState<Screen>("main");
+  const screenRef = useRef<Screen>("main");
+  screenRef.current = screen;
   const [chats, setChats] = useState<Chat[]>([]);
   const [active, setActive] = useState<Record<Mode, number | null>>({ chat: null, code: null });
   const [info, setInfo] = useState<AppInfo | null>(null);
@@ -34,6 +40,10 @@ export default function App() {
   const [loadingId, setLoadingId] = useState<string | null>(null);
   const [workspaces, setWorkspaces] = useState<string[]>([]);
   const [fresh, setFresh] = useState<Record<Mode, number>>({ chat: 0, code: 0 }); // bump to reset a screen
+  // The chat that is answering and its mode. The other mode's screen stays mounted (hidden) only while it
+  // is still answering, so switching modes or opening Settings never cuts an answer off.
+  // Tracked per mode: one screen finishing (or being refused) must never clear the other one's marker.
+  const [busy, setBusyState] = useState<Record<Mode, number | null>>({ chat: null, code: null });
   const autoloaded = useRef(false);
   const loadingRef = useRef(false); // a model load is in flight (state updates are async, a ref is not)
 
@@ -45,19 +55,28 @@ export default function App() {
   const refreshEngine = useCallback(async () => { setEngine(await backend.engineStatus()); setModels(await backend.listModels()); setDataReady(true); }, []);
 
   useEffect(() => {
+    // Older versions kept the Hugging Face token in page storage. Move it to the OS keychain once.
+    const old = getSettings().hfToken;
+    if (old) void backend.hfTokenSet(String(old)).then(() => setSetting("hfToken", "")).catch(() => {});
     void backend.appInfo().then(setInfo);
+    // Browser access was on last time: start it again.
+    if (inTauri && getSettings().webAccess) void backend.webStart(Number(getSettings().webPort) || 4321, !!getSettings().webLan).catch((e) => toast.error(String(e)));
     void backend.hardware().then(setHw);
     void backend.listWorkspaces().then(setWorkspaces);
     void refreshChats();
     void refreshEngine();
   }, [refreshChats, refreshEngine]);
 
-  // Theme + language on <html>
+  // Theme + language on <html>. "System" follows Windows live when the user switches light/dark.
   useEffect(() => {
     const root = document.documentElement;
-    const dark = settings.theme === "dark" || (settings.theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
-    root.dataset.theme = dark ? "dark" : "light";
+    const mq = matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => { root.dataset.theme = settings.theme === "dark" || (settings.theme === "system" && mq.matches) ? "dark" : "light"; };
+    apply();
     root.lang = settings.lang;
+    if (settings.theme !== "system") return;
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
   }, [settings.theme, settings.lang]);
   useEffect(() => { applyAppearance(document.documentElement, settings); }, [settings.accent, settings.textSize, settings.density, settings.reduceMotion, settings.highContrast]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -68,16 +87,19 @@ export default function App() {
     setLoadingId(m.id);
     try {
       const s = getSettings();
-      await backend.loadModel(m.path, { ctx: Number(s.context) || 8192, idleMinutes: Number(s.idleUnload) || 0, threads: Number(s.threads) || 0, flashAttn: !!s.flash });
+      await backend.loadModel(m.path, { ctx: effective(m.id, s).ctx, idleMinutes: Number(s.idleUnload) || 0, threads: Number(s.threads) || 0, flashAttn: !!s.flash });
       setSetting("lastModel", m.id);
+      // First time this model runs: a quick check (a few seconds) whether it uses tools well.
+      if (!scoreFor(m.id)) setTimeout(() => void runQuickTest(m.id), 300);
     } catch (e) {
-      toast.error(String(e));
+      if (!String(e).includes("cancelled")) toast.error(String(e));
     }
     loadingRef.current = false;
     setLoadingId(null);
     await refreshEngine();
   }, [refreshEngine]);
 
+  const cancelLoad = useCallback(async () => { try { await backend.cancelLoad(); } catch (e) { toast.error(String(e)); } }, []);
   const unload = useCallback(async () => { try { await backend.unloadModel(); } catch (e) { toast.error(String(e)); } await refreshEngine(); }, [refreshEngine]);
 
   // Load the last model once, in the background, so the first message is fast.
@@ -134,15 +156,17 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && screenRef.current === "settings" && !document.querySelector(".modal, .palette")) { setScreen("main"); return; }
       if (!(e.ctrlKey || e.metaKey)) return;
       const k = e.key.toLowerCase();
       if (k === "1") { e.preventDefault(); goMode("chat"); }
-      else if (k === "2") { e.preventDefault(); goMode("code"); }
-      else if (k === "3") { e.preventDefault(); setScreen("models"); }
+      else if (k === "2") { e.preventDefault(); if (!inWeb) goMode("code"); }
+      else if (k === "3") { e.preventDefault(); if (!inWeb) setScreen("models"); }
       else if (k === "4") { e.preventDefault(); setScreen("settings"); }
       else if (k === "n") { e.preventDefault(); newChat(); }
       else if (k === "b") { e.preventDefault(); setSetting("sidebarOpen", !getSettings().sidebarOpen); }
       else if (k === "k") { e.preventDefault(); setPaletteOpen((o) => !o); }
+      else if (k === "/") { e.preventDefault(); setSettingsSection("shortcuts"); setScreen("settings"); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -160,15 +184,13 @@ export default function App() {
       act("theme", t("palette.theme"), "eye", () => setSetting("theme", document.documentElement.dataset.theme === "dark" ? "light" : "dark")),
       act("sidebar", t("palette.sidebar"), "sidebar", () => setSetting("sidebarOpen", !getSettings().sidebarOpen), "Ctrl+B"),
       ...(["plan", "ask", "accept_edits", "full"] as const).map((pst) => act("posture-" + pst, t(`posture.${pst}` as const), "shield", () => setSetting("posture", pst), t("nav.code"))),
-      ...models.map((m) => act("model-" + m.id, m.id.replace(/\.gguf$/i, ""), "cpu", () => void loadModel(m), t("picker.noModel"))),
+      ...models.map((m) => act("model-" + m.id, prettyModel(m.id), "cpu", () => void loadModel(m), t("palette.loadModel"))),
     ];
     for (const c of chats) items.push({ id: "chat-" + c.id, label: c.title, hint: c.mode === "code" ? t("nav.code") : t("nav.chat"), icon: c.mode === "code" ? "code" : "chat", group: "chats", run: () => { setMode(c.mode === "code" ? "code" : "chat"); setActive((a) => ({ ...a, [c.mode === "code" ? "code" : "chat"]: c.id })); setScreen("main"); } });
     return items;
   }, [chats, models, mode, t, newChat, goMode, loadModel]);
 
   const activeId = active[mode];
-  const activeChat = chats.find((c) => c.id === activeId);
-  const title = activeChat?.title ?? "";
 
   return (
     <div className={"app" + (settings.sidebarOpen ? "" : " no-sidebar")}>
@@ -179,30 +201,51 @@ export default function App() {
           onMode={goMode} onNew={newChat}
           onOpen={(id, m) => { const target = m ?? mode; setMode(target); setActive((a) => ({ ...a, [target]: id })); setScreen("main"); }}
           onPin={async (id, pinned) => { try { await backend.pinChat(id, pinned); await refreshChats(); } catch (e) { toast.error(String(e)); } }}
-          onDelete={async (id) => { await backend.deleteChat(id); if (id === activeId) { setActive((a) => ({ ...a, [mode]: null })); setFresh((f) => ({ ...f, [mode]: f[mode] + 1 })); } await refreshChats(); }}
-          onRename={async (id, ti) => { await backend.renameChat(id, ti); await refreshChats(); }}
-          onSettings={() => setScreen("settings")} onModels={() => setScreen("models")}
+          busyChats={[busy.chat, busy.code].filter((x): x is number => x !== null)}
+          onDelete={async (id) => {
+            try {
+              const m: Mode = chats.find((c) => c.id === id)?.mode === "code" ? "code" : "chat";
+              if (busy.chat === id || busy.code === id) await backend.cancelChat();
+              await backend.deleteChat(id);
+              if (active[m] === id) { setActive((a) => ({ ...a, [m]: null })); setFresh((f) => ({ ...f, [m]: f[m] + 1 })); }
+            } catch (e) { toast.error(String(e)); }
+            await refreshChats();
+          }}
+          onRename={async (id, ti) => { try { await backend.renameChat(id, ti); } catch (e) { toast.error(String(e)); } await refreshChats(); }}
+          onSettings={() => setScreen("settings")} onModels={() => setScreen("models")} web={inWeb}
           onCollapse={() => setSetting("sidebarOpen", false)}
           update={update && settings.updateCheck ? { version: update.latest, onOpen: () => void openExternal(update.url) } : null}
         />
       )}
       <main className="main">
         {!settings.sidebarOpen && <button className="icon-btn floating" onClick={() => setSetting("sidebarOpen", true)} aria-label={t("nav.expand")} title={t("nav.expand")}><Icon name="sidebar" /></button>}
-        {screen === "main" && (
-          <ChatScreen
-            key={mode + fresh[mode]} mode={mode} chatId={activeId} title={title}
-            onChatCreated={async (id) => { setActive((a) => ({ ...a, [mode]: id })); await refreshChats(); }}
-            onChanged={refreshChats}
-            engine={engine} models={models} hw={hw} loadingId={loadingId}
-            onLoad={(m) => void loadModel(m)} onUnload={() => void unload()} onManage={manage} refreshEngine={refreshEngine} onNewChat={newChat}
-            workspaces={workspaces} onAddFolder={() => void addFolder()}
-            onRemoveFolder={async (p) => { try { setWorkspaces(await backend.removeWorkspace(p)); } catch (e) { toast.error(String(e)); } }}
-          />
-        )}
+        {(["chat", "code"] as const).map((m) => (mode === m || busy[m] !== null) && (
+          <div key={m} className="screen-slot" hidden={!((screen === "main" || screen === "settings") && mode === m)}>
+            <ChatScreen
+              key={m + fresh[m]} mode={m} active={screen === "main" && mode === m} chatId={active[m]} title={chats.find((c) => c.id === active[m])?.title ?? ""}
+              onChatCreated={async (id) => { setActive((a) => ({ ...a, [m]: id })); await refreshChats(); }}
+              onChanged={refreshChats}
+              onBusy={(id) => setBusyState((b) => (b[m] === id ? b : { ...b, [m]: id }))}
+              engine={engine} models={models} hw={hw} loadingId={loadingId}
+              onLoad={(x) => void loadModel(x)} onUnload={() => void unload()} onCancelLoad={() => void cancelLoad()} onManage={manage} refreshEngine={refreshEngine} onNewChat={newChat}
+              workspaces={workspaces} onAddFolder={() => void addFolder()}
+              onRemoveFolder={async (p) => { try { setWorkspaces(await backend.removeWorkspace(p)); } catch (e) { toast.error(String(e)); } }}
+            />
+          </div>
+        ))}
+        <Suspense fallback={<div className="screen-loading"><span className="spin" /></div>}>
         {screen === "welcome" && <Welcome hw={hw} engine={engine} onLoadModel={loadByName} onDone={() => setScreen("main")} onImported={refreshEngine} />}
         {screen === "models" && <ModelsScreen engine={engine} models={models} hw={hw} loadingId={loadingId} onLoad={(m) => void loadModel(m)} onUnload={() => void unload()} onBack={() => setScreen("main")} refresh={refreshEngine} onLoadByName={loadByName} />}
-        {screen === "settings" && <SettingsScreen info={info} hw={hw} initialSection={settingsSection} onBack={() => setScreen("main")} onCleared={async () => { setActive({ chat: null, code: null }); setFresh((f) => ({ chat: f.chat + 1, code: f.code + 1 })); await refreshChats(); }} />}
+        </Suspense>
       </main>
+      {screen === "settings" && (
+        // Settings open as their own full window: only settings, with room to read them.
+        <div className="settings-overlay" role="dialog" aria-modal="true" aria-label={t("settings.title")}>
+          <Suspense fallback={<div className="screen-loading"><span className="spin" /></div>}>
+            <SettingsScreen info={info} hw={hw} initialSection={settingsSection} onBack={() => setScreen("main")} onCleared={async () => { setActive({ chat: null, code: null }); setFresh((f) => ({ chat: f.chat + 1, code: f.code + 1 })); await refreshChats(); }} />
+          </Suspense>
+        </div>
+      )}
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} items={paletteItems} />
       <Toasts />
     </div>

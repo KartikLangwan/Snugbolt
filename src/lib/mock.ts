@@ -1,7 +1,7 @@
 // Browser-only stand-in for the Rust backend: lets the UI be built, previewed and screenshotted
 // without Tauri. Never used inside the desktop app. Behaviour is scripted, not a model.
 import type {
-  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, StreamEvent, TermEvent, ToolCard,
+  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, SelfTestEvent, StreamEvent, TermEvent, ToolCard,
 } from "./types";
 import type { AppInfo, Chat, Message } from "./backend";
 import type { Attachment } from "./attachments";
@@ -29,6 +29,7 @@ const keys = new Set<string>();
 let workspaces: string[] = ["/home/you/projects/snugbolt-demo"];
 const approvals = new Map<string, (ok: boolean) => void>();
 let cancelled = false;
+const mockCache = { orphans: 1.4 * 1024 ** 2, partial: 820 * 1024 ** 2, undo: 300 * 1024, logs: 2.1 * 1024 ** 2 };
 let termCancelled = false;
 
 const push = (chat_id: number, role: string, content: string, origin = "local"): Message => {
@@ -108,9 +109,33 @@ export const mock = {
         { repo: "unsloth/Qwen3.5-4B-GGUF", label: "Qwen3.5 4B", note: "Balanced everyday model: thinks, uses tools, sees pictures", role: "general", file: "Qwen3.5-4B-Q4_K_M.gguf", size_bytes: 2.74 * g, mmproj: { name: "mmproj-F16.gguf", size: 0.67 * g }, fit: "gpu", moe: false, rank: 50, total_b: 4, active_b: 4, est_tps: null },
         { repo: "unsloth/Qwen3.5-9B-GGUF", label: "Qwen3.5 9B", note: "Strong all-rounder with reasoning and pictures", role: "quality", file: "Qwen3.5-9B-Q4_K_M.gguf", size_bytes: 5.68 * g, mmproj: { name: "mmproj-F16.gguf", size: 0.92 * g }, fit: "tight", moe: false, rank: 70, total_b: 9, active_b: 9, est_tps: null },
         { repo: "ggml-org/gpt-oss-20b-GGUF", label: "gpt-oss 20B (MoE)", note: "OpenAI's open model: strong reasoning, only 3.6B active", role: "quality", file: "gpt-oss-20b-MXFP4.gguf", size_bytes: 12.1 * g, mmproj: null, fit: "partial", moe: true, rank: 75, total_b: 21, active_b: 3.6, est_tps: 10 },
+        { repo: "mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF", label: "Qwen3.5 4B Uncensored", note: "Everyday model without refusals; sees pictures", role: "uncensored", file: "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf", size_bytes: 2.71 * g, mmproj: null, fit: "gpu", moe: false, rank: 48, total_b: 4, active_b: 4, est_tps: null },
+        { repo: "bartowski/huihui-ai_Huihui-gpt-oss-20b-BF16-abliterated-GGUF", label: "gpt-oss 20B Uncensored (MoE)", note: "Strong reasoning without refusals, only 3.6B active", role: "uncensored", file: "huihui-ai_Huihui-gpt-oss-20b-BF16-abliterated-Q4_K_M.gguf", size_bytes: 11.7 * g, mmproj: null, fit: "partial", moe: true, rank: 74, total_b: 21, active_b: 3.6, est_tps: 10 },
         { repo: "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", label: "Qwen3 Coder 30B-A3B (MoE)", note: "Made for programming; needs about 24 GB memory", role: "code", file: "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", size_bytes: 18.6 * g, mmproj: null, fit: "too_big", moe: true, rank: 70, total_b: 30.5, active_b: 3.3, est_tps: null },
       ],
     };
+  },
+  async selfTest(on: (e: SelfTestEvent) => void, quick = false): Promise<void> {
+    if (!loaded) throw new Error("Load a model first.");
+    cancelled = false;
+    const cases = [["What is the weather in Delhi today?", "web_search", "web_search"], ["What is 4821 * 377?", "calculator", "calculator"], ["Hi, how are you?", "", ""], ["Read https://example.com and summarize it.", "fetch_page", "web_search"]];
+    for (let i = 0; i < cases.length; i++) { if (cancelled) throw new Error("cancelled"); on({ type: "progress", done: i, total: cases.length }); await sleep(quick ? 60 : 120); }
+    const results = cases.map(([prompt, exp, got]) => ({ prompt, expected: exp ? [exp] : [], got: got || null, valid: true, ok: exp === got, ms: 420, error: null }));
+    on({ type: "done", report: { total: results.length, correct: results.filter((r) => r.ok).length, tool_calls: results.filter((r) => r.got).length, valid_calls: results.filter((r) => r.got).length, avg_ms: 420, results } });
+  },
+  async storageInfo() {
+    const G = 1024 ** 3, M = 1024 ** 2;
+    return [
+      { id: "models", bytes: 7.6 * G, files: 3, cleanable: false }, { id: "engine", bytes: 410 * M, files: 40, cleanable: false },
+      { id: "chats", bytes: 2 * M, files: 1, cleanable: false }, { id: "pictures", bytes: 6 * M, files: 9, cleanable: false },
+      { id: "orphans", bytes: mockCache.orphans, files: 2, cleanable: true }, { id: "partial", bytes: mockCache.partial, files: 1, cleanable: true },
+      { id: "undo", bytes: mockCache.undo, files: 12, cleanable: true }, { id: "logs", bytes: mockCache.logs, files: 3, cleanable: true },
+    ];
+  },
+  async clearCache(which: string) {
+    let freed = 0;
+    for (const k of Object.keys(mockCache) as (keyof typeof mockCache)[]) if (which === "all" || which === k) { freed += mockCache[k]; mockCache[k] = 0; }
+    return freed;
   },
   async benchmark(): Promise<Bench> { await sleep(600); return { gen_tps: 42.5, prompt_tps: 310.2, gen_tokens: 80 }; },
   async readLog(kind: string): Promise<string> {
@@ -120,15 +145,19 @@ export const mock = {
   async netLog() { return [{ at: Math.floor(Date.now() / 1000) - 5, purpose: "Web search (Exa)", host: "mcp.exa.ai" }, { at: Math.floor(Date.now() / 1000) - 60, purpose: "Hugging Face (model lists)", host: "huggingface.co" }]; },
   async clearNetLog() {},
   async checkUpdate() { return { current: "0.2.0", latest: "v0.3.0", newer: true, url: "https://github.com/KartikLangwan/Snugbolt/releases" }; },
-  async cloudList(): Promise<ProviderInfo[]> { return providers.map((provider) => ({ provider, has_key: keys.has(provider.id) })); },
+  async cloudList(): Promise<ProviderInfo[]> { return providers.map((provider) => { const lan = /^http:\/\/(127\.|localhost|192\.168\.|10\.)/.test(provider.base_url); return { provider, has_key: keys.has(provider.id), needs_key: !lan, lan }; }); },
   async cloudSave(list: CloudProvider[]): Promise<ProviderInfo[]> {
-    for (const p of list) if (!/^https:\/\//.test(p.base_url)) throw new Error("Use https:// for servers on the internet, so your key and chats are encrypted.");
+    for (const p of list) if (!/^https:\/\//.test(p.base_url) && !/^http:\/\/(127\.|localhost|192\.168\.|10\.)/.test(p.base_url)) throw new Error("Use https:// for servers on the internet, so your key and chats are encrypted.");
     providers = list; for (const k of [...keys]) if (!list.some((p) => p.id === k)) keys.delete(k);
     return mock.cloudList();
   },
   async cloudSetKey(id: string, key: string) { if (key.trim().length < 8) throw new Error("That does not look like an API key (too short)."); keys.add(id); },
   async cloudClearKey(id: string) { keys.delete(id); },
-  async cloudFetchModels(id: string): Promise<string[]> { if (!keys.has(id)) throw new Error("Add this provider's API key first."); return ["demo-large", "demo-mini"]; },
+  async cloudFetchModels(id: string): Promise<string[]> {
+    const p = providers.find((x) => x.id === id);
+    if (p && /^http:\/\/(127\.|localhost|192\.168\.|10\.)/.test(p.base_url)) return ["qwen3.5:4b", "gpt-oss:20b"];
+    if (!keys.has(id)) throw new Error("Add this provider's API key first."); return ["demo-large", "demo-mini"];
+  },
   async mcpList(): Promise<McpServerInfo[]> { return mock.mcpState(); },
   mcpState(): McpServerInfo[] {
     return mcpServers.map((config) => ({ config, running: config.enabled && !config.command.includes("broken"), error: config.enabled && config.command.includes("broken") ? `could not run "${config.command}": program not found` : null,

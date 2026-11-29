@@ -17,6 +17,7 @@ pub struct Provider {
 }
 
 pub const PRESETS: &[(&str, &str, &str)] = &[
+    ("ollama", "Ollama", "http://127.0.0.1:11434/v1"),
     ("openai", "OpenAI", "https://api.openai.com/v1"),
     ("anthropic", "Anthropic", "https://api.anthropic.com/v1"),
     ("openrouter", "OpenRouter", "https://openrouter.ai/api/v1"),
@@ -47,8 +48,18 @@ pub fn validate(p: &Provider) -> Result<(), String> {
 }
 
 fn is_private_host(url: &str) -> bool {
-    let host = url.trim_start_matches("http://").split(['/', ':']).next().unwrap_or("");
-    host.starts_with("192.168.") || host.starts_with("10.") || host.ends_with(".local") || (host.starts_with("172.") && host.split('.').nth(1).and_then(|n| n.parse::<u8>().ok()).map(|n| (16..32).contains(&n)).unwrap_or(false))
+    let host = url.trim_start_matches("http://").trim_start_matches("https://").split(['/', ':']).next().unwrap_or("").to_lowercase();
+    let second = |p: &str| host.strip_prefix(p).and_then(|r| r.split('.').next()).and_then(|n| n.parse::<u8>().ok());
+    host.starts_with("192.168.") || host.starts_with("10.") || host.ends_with(".local") || host.ends_with(".lan") || host.ends_with(".home.arpa")
+        || second("172.").map(|n| (16..32).contains(&n)).unwrap_or(false)
+        // 100.64.0.0/10: Tailscale and similar private overlay networks (a common way to reach Ollama on another PC)
+        || second("100.").map(|n| (64..128).contains(&n)).unwrap_or(false)
+}
+
+/// A server on this PC or the user's own network (Ollama, LM Studio, llama-server on another PC). Chats sent
+/// there stay on the user's network: no key is needed and the answer is shown as local, not cloud.
+pub fn is_lan(url: &str) -> bool {
+    crate::is_local_url(url) || is_private_host(url)
 }
 
 /// Parse the answer of `GET {base}/models` into a sorted list of ids.
@@ -59,13 +70,22 @@ pub fn parse_models(v: &Value) -> Vec<String> {
     ids
 }
 
-pub fn fetch_models(base_url: &str, key: &str) -> Result<Vec<String>, String> {
+pub fn fetch_models(base_url: &str, key: Option<&str>) -> Result<Vec<String>, String> {
     let url = format!("{}/models", base_url.trim_end_matches('/'));
-    crate::netlog::record("Cloud model list", &url);
-    let agent = if crate::is_local_url(&url) { crate::http_local() } else { crate::http() };
-    let v: Value = agent.get(&url).set("Authorization", &format!("Bearer {key}")).timeout(std::time::Duration::from_secs(20)).call().map_err(friendly_http)?.into_json().map_err(|e| e.to_string())?;
+    crate::netlog::record(if is_lan(&url) { "Network model list" } else { "Cloud model list" }, &url);
+    let agent = if is_lan(&url) { crate::http_local() } else { crate::http() };
+    let mut req = agent.get(&url).timeout(std::time::Duration::from_secs(20));
+    if let Some(k) = key.filter(|k| !k.is_empty()) { req = req.set("Authorization", &format!("Bearer {k}")); }
+    let v: Value = req.call().map_err(|e| if is_lan(&url) { lan_error(e, base_url) } else { friendly_http(e) })?.into_json().map_err(|e| e.to_string())?;
     let ids = parse_models(&v);
     if ids.is_empty() { Err("The server returned no models. Type a model name yourself.".into()) } else { Ok(ids) }
+}
+
+fn lan_error(e: ureq::Error, base: &str) -> String {
+    match e {
+        ureq::Error::Transport(_) => format!("Could not reach {base}. Is the server running, and does it accept connections from this PC? (Ollama on another PC needs OLLAMA_HOST=0.0.0.0.)"),
+        other => friendly_http(other),
+    }
 }
 
 pub fn friendly_http(e: ureq::Error) -> String {
@@ -81,6 +101,15 @@ pub fn friendly_http(e: ureq::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_network_servers_are_local() {
+        for u in ["http://127.0.0.1:11434/v1", "http://localhost:1234/v1", "http://192.168.1.20:11434/v1", "http://10.0.0.5:8080/v1", "http://100.101.5.6:11434/v1", "http://nas.local:11434/v1", "http://172.20.0.2:11434/v1"] {
+            assert!(is_lan(u), "{u}");
+            assert!(validate(&Provider { id: "o".into(), name: "O".into(), base_url: u.into(), models: vec![] }).is_ok(), "{u}");
+        }
+        for u in ["https://api.openai.com/v1", "http://8.8.8.8/v1", "http://172.40.0.1/v1", "http://100.200.1.1/v1"] { assert!(!is_lan(u), "{u}"); }
+    }
     use serde_json::json;
 
     fn p(url: &str) -> Provider { Provider { id: "x".into(), name: "X".into(), base_url: url.into(), models: vec![] } }

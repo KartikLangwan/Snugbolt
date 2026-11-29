@@ -12,7 +12,7 @@ const tables: Record<Lang, Record<Key, string>> = { en, hi };
 /** Missing key in a language falls back to English; unknown key returns the key itself. */
 export function translate(lang: Lang, key: Key, vars?: Record<string, string | number>): string {
   let s = tables[lang]?.[key] ?? en[key] ?? key;
-  if (vars) for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, String(v));
+  if (vars) for (const [k, v] of Object.entries(vars)) s = s.split(`{${k}}`).join(String(v));
   return s;
 }
 

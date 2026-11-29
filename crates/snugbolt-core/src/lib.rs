@@ -8,6 +8,7 @@ pub mod permissions;
 pub mod prompt;
 pub mod recommend;
 pub mod search;
+pub mod selftest;
 pub mod store;
 pub mod tools;
 pub mod workspace;
@@ -15,4 +16,6 @@ pub mod workspace;
 /// Product constants. Single place to rename the app.
 pub const APP_NAME: &str = "Snugbolt";
 pub const APP_AUTHOR: &str = "Kartik Langwan";
+pub const APP_AUTHOR_ABOUT: &str = "an independent developer from Delhi";
+pub const APP_AUTHOR_URL: &str = "kartiklangwan.runs-on.dev";
 pub const TAGLINE: &str = "Fast AI that stays home.";

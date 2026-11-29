@@ -13,6 +13,8 @@ pub enum Role {
     Quality,
     Code,
     Vision,
+    /// "Abliterated" builds: the refusal behaviour was removed. Only shown on request, never the default.
+    Uncensored,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -30,6 +32,7 @@ pub struct Candidate {
     pub moe: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 const fn c(repo: &'static str, label: &'static str, role: Role, rank: u32, note: &'static str, total_b: f32, active_b: f32, moe: bool) -> Candidate {
     Candidate { repo, label, role, rank, note, total_b, active_b, moe }
 }
@@ -48,7 +51,18 @@ pub const CANDIDATES: &[Candidate] = &[
     c("ggml-org/gpt-oss-20b-GGUF", "gpt-oss 20B (MoE)", Role::Quality, 75, "OpenAI's open model: strong reasoning, only 3.6B active", 21.0, 3.6, true),
     c("unsloth/gemma-4-26B-A4B-it-GGUF", "Gemma 4 26B-A4B (MoE)", Role::Quality, 85, "Near-large answers at mid-size speed; needs about 24 GB memory", 26.0, 4.0, true),
     c("unsloth/Qwen3.6-35B-A3B-GGUF", "Qwen3.6 35B-A3B (MoE)", Role::Quality, 95, "Top quality for agents and code; needs about 32 GB memory", 35.0, 3.0, true),
+    c("LiquidAI/LFM2.5-24B-A2B-GGUF", "LFM2.5 24B-A2B (MoE)", Role::Quality, 80, "Large-model answers, only 2B active per word: fast even partly on the CPU; needs about 16 GB memory", 24.0, 2.0, true),
     c("unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", "Qwen3 Coder 30B-A3B (MoE)", Role::Code, 70, "Made for programming; needs about 24 GB memory", 30.5, 3.3, true),
+    // Uncensored ("abliterated") versions of the models above, from well-known community builders (huihui-ai,
+    // quantized by mradermacher / bartowski). File sizes checked against the live Hugging Face API.
+    c("mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF", "Qwen3.5 4B Uncensored", Role::Uncensored, 48, "Everyday model without refusals; sees pictures", 4.0, 4.0, false),
+    c("mradermacher/Huihui-LFM2.5-8B-A1B-abliterated-GGUF", "LFM2.5 8B-A1B Uncensored (MoE)", Role::Uncensored, 46, "Fast MoE without refusals; good on CPU", 8.3, 1.5, true),
+    c("mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF", "Qwen3.5 9B Uncensored", Role::Uncensored, 68, "Strong all-rounder without refusals; sees pictures", 9.0, 9.0, false),
+    c("mradermacher/gemma-4-12B-it-abliterated-uncensored-GGUF", "Gemma 4 12B Uncensored", Role::Uncensored, 72, "Google's model without refusals: good writing; sees pictures", 12.0, 12.0, false),
+    c("bartowski/huihui-ai_Huihui-gpt-oss-20b-BF16-abliterated-GGUF", "gpt-oss 20B Uncensored (MoE)", Role::Uncensored, 74, "Strong reasoning without refusals, only 3.6B active", 21.0, 3.6, true),
+    c("AtomicChat/LFM2.5-24B-A2B-Uncensored-GGUF", "LFM2.5 24B-A2B Uncensored (MoE)", Role::Uncensored, 79, "Large-model answers without refusals, 2B active; needs about 16 GB memory", 24.0, 2.0, true),
+    c("groxaxo/Huihui-gemma-4-26B-A4B-it-abliterated-GGUF", "Gemma 4 26B-A4B Uncensored (MoE)", Role::Uncensored, 84, "Near-large answers without refusals; needs about 24 GB memory", 26.0, 4.0, true),
+    c("mradermacher/Huihui-Qwen3.6-35B-A3B-abliterated-GGUF", "Qwen3.6 35B-A3B Uncensored (MoE)", Role::Uncensored, 94, "Top quality without refusals; needs about 32 GB memory", 35.0, 3.0, true),
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -139,15 +153,15 @@ pub fn recommend(items: Vec<(Candidate, Vec<File>)>, vram_bytes: u64, ram_bytes:
     let best = |want: Fit| {
         picks
             .iter()
-            .filter(|(_, p)| p.role != Role::Code && p.fit == want && (want != Fit::Partial || cpu_ok(p)))
+            .filter(|(_, p)| !matches!(p.role, Role::Code | Role::Uncensored) && p.fit == want && (want != Fit::Partial || cpu_ok(p)))
             .max_by_key(|(r, _)| *r)
             .map(|(_, p)| p.repo.clone())
     };
     let default_repo = best(Fit::Gpu)
         .or_else(|| best(Fit::Tight))
         .or_else(|| best(Fit::Partial))
-        .or_else(|| picks.iter().filter(|(_, p)| p.fit != Fit::TooBig).min_by_key(|(_, p)| p.size_bytes).map(|(_, p)| p.repo.clone()));
-    let order = |r: Role| match r { Role::Fast => 0, Role::General => 1, Role::Quality => 2, Role::Code => 3, Role::Vision => 4 };
+        .or_else(|| picks.iter().filter(|(_, p)| p.fit != Fit::TooBig && p.role != Role::Uncensored).min_by_key(|(_, p)| p.size_bytes).map(|(_, p)| p.repo.clone()));
+    let order = |r: Role| match r { Role::Fast => 0, Role::General => 1, Role::Quality => 2, Role::Code => 3, Role::Vision => 4, Role::Uncensored => 5 };
     picks.sort_by_key(|(rank, p)| (order(p.role), std::cmp::Reverse(*rank)));
     Recommendation { picks: picks.into_iter().map(|(_, p)| p).collect(), default_repo }
 }
@@ -240,6 +254,29 @@ mod tests {
         assert!(dense.est_tps.unwrap() < 8.0, "a dense 4B is too slow on CPU to be the default");
         let tiny = recommend(catalog(), 0, 4 * GB);
         assert_eq!(tiny.default_repo.as_deref(), Some("unsloth/Qwen3.5-2B-GGUF"), "with 4 GB RAM and no GPU only a small model is sensible");
+    }
+
+    #[test]
+    fn uncensored_models_are_listed_but_never_the_default() {
+        let by = |repo: &str| *CANDIDATES.iter().find(|c| c.repo == repo).unwrap();
+        let mut items = catalog();
+        items.push((by("mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF"), vec![f("Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf", 5600), f("Huihui-Qwen3.5-9B-abliterated.mmproj-Q8_0.gguf", 600)]));
+        items.push((by("mradermacher/Huihui-Qwen3.6-35B-A3B-abliterated-GGUF"), vec![f("Huihui-Qwen3.6-35B-A3B-abliterated.Q4_K_M.gguf", 21200)]));
+        for (vram, ram) in [(6 * GB, 16 * GB), (24 * GB, 64 * GB), (48 * GB, 128 * GB), (0, 4 * GB)] {
+            let r = recommend(items.clone(), vram, ram);
+            assert!(!r.default_repo.unwrap_or_default().contains("abliterated"), "{vram} {ram}");
+            assert_eq!(r.picks.last().unwrap().role, Role::Uncensored, "uncensored models come last");
+        }
+        let r = recommend(items, 6 * GB, 16 * GB);
+        let u = r.picks.iter().find(|p| p.repo.contains("Qwen3.5-9B-abliterated")).unwrap();
+        assert_eq!(u.file, "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf");
+        assert!(u.mmproj.is_some());
+    }
+
+    #[test]
+    fn every_candidate_has_a_known_role_order_and_a_unique_repo() {
+        let mut seen = std::collections::HashSet::new();
+        for c in CANDIDATES { assert!(seen.insert(c.repo), "{} twice", c.repo); assert!(c.active_b <= c.total_b); }
     }
 
     #[test]

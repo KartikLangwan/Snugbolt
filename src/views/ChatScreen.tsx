@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Composer } from "../components/Composer";
-import { AiMsg, ErrorRow, SourcesRow, ThinkBlock, UserMsg } from "../components/Messages";
+import { AiMsg, ErrorRow, SourcesRow, ThinkBlock, UserMsg, Working } from "../components/Messages";
 import { ModelPicker } from "../components/ModelPicker";
 import { PosturePicker } from "../components/PosturePicker";
 import { TodoStrip } from "../components/TodoStrip";
@@ -22,9 +22,18 @@ import { applyEvent, changesFromItems, itemsFromMessages } from "../lib/stream";
 import type { EngineStatus, Hardware, Item, LocalModel, Mode, Posture } from "../lib/types";
 import type { Key } from "../i18n";
 import { useT } from "../lib/useT";
+import { titleFrom } from "../lib/title";
+import { effective } from "../lib/modelPrefs";
+import { isTesting, stopQuickTest, useToolTest } from "../lib/toolTest";
+import { estimateTokens } from "../lib/attachments";
 
 interface Props {
   mode: Mode;
+  /** This screen is the one on show (it stays mounted in the background so answers keep running). */
+  active: boolean;
+  /** Tells the app which chat is answering (null when idle), for the sidebar indicator. */
+  onBusy: (chatId: number | null) => void;
+  onCancelLoad: () => void;
   chatId: number | null;
   title: string;
   onChatCreated: (id: number) => void | Promise<void>;
@@ -56,14 +65,18 @@ export function ChatScreen(p: Props) {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [pictures, setPictures] = useState<{ name: string; url: string }[]>([]);
   const picCount = useRef(0);
-  const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
   const [cloudAsk, setCloudAsk] = useState<{ provider: string; model: string; resolve: (ok: boolean) => void } | null>(null);
-  useEffect(() => { void backend.cloudList().then(setProviders).catch(() => {}); }, []);
-  const cloudSel = useMemo(() => resolveActive(parseActive(s.activeCloud), providers), [s.activeCloud, providers]);
+  // Re-read providers when this screen comes into view (they may have been edited in Settings).
+  useEffect(() => { if (p.active) void backend.cloudList().then(setProviders).catch(() => setProviders([])); }, [p.active]);
+  const cloudSel = useMemo(() => resolveActive(parseActive(s.activeCloud), providers ?? []), [s.activeCloud, providers]);
   // A cloud model whose provider or key is gone is dropped here, out loud, instead of being used or replaced silently.
   useEffect(() => {
-    if (providers.length > 0 || !s.activeCloud) { if (s.activeCloud && !cloudSel && providers.length > 0) { setSetting("activeCloud", ""); toast.info(t("cloud.dropped")); } }
+    if (providers !== null && s.activeCloud && !cloudSel) { setSetting("activeCloud", ""); toast.info(t("cloud.dropped")); }
   }, [providers, cloudSel, s.activeCloud, t]);
+  const toolTest = useToolTest();
+  const activeRef = useRef(p.active);
+  activeRef.current = p.active;
   const [focusTick, setFocusTick] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -72,27 +85,40 @@ export function ChatScreen(p: Props) {
 
   // First mount: load the open chat's history.
   useEffect(() => {
-    if (p.chatId !== null) void backend.listMessages(p.chatId).then((m) => setItems(itemsFromMessages(m)));
+    if (p.chatId !== null) void backend.listMessages(p.chatId).then((m) => setItems(itemsFromMessages(m))).catch((e) => toast.error(cleanError(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   // The parent switched chats (not the one we just created ourselves).
   useEffect(() => {
     if (p.chatId === idRef.current) return;
     idRef.current = p.chatId;
-    if (busyRef.current) { runRef.current++; busyRef.current = false; void backend.cancelChat(); }
+    if (busyRef.current) { runRef.current++; busyRef.current = false; void backend.cancelChat(); p.onBusy(null); }
     setBusy(false);
+    stick.current = true; // a newly opened chat starts at its latest message
+    setAwayFromEnd(false);
     if (p.chatId === null) setItems([]);
-    else void backend.listMessages(p.chatId).then((m) => setItems(itemsFromMessages(m)));
+    else void backend.listMessages(p.chatId).then((m) => setItems(itemsFromMessages(m))).catch((e) => toast.error(cleanError(e)));
   }, [p.chatId]);
 
-  // Leaving the screen (mode switch, settings, models) while answering stops the answer.
-  useEffect(() => () => { if (busyRef.current) { runRef.current++; void backend.cancelChat(); } }, []);
+  // The screen is only unmounted for "new chat" or "clear all data": then a running answer is stopped.
+  // Switching screens or modes keeps it mounted, so the answer keeps going in the background.
+  useEffect(() => () => { if (busyRef.current) { runRef.current++; void backend.cancelChat(); p.onBusy(null); } }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { if (stick.current) scroller.current?.scrollTo({ top: scroller.current.scrollHeight }); }, [items]);
+  const [awayFromEnd, setAwayFromEnd] = useState(false);
   const onScroll = () => {
     const el = scroller.current;
-    if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    if (!el) return;
+    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    setAwayFromEnd(el.scrollHeight - el.scrollTop - el.clientHeight > 400);
   };
+  const jumpToEnd = () => { stick.current = true; setAwayFromEnd(false); scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: s.reduceMotion ? "auto" : "smooth" }); };
+  // How much of the model's context window this chat fills (rough: 4 characters per token).
+  const ctxWindow = cloudSel ? (cloudSel.info.lan ? 8_192 : 64_000) : p.engine.running ? p.engine.ctx || effective(p.engine.model).ctx : 0;
+  // Exact when the engine reported it for the latest answer; otherwise a rough estimate (4 characters a token).
+  const ctxExact = useMemo(() => { const last = [...items].reverse().find((i) => i.kind === "ai"); return last?.kind === "ai" && last.stats?.context && items[items.length - 1] === last ? last.stats.context : 0; }, [items]);
+  const ctxUsed = useMemo(() => ctxExact || 300 + items.reduce((n, it) => n + (it.kind === "user" || it.kind === "ai" ? estimateTokens(it.text) : 0), 0), [items, ctxExact]);
+  const lastStats = useMemo(() => { const last = [...items].reverse().find((i) => i.kind === "ai"); return last?.kind === "ai" ? last.stats : undefined; }, [items]);
 
   const visionOk = !!p.models.find((m) => m.id === p.engine.model)?.vision;
   const addPictures = useCallback(async (sources: (Blob | string)[]) => {
@@ -137,14 +163,14 @@ export function ChatScreen(p: Props) {
 
   // Drag documents onto the window (desktop app only).
   useEffect(() => {
-    if (!inTauri) return;
+    if (!inTauri || !p.active) return;
     let un: (() => void) | undefined;
     let dead = false;
     void import("@tauri-apps/api/webview").then(({ getCurrentWebview }) => getCurrentWebview().onDragDropEvent((e) => {
       if (e.payload.type === "drop") void addPaths(e.payload.paths);
     })).then((f) => { if (dead) f(); else un = f; }).catch(() => {});
     return () => { dead = true; un?.(); };
-  }, [addPaths]);
+  }, [addPaths, p.active]);
 
   const exportChat = useCallback(async () => {
     try {
@@ -152,16 +178,16 @@ export function ChatScreen(p: Props) {
     } catch (e) { toast.error(cleanError(e)); }
   }, [p.title, items, t]);
 
-  const send = useCallback(async (opts: { regenerate?: boolean; edit?: { from: number; text: string } } = {}) => {
+  const send = useCallback(async (opts: { regenerate?: boolean; edit?: { from: number; text: string }; text?: string } = {}) => {
     const regenerate = !!opts.regenerate;
-    const typed = input.trim();
+    const typed = opts.text ?? input.trim();
     if (busyRef.current || p.loadingId !== null) return;
     if (!regenerate && !opts.edit && !typed && attachments.length === 0 && pictures.length === 0) return;
-    const text = opts.edit ? opts.edit.text : regenerate ? typed : withImages(withAttachments(typed || (pictures.length ? t("pic.default") : t("attach.default")), attachments), pictures.map((x) => x.name));
+    const text = opts.text !== undefined ? opts.text : opts.edit ? opts.edit.text : regenerate ? typed : withImages(withAttachments(typed || (pictures.length ? t("pic.default") : t("attach.default")), attachments), pictures.map((x) => x.name));
     const lastUser = [...items].reverse().find((i) => i.kind === "user");
     const sendText = regenerate ? (lastUser?.kind === "user" ? lastUser.text : "") : text;
     if (regenerate && !sendText) return;
-    if (cloudSel && s.cloudWarn && !s.cloudWarned) {
+    if (cloudSel && !cloudSel.info.lan && s.cloudWarn && !s.cloudWarned) {
       // Warn once, before anything leaves this PC.
       const ok = await new Promise<boolean>((resolve) => setCloudAsk({ provider: cloudSel.info.provider.name, model: cloudSel.model, resolve }));
       setCloudAsk(null);
@@ -181,13 +207,15 @@ export function ChatScreen(p: Props) {
       } else if (opts.edit) {
         // Drop the old message and everything after it from the screen; Rust drops it from storage.
         setItems((x) => { const i = x.findIndex((y) => y.kind === "user" && y.id === opts.edit!.from); return [...(i >= 0 ? x.slice(0, i) : x), { kind: "user", key: "u" + Date.now(), text }]; });
+      } else if (opts.text !== undefined) {
+        setItems((x) => [...x, { kind: "user", key: "u" + Date.now(), text }]);
       } else {
         setInput("");
         setAttachments([]);
         setPictures([]);
         picCount.current = 0;
         if (cid === null) {
-          const c = await backend.createChat(s.autoTitle ? (typed || attachments[0]?.name || t("chat.untitled")).slice(0, 40) : t("chat.untitled"), p.mode);
+          const c = await backend.createChat(s.autoTitle ? titleFrom(typed, attachments[0]?.name ?? (pictures.length ? t("pic.default") : t("chat.untitled"))) : t("chat.untitled"), p.mode);
           cid = c.id;
           idRef.current = c.id;
           await p.onChatCreated(c.id);
@@ -195,18 +223,23 @@ export function ChatScreen(p: Props) {
         setItems((x) => [...x, { kind: "user", key: "u" + Date.now(), text }]);
       }
       if (cid === null) return;
+      if (isTesting()) await stopQuickTest(); // the user's message always wins over the background tool check
+      p.onBusy(cid);
       await backend.chatSend(
-        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: Number(s.temperature) || 0.7, web: s.webSearch, searchEngine: String(s.searchEngine), regenerate, editFrom: opts.edit?.from, maxSteps: Number(s.maxSteps) || 20, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, think: (["auto", "on", "off"].includes(s.thinking) ? s.thinking : "auto") as "auto" | "on" | "off", interpreter: !!s.interpreter, cloud: cloudSel ? { provider: cloudSel.info.provider.id, model: cloudSel.model } : undefined, customInstructions: buildInstructions({ customInstructions: String(s.customInstructions || ""), personas: String(s.personas || ""), activePersona: String(s.activePersona || ""), memoryOn: !!s.memoryOn, memory: String(s.memory || "[]") }) },
-        (ev) => live(() => setItems((x) => applyEvent(x, ev, cloudSel ? `cloud:${cloudSel.info.provider.name}` : "local"))),
+        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: cloudSel ? Number(s.temperature) || 0.7 : effective(p.engine.model).temp, web: s.webSearch, searchEngine: String(s.searchEngine), regenerate, editFrom: opts.edit?.from, maxSteps: isCode ? Number(s.maxSteps) || 20 : undefined, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, think: (["auto", "on", "off"].includes(s.thinking) ? s.thinking : "auto") as "auto" | "on" | "off", interpreter: !!s.interpreter, cloud: cloudSel ? { provider: cloudSel.info.provider.id, model: cloudSel.model } : undefined, customInstructions: buildInstructions({ customInstructions: String(s.customInstructions || ""), personas: String(s.personas || ""), activePersona: String(s.activePersona || ""), memoryOn: !!s.memoryOn, memory: String(s.memory || "[]") }) },
+        (ev) => live(() => {
+          if (ev.type === "tool" && ev.card.status === "pending_approval" && !activeRef.current) toast.info(t("chat.approvalWaiting"));
+          setItems((x) => applyEvent(x, ev, cloudSel ? `${cloudSel.info.lan ? "lan" : "cloud"}:${cloudSel.info.provider.name}` : "local"));
+        }),
       );
     } catch (e) {
       live(() => setItems((x) => applyEvent(x, { type: "error", message: cleanError(e) })));
     } finally {
-      if (runRef.current === run) { busyRef.current = false; setBusy(false); }
+      if (runRef.current === run) { busyRef.current = false; setBusy(false); p.onBusy(null); }
       await p.onChanged();
       await p.refreshEngine(); // the engine may have stopped; keep the model indicator honest
     }
-  }, [input, items, attachments, pictures, cloudSel, s.cloudWarn, s.cloudWarned, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, s.thinking, s.interpreter, s.customInstructions, s.personas, s.activePersona, s.memoryOn, s.memory, posture, p, t]);
+  }, [input, items, attachments, pictures, cloudSel, s.cloudWarn, s.cloudWarned, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, s.thinking, s.interpreter, s.customInstructions, s.personas, s.activePersona, s.memoryOn, s.memory, posture, isCode, p, t]);
 
   const agentRuns = useMemo<AgentRun[]>(() => items.flatMap((i) => (i.kind === "tool" && i.card.name === "run_command" && (i.card.status === "done" || i.card.status === "error") ? [{ id: i.card.id, command: i.card.args.command ?? "", output: i.card.output ?? "", ok: i.card.status === "done" }] : [])), [items]);
 
@@ -266,12 +299,13 @@ export function ChatScreen(p: Props) {
       personas={personas} activePersona={String(s.activePersona || "")} onPersona={(id) => setSetting("activePersona", id)}
       attachments={attachments} pictures={pictures} onPictures={(f) => void addPictures(f)} onRemovePicture={(i) => { setPictures((a) => a.filter((_, j) => j !== i)); picCount.current = Math.max(0, picCount.current - 1); }} onAttach={() => void attach()} onRemoveAttachment={(i) => setAttachments((a) => a.filter((_, j) => j !== i))}
       left={isCode ? <PosturePicker value={posture} onChange={(v) => setSetting("posture", v)} /> : undefined}
-      right={<ModelPicker engine={p.engine} models={p.models} hw={p.hw} loadingId={p.loadingId} onLoad={(m) => { setSetting("activeCloud", ""); if (!(p.engine.running && p.engine.model === m.id)) p.onLoad(m); }} onUnload={p.onUnload} onManage={p.onManage} cloud={providers} activeCloud={cloudSel ? String(s.activeCloud) : ""} onPickCloud={(pr, m) => { setSetting("activeCloud", `${pr}|${m}`); }} />}
-      disabledReason={p.loadingId !== null ? t("picker.loading") : noFolder ? t("code.needFolder") : undefined}
+      right={<ModelPicker onCancelLoad={p.onCancelLoad} engine={p.engine} models={p.models} hw={p.hw} loadingId={p.loadingId} onLoad={(m) => { setSetting("activeCloud", ""); if (!(p.engine.running && p.engine.model === m.id)) p.onLoad(m); }} onUnload={p.onUnload} onManage={p.onManage} cloud={providers ?? []} activeCloud={cloudSel ? String(s.activeCloud) : ""} onPickCloud={(pr, m) => { setSetting("activeCloud", `${pr}|${m}`); }} />}
+      disabledReason={p.loadingId !== null ? t("picker.loading") : noFolder ? t("code.needFolder") : toolTest ? t("tooltest.running", { done: toolTest.done, total: toolTest.total }) : undefined}
       sendDisabled={p.loadingId !== null}
       focusTick={focusTick}
       onSlash={isCode ? slash : undefined}
-      fileSearch={isCode && p.workspaces[0] ? (q) => backend.workspaceFiles(p.workspaces[0], q) : undefined}
+      ctx={!empty && ctxWindow > 0 ? { used: ctxUsed, total: ctxWindow, exact: ctxExact > 0, last: lastStats } : undefined}
+      fileSearch={isCode && p.workspaces.length ? (q) => backend.workspaceFiles(q) : undefined}
     />
   );
 
@@ -279,27 +313,27 @@ export function ChatScreen(p: Props) {
     <div className="chat-layout">
       {cloudAsk && <CloudWarning provider={cloudAsk.provider} model={cloudAsk.model} onResult={cloudAsk.resolve} />}
       <div className="chat-main">
-        <div className="main-top">
-          <div className="mt-title">{p.title}</div>
-          {!isCode && items.length > 0 && <div className="mt-right"><button className="icon-btn" onClick={() => void exportChat()} title={t("chat.export")} aria-label={t("chat.export")}><Icon name="download" /></button></div>}
-          {isCode && (
-            <div className="mt-right">
+        {(() => {
+          const right = (
+            <>
               {items.length > 0 && <button className="icon-btn" onClick={() => void exportChat()} title={t("chat.export")} aria-label={t("chat.export")}><Icon name="download" /></button>}
-              {p.workspaces.map((w) => (
+              {isCode && p.workspaces.map((w) => (
                 <span key={w} className="chip folder-chip" title={w}><Icon name="folder" size={14} /><span className="chip-t">{w.split(/[\\/]/).pop()}</span>
                   <button className="chip-x" aria-label={t("code.removeFolder")} title={t("code.removeFolder")} onClick={() => p.onRemoveFolder(w)}><Icon name="x" size={12} /></button></span>
               ))}
-              <button className="chip" onClick={p.onAddFolder}><Icon name="plus" size={14} /><span className="chip-t">{t("code.addFolder")}</span></button>
-              <button className="icon-btn" aria-label={s.rightPanel ? t("code.hidePanel") : t("code.showPanel")} title={s.rightPanel ? t("code.hidePanel") : t("code.showPanel")} onClick={() => setSetting("rightPanel", !s.rightPanel)}><Icon name="panelRight" /></button>
-            </div>
-          )}
-        </div>
+              {isCode && <button className="chip" onClick={p.onAddFolder}><Icon name="plus" size={14} /><span className="chip-t">{t("code.addFolder")}</span></button>}
+              {isCode && <button className="icon-btn" aria-label={s.rightPanel ? t("code.hidePanel") : t("code.showPanel")} title={s.rightPanel ? t("code.hidePanel") : t("code.showPanel")} onClick={() => setSetting("rightPanel", !s.rightPanel)}><Icon name="panelRight" /></button>}
+            </>
+          );
+          return <div className={"main-top" + (busy ? " busy" : "")}><div className="mt-title" title={p.title}>{empty ? "" : p.title}</div><div className="mt-right">{right}</div></div>;
+        })()}
 
         {empty ? (
           <div className="empty-wrap">
             <div className="empty-hero">
               <img src="/logo.png" alt="" />
               <h2>{isCode ? t("chat.greetingCode") : t("chat.greeting")}</h2>
+              <div className="made-by hero-by">{t("brand.madeBy")}</div>
               {needsSetup && (
                 <div className="setup">
                   <div className="setup-title">{t("setup.title")}</div>
@@ -330,16 +364,17 @@ export function ChatScreen(p: Props) {
                 {items.map((it, i) => {
                   switch (it.kind) {
                     case "user": return <UserMsg key={it.key} text={it.text} onEdit={it.id !== undefined && !busy ? (nt) => editMessage(it, nt) : undefined} />;
-                    case "ai": return <AiMsg key={it.key} text={it.text} live={it.live} stats={it.stats} origin={it.origin} onRetry={i === lastAiIdx && !busy ? () => void send({ regenerate: true }) : undefined} />;
+                    case "ai": return <AiMsg key={it.key} text={it.text} live={it.live} stats={it.stats} origin={it.origin} onRetry={i === lastAiIdx && !busy ? () => void send({ regenerate: true }) : undefined} onContinue={i === lastAiIdx && !busy && it.stats?.truncated ? () => void send({ text: t("chat.continueMsg") }) : undefined} />;
                     case "think": return <ThinkBlock key={it.key} text={it.text} live={it.live} />;
                     case "tool": return <ToolCardView key={it.key} card={it.card} onDecide={(id, allow) => void backend.approveTool(id, allow)} onUndo={isCode ? (id) => void undo(id) : undefined} />;
                     case "sources": return <SourcesRow key={it.key} items={it.items} />;
                     case "error": return <ErrorRow key={it.key} text={it.text} />;
                   }
                 })}
-                {busy && items[items.length - 1]?.kind !== "ai" && items[items.length - 1]?.kind !== "tool" && <div className="thinking"><span /><span /><span /></div>}
+                {busy && items[items.length - 1]?.kind !== "ai" && items[items.length - 1]?.kind !== "tool" && items[items.length - 1]?.kind !== "think" && <Working />}
               </div>
             </div>
+            {awayFromEnd && <button className="jump-latest" onClick={jumpToEnd}><Icon name="chevronDown" size={14} />{t("chat.jumpLatest")}</button>}
             {isCode && <TodoStrip items={todos} />}
             {composer}
           </>

@@ -19,16 +19,18 @@ pub struct ChatClient {
     pub path: String,
     /// Shown in network activity for cloud requests.
     pub purpose: Option<String>,
+    /// Upper limit for the answer length (None = the server's default).
+    pub max_tokens: Option<u32>,
 }
 
 impl ChatClient {
     pub fn local(base_url: String, cancel: Arc<AtomicBool>) -> Self {
-        Self { base_url, api_key: None, model: "local".into(), temperature: 0.7, cancel, thinking: None, path: "/v1/chat/completions".into(), purpose: None }
+        Self { base_url, api_key: None, model: "local".into(), temperature: 0.7, cancel, thinking: None, path: "/v1/chat/completions".into(), purpose: None, max_tokens: None }
     }
 
     /// A cloud (or other remote) OpenAI-compatible endpoint with the user's own key.
     pub fn cloud(base_url: &str, key: String, model: String, cancel: Arc<AtomicBool>) -> Self {
-        Self { base_url: base_url.trim_end_matches('/').to_string(), api_key: Some(key), model, temperature: 0.7, cancel, thinking: None, path: "/chat/completions".into(), purpose: Some("Cloud chat".into()) }
+        Self { base_url: base_url.trim_end_matches('/').to_string(), api_key: Some(key), model, temperature: 0.7, cancel, thinking: None, path: "/chat/completions".into(), purpose: Some(if crate::cloud::is_lan(base_url) { "Network chat".into() } else { "Cloud chat".into() }), max_tokens: None }
     }
 }
 
@@ -115,38 +117,90 @@ impl Llm for ChatClient {
         if let Some(t) = tools {
             body["tools"] = t.clone();
         }
+        if let Some(n) = self.max_tokens {
+            body["max_tokens"] = json!(n);
+        }
         if let (Some(on), None) = (self.thinking, &self.api_key) {
             // Chat templates of reasoning models (Qwen3 and others) read this switch; others ignore it.
             body["chat_template_kwargs"] = json!({ "enable_thinking": on });
         }
         // The local engine must never be reached through a proxy; cloud providers may be.
-        let agent = if crate::is_local_url(&self.base_url) { crate::http_local() } else { crate::http() };
+        let agent = if crate::cloud::is_lan(&self.base_url) { crate::http_local() } else { crate::http() };
         let url = format!("{}{}", self.base_url, self.path);
         if let Some(p) = &self.purpose { crate::netlog::record(p, &url); }
-        let mut req = agent.post(&url).set("Content-Type", "application/json");
-        if let Some(k) = &self.api_key {
-            req = req.set("Authorization", &format!("Bearer {k}"));
+        let key = self.api_key.clone();
+        let model = self.model.clone();
+
+        // The request runs on its own thread so Stop works at once, even while the engine is still reading
+        // a long prompt (no bytes arrive yet) or a cloud connection has stalled. That thread has its own
+        // stop flag: the shared one is reset by the next message, which must not revive an old request.
+        let req_cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel::<Piece>();
+        {
+            let req_cancel = req_cancel.clone();
+            std::thread::spawn(move || {
+                let r = send_and_parse(agent, &url, key.as_deref(), &model, body, &tx, &req_cancel);
+                let _ = tx.send(Piece::Done(r));
+            });
         }
-        let resp = match req.send_json(body) {
-            Ok(r) => r,
-            Err(ureq::Error::Status(code, r)) => {
-                let text = r.into_string().unwrap_or_default();
-                let msg = serde_json::from_str::<Value>(&text).ok().and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(String::from)).unwrap_or(text);
-                if self.api_key.is_some() {
-                    return Err(match code {
-                        401 | 403 => "The provider rejected the API key. Check it in Settings > Cloud.".to_string(),
-                        404 => format!("The provider did not recognise the address or model \"{}\". {}", self.model, msg.chars().take(160).collect::<String>()),
-                        429 => "The provider says you are out of quota or sending too fast (rate limit). Try again later or check your plan.".to_string(),
-                        _ => format!("The provider answered {code}: {}", msg.chars().take(300).collect::<String>()),
-                    });
-                }
-                return Err(format!("engine returned {code}: {}", msg.chars().take(300).collect::<String>()));
+        let mut partial = String::new();
+        loop {
+            // Checked on every piece, not only when the stream is quiet: a fast stream must stop at once too.
+            if self.cancel.load(Ordering::Relaxed) {
+                req_cancel.store(true, Ordering::Relaxed);
+                return Ok(LlmReply { content: partial, ..Default::default() });
             }
-            Err(e) if self.api_key.is_some() => return Err(format!("Could not reach the provider ({e}). Check your internet connection and the address in Settings > Cloud.")),
-            Err(e) => return Err(format!("could not reach the engine: {e}")),
-        };
-        parse_sse(BufReader::new(resp.into_reader()), on_delta, &self.cancel)
+            match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                Ok(Piece::Text(t)) => { partial.push_str(&t); on_delta(Delta::Text(&t)); }
+                Ok(Piece::Think(t)) => on_delta(Delta::Think(&t)),
+                Ok(Piece::Done(r)) => return r,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err("the answer stream ended unexpectedly".into()),
+            }
+        }
     }
+}
+
+enum Piece {
+    Text(String),
+    Think(String),
+    Done(Result<LlmReply, String>),
+}
+
+fn send_and_parse(agent: ureq::Agent, url: &str, key: Option<&str>, model: &str, body: Value, tx: &std::sync::mpsc::Sender<Piece>, cancel: &AtomicBool) -> Result<LlmReply, String> {
+    let mut req = agent.post(url).set("Content-Type", "application/json");
+    if let Some(k) = key.filter(|k| !k.is_empty()) {
+        req = req.set("Authorization", &format!("Bearer {k}"));
+    }
+    let resp = match req.send_json(body) {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, r)) => {
+            let text = r.into_string().unwrap_or_default();
+            let msg = serde_json::from_str::<Value>(&text).ok().and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(String::from)).unwrap_or(text);
+            if key.is_some() {
+                return Err(match code {
+                    401 | 403 => "The provider rejected the API key. Check it in Settings > Cloud.".to_string(),
+                    404 => format!("The provider did not recognise the address or model \"{model}\". {}", msg.chars().take(160).collect::<String>()),
+                    429 => "The provider says you are out of quota or sending too fast (rate limit). Try again later or check your plan.".to_string(),
+                    _ => format!("The provider answered {code}: {}", msg.chars().take(300).collect::<String>()),
+                });
+            }
+            return Err(format!("engine returned {code}: {}", msg.chars().take(300).collect::<String>()));
+        }
+        Err(e) if key.is_some() && crate::cloud::is_lan(url) => return Err(format!("Could not reach the server on your network ({e}). Is it running? Check the address in Settings > Connections.")),
+        Err(e) if key.is_some() => return Err(format!("Could not reach the provider ({e}). Check your internet connection and the address in Settings > Cloud.")),
+        Err(e) => return Err(format!("could not reach the engine: {e}")),
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(LlmReply::default()); // dropping the response closes the connection, which stops generation
+    }
+    parse_sse(
+        BufReader::new(resp.into_reader()),
+        &mut |d| {
+            let _ = tx.send(match d { Delta::Text(t) => Piece::Text(t.to_string()), Delta::Think(t) => Piece::Think(t.to_string()) });
+        },
+        cancel,
+    )
 }
 
 /// Parse an OpenAI-style SSE stream into a reply. Reasoning (`reasoning_content`) is passed on as `Delta::Think`.
@@ -154,6 +208,11 @@ pub fn parse_sse<R: BufRead>(reader: R, on_delta: &mut dyn FnMut(Delta), cancel:
     let mut content = String::new();
     let mut calls: Vec<(String, String, String)> = Vec::new(); // id, name, args
     let mut tokens = 0u32;
+    let mut pieces = 0u32;
+    let mut prompt_tokens = 0u32;
+    let mut truncated = false;
+    let mut engine_ms: Option<f64> = None;
+    let mut first: Option<std::time::Instant> = None;
     for line in reader.lines() {
         if cancel.load(Ordering::Relaxed) {
             break; // dropping the connection stops generation in llama-server
@@ -171,19 +230,38 @@ pub fn parse_sse<R: BufRead>(reader: R, on_delta: &mut dyn FnMut(Delta), cancel:
         if let Some(n) = v.pointer("/usage/completion_tokens").and_then(Value::as_u64) {
             tokens = n as u32;
         }
+        if let Some(n) = v.pointer("/usage/prompt_tokens").and_then(Value::as_u64).or_else(|| v.pointer("/timings/prompt_n").and_then(Value::as_u64).map(|n| n + v.pointer("/timings/cache_n").and_then(Value::as_u64).unwrap_or(0))) {
+            prompt_tokens = n as u32;
+        }
+        // llama-server reports its own generation timing; it excludes prompt reading.
+        if let Some(ms) = v.pointer("/timings/predicted_ms").and_then(Value::as_f64) {
+            engine_ms = Some(ms);
+            if tokens == 0 {
+                if let Some(n) = v.pointer("/timings/predicted_n").and_then(Value::as_u64) { tokens = n as u32; }
+            }
+        }
+        if v.pointer("/choices/0/finish_reason").and_then(Value::as_str) == Some("length") {
+            truncated = true;
+        }
         let Some(delta) = v.pointer("/choices/0/delta") else { continue };
         if let Some(t) = delta.get("content").and_then(Value::as_str) {
             if !t.is_empty() {
+                first.get_or_insert_with(std::time::Instant::now);
+                pieces += 1;
                 content.push_str(t);
                 on_delta(Delta::Text(t));
             }
         }
         if let Some(t) = delta.get("reasoning_content").and_then(Value::as_str) {
             if !t.is_empty() {
+                first.get_or_insert_with(std::time::Instant::now);
+                pieces += 1;
                 on_delta(Delta::Think(t));
             }
         }
         if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
+            first.get_or_insert_with(std::time::Instant::now);
+            pieces += 1;
             for tc in tcs {
                 let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                 while calls.len() <= idx {
@@ -201,6 +279,10 @@ pub fn parse_sse<R: BufRead>(reader: R, on_delta: &mut dyn FnMut(Delta), cancel:
             }
         }
     }
+    if tokens == 0 {
+        tokens = pieces; // providers without usage: one streamed piece is about one token
+    }
+    let gen_ms = engine_ms.map(|m| m as u64).or_else(|| first.map(|f| f.elapsed().as_millis() as u64)).unwrap_or(0);
     let tool_calls = calls
         .into_iter()
         .enumerate()
@@ -211,7 +293,7 @@ pub fn parse_sse<R: BufRead>(reader: R, on_delta: &mut dyn FnMut(Delta), cancel:
             args: serde_json::from_str::<Value>(&args).unwrap_or(Value::String(args)),
         })
         .collect();
-    Ok(LlmReply { content, tool_calls, tokens })
+    Ok(LlmReply { content, tool_calls, tokens, gen_ms, truncated, prompt_tokens })
 }
 
 #[cfg(test)]
@@ -250,6 +332,58 @@ mod tests {
             String::from_utf8_lossy(&data).to_string()
         });
         (url, h)
+    }
+
+    #[test]
+    fn length_stop_and_engine_timings_are_read() {
+        let s = "data: {\"choices\":[{\"delta\":{\"content\":\"ab\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}],\"timings\":{\"predicted_ms\":500.0,\"predicted_n\":10}}\n\ndata: [DONE]\n";
+        let (r, _) = run(s);
+        assert!(r.truncated);
+        let (u, _) = run("data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}],\"usage\":{\"prompt_tokens\":1500,\"completion_tokens\":20}}\n\ndata: [DONE]\n");
+        assert_eq!((u.prompt_tokens, u.tokens), (1500, 20));
+        assert_eq!(r.gen_ms, 500);
+        assert_eq!(r.tokens, 10);
+    }
+
+    #[test]
+    fn stop_works_while_tokens_stream_fast() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = [0u8; 8192];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n");
+            for _ in 0..4000 {
+                if s.write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n").is_err() { break; }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut c = ChatClient::local(url, cancel.clone());
+        let c2 = cancel.clone();
+        std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(300)); c2.store(true, Ordering::Relaxed); });
+        let t0 = std::time::Instant::now();
+        let r = c.complete(&[ChatMsg::new("user", "hi")], None, &mut |_| {}).unwrap();
+        assert!(!r.content.is_empty());
+        assert!(t0.elapsed() < std::time::Duration::from_secs(2), "stop took {:?}", t0.elapsed());
+    }
+
+    #[test]
+    fn stop_returns_quickly_while_the_engine_is_silent() {
+        // A server that accepts the request and then says nothing (like an engine reading a long prompt).
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        std::thread::spawn(move || { let (_s, _) = l.accept().unwrap(); std::thread::sleep(std::time::Duration::from_secs(5)); });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut c = ChatClient::local(url, cancel.clone());
+        let c2 = cancel.clone();
+        std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(300)); c2.store(true, Ordering::Relaxed); });
+        let t0 = std::time::Instant::now();
+        let r = c.complete(&[ChatMsg::new("user", "hi")], None, &mut |_| {}).unwrap();
+        assert!(r.content.is_empty());
+        assert!(t0.elapsed() < std::time::Duration::from_secs(2), "stop took {:?}", t0.elapsed());
     }
 
     #[test]

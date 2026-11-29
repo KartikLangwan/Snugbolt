@@ -46,6 +46,11 @@ export interface Settings {
   activePersona: string;
   memoryOn: boolean;
   memory: string;
+  modelPrefs: string;
+  toolScores: string;
+  webAccess: boolean;
+  webPort: number;
+  webLan: boolean;
   [k: string]: string | number | boolean;
 }
 
@@ -92,6 +97,11 @@ export const DEFAULTS: Settings = {
   activePersona: "",
   memoryOn: false,
   memory: "[]",
+  modelPrefs: "{}",
+  toolScores: "{}",
+  webAccess: false,
+  webPort: 4321,
+  webLan: false,
 };
 
 const KEY = "snugbolt.settings.v1";
@@ -107,6 +117,38 @@ function load(): Settings {
   }
 }
 
+// Desktop app or browser access: settings live in the app's data folder (shared by both).
+const inTauri = typeof window !== "undefined" && ("__TAURI_INTERNALS__" in window || "__SNUGBOLT_WEB__" in window);
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Desktop app: settings live in `settings.json` in the data folder (so a portable copy keeps them next to
+ *  the exe, and they survive a WebView reset). Page storage is only a fast cache. Call once before rendering. */
+export async function initSettings(): Promise<void> {
+  if (!inTauri) return;
+  try {
+    const { backend } = await import("./backend");
+    const raw = await backend.settingsRead();
+    if (raw) {
+      state = { ...DEFAULTS, ...JSON.parse(raw) };
+      try { localStorage.setItem(KEY, JSON.stringify(state)); } catch { /* cache only */ }
+      listeners.forEach((l) => l());
+    } else {
+      await backend.settingsWrite(diskJson()); // first run of this version: move them over
+    }
+  } catch { /* fall back to page storage */ }
+}
+
+/** Secrets never go into the settings file (an old Hugging Face token is moved to the keychain instead). */
+const diskJson = () => JSON.stringify({ ...state, hfToken: "" });
+
+function persistToDisk() {
+  if (!inTauri) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    void import("./backend").then(({ backend }) => backend.settingsWrite(diskJson())).catch(() => {});
+  }, 300);
+}
+
 export function getSettings(): Settings {
   return state;
 }
@@ -118,6 +160,7 @@ export function setSetting<K extends keyof Settings>(key: K, value: Settings[K])
   } catch {
     /* storage may be unavailable; settings still apply for this session */
   }
+  persistToDisk();
   listeners.forEach((l) => l());
 }
 

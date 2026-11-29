@@ -41,11 +41,11 @@ force a plain answer. Tool schemas are sent only for the active mode and enabled
 - No telemetry. Network use is limited to what the user asks: search, model downloads, engine updates.
 
 ## Testing
-- `cargo test`: core (74) and runtime (81) unit tests, including real git repos, streaming commands, cancel/timeout,
+- `cargo test`: core (85), runtime (86) and shell (1) unit tests, including real git repos, streaming commands, cancel/timeout,
   the sandbox and its escape attempts, Hugging Face parsing, engine arguments.
-- Live tests (opt-in): a real llama-server and model: chat, file tools, edit with approval, code sandbox, web, HF download/resume.
-- `npm test`: i18n parity (Hindi = English keys), markdown safety, stream/attachment/export logic.
-- `npm run e2e`: 40+ browser checks against the mock backend (race conditions, approvals, terminal, git, undo, attachments...).
+- Live tests (opt-in; without their environment variables they skip and report "ok" without running anything): a real llama-server and model: chat, file tools, edit with approval, code sandbox, web, HF download/resume.
+- `npm test` (56): i18n parity (Hindi = English keys), markdown rendering and safety, titles, per-model settings, setup cancel, stream/attachment/export logic.
+- `npm run e2e`: 105 browser checks against the mock backend (race conditions, approvals, terminal, git, undo, attachments...).
 - The real desktop app was also driven under a virtual display (auto-load, chat through the Rust command and event channel).
 
 ## Known limits
@@ -53,4 +53,7 @@ force a plain answer. Tool schemas are sent only for the active mode and enabled
 - Terminal is a line terminal (one command at a time), not a full PTY.
 - Scanned PDFs (pictures of pages) have no text; OCR is not included.
 - MCP and cloud providers were tested against mock servers and local OpenAI-compatible endpoints, not against live paid services.
-- Voice input/output is not built.
+- Voice output is not built.
+- Voice input is deliberately not built: the WebView's speech recognition sends audio to an online service, which breaks
+  "stays home". A local speech model (whisper.cpp) would be the honest way, at the cost of another download.
+- The self-test judges only the model's first decision per question; scores must be measured on the owner's PC.

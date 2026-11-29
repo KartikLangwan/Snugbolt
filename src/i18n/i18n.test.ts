@@ -41,7 +41,7 @@ describe("markdown", () => {
     expect(h).toContain("<strong>b</strong>");
   });
   it("renders code blocks, lists and links; unclosed fences (streaming) do not break", () => {
-    expect(renderMarkdown("```rust\nlet a = 1;\n```")).toContain('<pre><code>let a = 1;</code></pre>');
+    expect(renderMarkdown("```rust\nlet a = 1;\n```")).toContain('<span class="hl-k">let</span> a = <span class="hl-n">1</span>;');
     expect(renderMarkdown("- a\n- b")).toBe("<ul><li>a</li><li>b</li></ul>");
     expect(renderMarkdown("[x](https://e.com)")).toContain('href="https://e.com"');
     expect(renderMarkdown("[x](javascript:alert(1))")).not.toContain("href");

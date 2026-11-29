@@ -25,6 +25,8 @@ pub(crate) fn http() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .try_proxy_from_env(true)
         .timeout_connect(std::time::Duration::from_secs(10))
+        // A stall guard, not a total limit: a connection that sends nothing for 5 minutes is dropped.
+        .timeout_read(std::time::Duration::from_secs(300))
         .user_agent("Snugbolt/0.1 (+https://github.com/KartikLangwan/snugbolt)")
         .build()
 }

@@ -4,7 +4,7 @@ export type Mode = "chat" | "code";
 export type Posture = "plan" | "ask" | "accept_edits" | "full";
 
 export interface Hardware { cpu_name: string; cpu_threads: number; ram_mb: number; gpu_name: string | null; vram_mb: number }
-export interface EngineStatus { installed: boolean; version: string | null; running: boolean; model: string | null; loading: boolean; load_ms: number }
+export interface EngineStatus { installed: boolean; version: string | null; running: boolean; model: string | null; loading: boolean; load_ms: number; ctx?: number }
 export interface LocalModel { id: string; path: string; size_bytes: number; external: boolean; vision?: boolean }
 export interface HfModel { id: string; downloads: number; likes: number; updated: string }
 export interface HfFile { name: string; size_bytes: number }
@@ -35,13 +35,13 @@ export type StreamEvent =
   | { type: "break" }
   | { type: "sources"; items: Source[] }
   | { type: "tool"; card: ToolCard }
-  | { type: "done"; tokens: number; tps: number; ms: number }
+  | { type: "done"; tokens: number; tps: number; ms: number; truncated?: boolean; context?: number }
   | { type: "error"; message: string };
 
 /** What the chat screen renders. Built from stored messages and live events. */
 export type Item =
   | { kind: "user"; key: string; text: string; id?: number }
-  | { kind: "ai"; key: string; text: string; live?: boolean; stats?: { tps: number; tokens: number }; origin?: string }
+  | { kind: "ai"; key: string; text: string; live?: boolean; stats?: { tps: number; tokens: number; truncated?: boolean; context?: number }; origin?: string }
   | { kind: "think"; key: string; text: string; live?: boolean }
   | { kind: "tool"; key: string; card: ToolCard }
   | { kind: "sources"; key: string; items: Source[] }
@@ -70,7 +70,7 @@ export interface ChatSendArgs {
 
 export interface RecFile { name: string; size: number }
 export interface RecPick {
-  repo: string; label: string; note: string; role: "fast" | "general" | "quality" | "code" | "vision";
+  repo: string; label: string; note: string; role: "fast" | "general" | "quality" | "code" | "vision" | "uncensored";
   file: string; size_bytes: number; mmproj: RecFile | null; fit: "gpu" | "tight" | "partial" | "too_big";
   moe: boolean; rank: number; total_b: number; active_b: number; est_tps: number | null;
 }
@@ -78,3 +78,7 @@ export interface RecommendResult { picks: RecPick[]; default_repo: string | null
 export interface Bench { gen_tps: number; prompt_tps: number; gen_tokens: number }
 
 export interface SearchHit { chat_id: number; title: string; mode: string; snippet: string }
+
+export interface SelfTestResult { prompt: string; expected: string[]; got: string | null; valid: boolean; ok: boolean; ms: number; error: string | null }
+export interface SelfTestReport { total: number; correct: number; tool_calls: number; valid_calls: number; avg_ms: number; results: SelfTestResult[] }
+export type SelfTestEvent = { type: "progress"; done: number; total: number } | { type: "done"; report: SelfTestReport };

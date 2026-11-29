@@ -25,13 +25,37 @@ ok((await p.locator(".err-row").innerText()).includes("No model is loaded"), "no
 
 // load a model from the picker
 await p.click("text=New chat");
-await p.click(".model-chip"); await p.click(".menu-item:has-text('Qwen3-4B')");
+await p.click(".model-chip"); await p.click(".menu-item:has-text('Qwen3 4B')");
 await p.waitForSelector(".model-chip .dot.on");
 ok(true, "model loads from the picker");
 
 // chat A
 await send("Show me hello world in Rust"); await p.waitForSelector(".msg-actions"); await idle();
 const aTitle = "Show me hello world in Rust";
+
+// An answer keeps going while Settings is open, and the sidebar shows which chat is writing.
+await p.click("text=New chat");
+await send("Tell me a long story about rivers");
+await p.waitForSelector(".md.live", { timeout: 5000 });
+await p.keyboard.press("Control+4"); await p.waitForSelector(".settings");
+ok(await p.locator(".chat-item .spin").count() === 1, "the sidebar marks the chat that is still answering");
+await p.keyboard.press("Control+1");
+await p.waitForSelector(".msg-actions", { timeout: 20000 });
+ok((await p.locator(".msg-ai .md").last().innerText()).length > 20 && await p.locator(".err-row").count() === 0, "an answer is not cut off by opening Settings");
+await idle();
+
+// Models screen: self-test, per-model settings
+await p.keyboard.press("Control+3"); await p.waitForSelector(".model-card");
+const activeCard = p.locator(".model-card:has(.pill.ok)");
+await activeCard.locator("button:has-text('Self-test')").click();
+await p.waitForSelector(".selftest", { timeout: 10000 });
+{ const sc = await p.locator(".selftest .pill").innerText(); ok(sc.includes("75% right (3/4)"), "the self-test shows a score: " + sc); }
+ok((await p.locator(".selftest-misses").innerText()).includes("wanted fetch_page, got web_search"), "the self-test lists what the model got wrong");
+await activeCard.locator("button[aria-label='Settings for this model']").click();
+await activeCard.locator(".model-prefs input").first().fill("16384");
+ok((await p.evaluate(() => JSON.parse(localStorage.getItem("snugbolt.settings.v1")).modelPrefs)).includes("16384"), "a per-model context length is saved");
+await activeCard.locator(".model-prefs input").first().fill("");
+await p.keyboard.press("Control+1"); await p.waitForSelector(".composer textarea");
 
 // chat B, switch to A while B is still streaming
 await p.click("text=New chat");
@@ -59,6 +83,8 @@ ok(true, "Stop ends the answer and frees the composer");
 await send("one more question");
 await p.waitForSelector(".composer .send.stop", { timeout: 3000 }).catch(() => {});
 await p.hover('.chat-item.active'); await p.click("button[aria-label='Delete']");
+ok(await p.locator(".chat-item.active").count() === 1, "one click on delete only asks, it does not delete");
+await p.click("button[aria-label='Delete?']");
 await p.waitForSelector(".empty-hero", { timeout: 5000 });
 ok(true, "deleting the open chat mid-answer returns to a clean new chat");
 await send("fresh chat works"); await p.waitForSelector(".msg-actions", { timeout: 15000 }); await idle();
@@ -163,9 +189,31 @@ await send("hi again"); await p.waitForSelector(".msg-actions", { timeout: 15000
 ok(((await p.evaluate(() => window.__lastSend.customInstructions)) || "").includes("- I write Rust"), "memory notes are sent when memory is on");
 await p.keyboard.press("Control+4"); await p.click(".nav-item:has-text('Memory')"); await p.click("button[role='switch'][aria-label='Use memory in chats']"); await p.keyboard.press("Control+1"); await p.waitForSelector(".modeswitch");
 
+// Ollama on this PC or the network: no key, no cloud warning, "Local network" badge
+await p.keyboard.press("Control+4"); await p.waitForSelector(".settings"); await p.click(".nav-item:has-text('Ollama')");
+await p.click(".mcp-add button:has-text('Ollama')"); await p.waitForSelector(".mcp-row:has-text('Ollama') .pill:has-text('Local network')");
+ok((await p.locator(".mcp-row:has-text('Ollama') input[type='password']").count()) === 0, "Ollama needs no API key");
+await p.locator(".mcp-row:has-text('Ollama') button:has-text('Get list')").click(); await p.waitForSelector(".mcp-row:has-text('Ollama') .file-chip:has-text('qwen3.5:4b')");
+ok(true, "Ollama's models can be listed without a key");
+await p.keyboard.press("Control+1"); await p.waitForSelector(".modeswitch"); await p.click("text=New chat");
+await p.click(".model-chip"); await p.click(".menu-item:has-text('qwen3.5:4b')");
+ok((await p.locator(".model-chip").innerText()).includes("Local network"), "an Ollama model is marked as local network, not cloud");
+await send("hello ollama"); await p.waitForSelector(".msg-actions", { timeout: 15000 });
+ok(await p.locator(".modal").count() === 0, "no cloud warning for a server on your own network");
+ok((await p.locator(".msg-actions .pill").last().innerText()).includes("Ollama"), "the answer is badged Local · Ollama");
+await idle();
+await p.click(".model-chip"); await p.click(".menu-item:has-text('Qwen3 4B')"); await p.waitForSelector(".model-chip .dot.on");
+
+// backup export
+await p.keyboard.press("Control+4"); await p.click(".nav-item:has-text('Privacy')");
+const [dl] = await Promise.all([p.waitForEvent("download", { timeout: 5000 }), p.click("button:has-text('Export all chats')")]);
+ok(dl.suggestedFilename().startsWith("snugbolt-chats-") && dl.suggestedFilename().endsWith(".json"), "all chats can be exported to one file");
+await p.keyboard.press("Control+1"); await p.waitForSelector(".modeswitch");
+
 // ---- diagnostics, links, updates, crash screen
 await p.keyboard.press("Control+4"); await p.waitForSelector(".settings");
 await p.click(".nav-item:has-text('Diagnostics')"); await p.waitForSelector("[data-testid='engine-log']");
+await p.waitForFunction(() => document.querySelector("[data-testid='app-log']")?.textContent?.includes("started"), null, { timeout: 5000 }).catch(() => {});
 ok((await p.locator("[data-testid='engine-log']").innerText()).includes("model loaded"), "diagnostics shows the engine log");
 ok((await p.locator("[data-testid='app-log']").innerText()).includes("started"), "diagnostics shows the app log");
 ok((await p.locator(".net-row").first().innerText()).includes("mcp.exa.ai"), "the network list shows what left the PC (site and reason only)");
@@ -281,7 +329,7 @@ await p.waitForSelector(".err-row:has-text('cannot see pictures')", { timeout: 8
 ok((await p.locator(".msg-user img.msg-pic").count()) === 1, "the sent picture appears in the message");
 ok(true, "a non-vision model gives a clear message");
 await p.click("text=New chat");
-await p.click(".model-chip"); await p.click(".menu-item:has-text('gemma-3-4b')");
+await p.click(".model-chip"); await p.click(".menu-item:has-text('gemma 3 4b')");
 await p.waitForSelector(".model-chip .dot.on");
 await p.setInputFiles("[data-testid='pic-input']", { name: "red.png", mimeType: "image/png", buffer: PNG });
 await p.waitForSelector(".pic-thumb img");
@@ -345,7 +393,7 @@ ok(sent.cloud && sent.cloud.provider === "openai" && sent.cloud.model === "demo-
 ok((await p.locator(".msg-actions .pill:has-text('OpenAI')").count()) === 1, "the answer shows a Cloud badge with the provider");
 await p.waitForTimeout(400); await send("second message"); await p.waitForFunction(() => document.querySelectorAll(".msg-actions").length >= 2, null, { timeout: 15000 }); await idle();
 ok((await p.locator(".modal").count()) === 0, "the warning is shown only once");
-await p.click(".model-chip"); await p.click(".menu-item:has-text('Qwen3-4B')"); await p.waitForSelector(".model-chip:has-text('Qwen3-4B'):not(:has-text('Cloud'))");
+await p.click(".model-chip"); await p.click(".menu-item:has-text('Qwen3 4B')"); await p.waitForSelector(".model-chip:has-text('Qwen3 4B'):not(:has-text('Cloud'))");
 await p.fill("textarea", "local again"); await p.keyboard.press("Enter"); await p.waitForFunction(() => window.__lastSend && window.__lastSend.text === "local again", null, { timeout: 15000 }); await idle();
 ok(!(await p.evaluate(() => window.__lastSend)).cloud, "choosing a local model goes back to local only");
 await p.keyboard.press("Control+4"); await p.waitForSelector(".settings"); await p.click(".nav-item:has-text('Cloud')");

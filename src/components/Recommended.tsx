@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { backend } from "../lib/backend";
 import { Icon } from "../lib/icons";
-import { useSettings } from "../lib/settings";
-import { fmtSize, runSetup, type SetupProgress, type SetupStage } from "../lib/setup";
+import { downloadIds, fmtSize, runSetup, type SetupProgress, type SetupStage } from "../lib/setup";
 import { cleanError } from "../lib/toast";
 import type { RecommendResult, RecPick } from "../lib/types";
 import { useT } from "../lib/useT";
@@ -22,7 +21,6 @@ const STAGES: SetupStage[] = ["engine", "model", "vision", "load"];
 /** "Recommended for your PC": picks models that fit, and sets one up with a single click. */
 export function Recommended({ engineInstalled, onLoadModel, onFinished, compact }: Props) {
   const t = useT();
-  const s = useSettings();
   const [rec, setRec] = useState<RecommendResult | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -35,8 +33,8 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact 
 
   const load = useCallback(() => {
     setLoading(true); setError("");
-    backend.recommendModels(s.hfToken).then(setRec).catch((e) => setError(cleanError(e))).finally(() => setLoading(false));
-  }, [s.hfToken]);
+    backend.recommendModels().then(setRec).catch((e) => setError(cleanError(e))).finally(() => setLoading(false));
+  }, []);
   useEffect(load, [load]);
 
   const start = async (pick0: RecPick) => {
@@ -46,8 +44,9 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact 
     try {
       await runSetup(pick, engineInstalled, {
         engineInstall: (on) => backend.engineInstall("auto", on),
-        downloadModel: (repo, file, on, saveAs) => backend.downloadModel(repo, file, s.hfToken, on, saveAs),
+        downloadModel: (repo, file, on, saveAs) => backend.downloadModel(repo, file, on, saveAs),
         loadModel: onLoadModel,
+        cancelled: () => cancelled.current,
       }, setProgress);
       setRunning(null);
       onFinished();
@@ -56,7 +55,7 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact 
       else setRunning(null);
     }
   };
-  const cancel = () => { cancelled.current = true; void backend.cancelInstall(); void backend.cancelDownload(running ? `${running.repo}/${running.file}` : ""); setRunning(null); };
+  const cancel = () => { cancelled.current = true; void backend.cancelInstall(); if (running) for (const id of downloadIds(running)) void backend.cancelDownload(id); void backend.cancelLoad(); setRunning(null); };
 
   if (running) {
     const idx = progress ? STAGES.indexOf(progress.stage === "done" ? "load" : progress.stage) : 0;
@@ -89,26 +88,32 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact 
   if (loading) return <div className="rec-loading"><span className="spin" />{t("rec.loading")}</div>;
   if (error || !rec) return <div className="err-inline">{error || t("rec.error")} <button className="btn sm" onClick={load}>{t("rec.retry")}</button></div>;
 
-  // Headline cards: the pick for this PC, the fastest, and the most capable that still runs.
-  const usable = rec.picks.filter((p) => p.fit !== "too_big" && p.role !== "code");
-  const perWord = (p: RecPick) => p.size_bytes * (p.active_b / Math.max(p.total_b, 0.1));
-  const fastest = [...usable].sort((a, b) => perWord(a) - perWord(b))[0];
-  const smartest = [...usable].filter((p) => p.fit !== "partial" || (p.est_tps ?? 99) >= 5).sort((a, b) => b.rank - a.rank)[0];
-  const main = rec.picks.filter((p) => p.repo === rec.default_repo || p === fastest || p === smartest);
-  const rest = rec.picks.filter((p) => !main.includes(p));
+  // Four headline cards, each the best that runs well on this PC: a light model and its uncensored
+  // twin, and a medium Mixture-of-Experts model and its uncensored twin. Everything else is under "More".
+  const runs = (p: RecPick) => p.fit !== "too_big" && (p.fit !== "partial" || (p.est_tps ?? 0) >= 6);
+  const best = (f: (p: RecPick) => boolean) => rec.picks.filter((p) => runs(p) && f(p)).sort((a, b) => (a.fit === "gpu" ? 0 : a.fit === "tight" ? 1 : 2) - (b.fit === "gpu" ? 0 : b.fit === "tight" ? 1 : 2) || b.rank - a.rank)[0];
+  const light = best((p) => p.role !== "uncensored" && p.role !== "code" && !p.moe && p.total_b <= 9);
+  const lightUnc = best((p) => p.role === "uncensored" && !p.moe && p.total_b <= 9);
+  const bestMoe = (unc: boolean) => rec.picks.filter((p) => runs(p) && p.moe && (p.role === "uncensored") === unc && p.role !== "code").sort((a, b) => b.rank - a.rank)[0];
+  const medium = bestMoe(false);
+  const mediumUnc = bestMoe(true);
+  const tiers = new Map<RecPick, Key>();
+  for (const [p, k] of [[light, "rec.tier.light"], [lightUnc, "rec.tier.lightUnc"], [medium, "rec.tier.medium"], [mediumUnc, "rec.tier.mediumUnc"]] as const) if (p && !tiers.has(p)) tiers.set(p, k);
+  const main = [...tiers.keys()];
+  const rest = rec.picks.filter((p) => !tiers.has(p));
   const toggleVision = (repo: string) => setNoVision((cur) => { const n = new Set(cur); if (n.has(repo)) n.delete(repo); else n.add(repo); return n; });
   const card = (p: RecPick, big: boolean) => {
     const f = fitUi(p.fit, rec.hardware.vram_mb > 0);
     const isDefault = p.repo === rec.default_repo;
     const withVision = !!p.mmproj && !noVision.has(p.repo);
     const size = p.size_bytes + (withVision ? p.mmproj!.size : 0);
-    const tag = isDefault ? t("rec.badge") : p === fastest ? t("rec.fastest") : p === smartest ? t("rec.smartest") : null;
+    const tag = isDefault ? t("rec.badge") : null;
     return (
       <div key={p.repo} className={"rec-card" + (isDefault ? " best" : "")}>
-        <div className="rc-top"><span className="rc-role">{t(`rec.role.${p.role}` as Key)}</span>{tag && <span className={"pill " + (isDefault ? "blue" : "")}><Icon name="bolt" size={12} />{tag}</span>}</div>
+        <div className="rc-top"><span className="rc-role">{tiers.has(p) ? t(tiers.get(p)!) : t(`rec.role.${p.role}` as Key)}</span>{tag && <span className={"pill " + (isDefault ? "blue" : "")}><Icon name="bolt" size={12} />{tag}</span>}</div>
         <div className="rc-name">{p.label}</div>
         <div className="muted rc-note">{p.note}</div>
-        <div className="rc-meta"><span className={"pill " + f.cls}>{t(f.key)}</span>{p.moe && <span className="pill moe" title={t("rec.moe.help", { active: p.active_b, total: p.total_b })}>MoE</span>}<span className="muted">{t("rec.size", { size: fmtSize(size) })}</span></div>
+        <div className="rc-meta"><span className={"pill " + f.cls}>{t(f.key)}</span>{p.role === "uncensored" && <span className="pill unc">{t("model.uncensored")}</span>}{p.moe && <span className="pill moe" title={t("rec.moe.help", { active: p.active_b, total: p.total_b })}>MoE</span>}<span className="muted">{t("rec.size", { size: fmtSize(size) })}</span></div>
         <div className="rc-speed muted">{p.est_tps != null ? t("rec.speed.cpu", { n: Math.max(1, Math.round(p.est_tps)) }) : p.fit === "too_big" ? t("rec.speed.none") : t("rec.speed.gpu")}</div>
         {p.mmproj && <label className="rc-vision"><input type="checkbox" checked={withVision} onChange={() => toggleVision(p.repo)} /> {t("rec.vision", { size: fmtSize(p.mmproj.size) })}</label>}
         <button className={isDefault || big ? "btn-primary" : "btn"} onClick={() => void start(p)} disabled={p.fit === "too_big"}><Icon name="download" size={15} />{isDefault ? t("rec.start") : t("rec.download")}</button>
@@ -124,6 +129,7 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact 
           {more && <div className="rec-grid">{rest.map((p) => card(p, false))}</div>}
         </>
       )}
+      {main.some((p) => p.role === "uncensored") && <div className="unc-note"><Icon name="alert" size={15} /><span>{t("rec.uncensored.note")}</span></div>}
     </div>
   );
 }

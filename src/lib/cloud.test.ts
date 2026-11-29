@@ -19,6 +19,10 @@ describe("active cloud model", () => {
     expect(resolveActive(a, [info("other", true)])).toBeNull();
     expect(resolveActive(null, [info("p", true)])).toBeNull();
   });
+  it("a server on your own network works without a key", () => {
+    const lan: ProviderInfo = { provider: { id: "ollama", name: "Ollama", base_url: "http://127.0.0.1:11434/v1", models: ["qwen3"] }, has_key: false, needs_key: false, lan: true };
+    expect(resolveActive({ provider: "ollama", model: "qwen3" }, [lan])?.info.lan).toBe(true);
+  });
   it("cleans provider ids", () => {
     expect(cleanProviderId("  My Gateway! ")).toBe("my-gateway");
   });

@@ -22,6 +22,8 @@ export function splitAttachments(content: string): { text: string; files: { name
   return { text, files };
 }
 
+export const estimateTokens = (s: string) => Math.ceil(s.length / 4);
+
 /** Rough size check against the model's context window (about 4 characters per token). */
 export function attachmentTokens(files: Attachment[]): number {
   return Math.ceil(files.reduce((n, f) => n + f.text.length, 0) / 4);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mmprojName, runSetup, stem, type SetupApi, type SetupProgress } from "./setup";
+import { downloadIds, mmprojName, savedName, runSetup, stem, type SetupApi, type SetupProgress } from "./setup";
 import type { RecPick } from "./types";
 
 const pick = (over: Partial<RecPick> = {}): RecPick => ({ repo: "Qwen/Qwen3-4B-GGUF", label: "Qwen3 4B", note: "", role: "general", file: "Qwen3-4B-Q4_K_M.gguf", size_bytes: 2_500_000_000, mmproj: null, fit: "gpu", moe: false, rank: 50, total_b: 4, active_b: 4, est_tps: null, ...over });
@@ -38,5 +38,34 @@ describe("one-click setup", () => {
     const log2: string[] = [];
     await expect(runSetup(pick(), false, fakeApi(log2, "engine"), () => {})).rejects.toThrow("engine failed");
     expect(log2).toEqual(["engine"]);
+  });
+});
+
+describe("setup cancel", () => {
+  it("stops before the next step and names every download id", async () => {
+    const pick = { repo: "r/m", file: "m.gguf", size_bytes: 1, mmproj: { name: "mmproj-f16.gguf", size: 1 } } as unknown as import("./types").RecPick;
+    expect(downloadIds(pick)).toEqual(["r/m/m.gguf", "r/m/m.mmproj.gguf"]);
+    let stop = false;
+    const calls: string[] = [];
+    const api = {
+      engineInstall: async () => {},
+      downloadModel: async (_r: string, f: string) => { calls.push(f); stop = true; return f; },
+      loadModel: async () => { calls.push("load"); },
+      cancelled: () => stop,
+    };
+    await expect(runSetup(pick, true, api, () => {})).rejects.toThrow("cancelled");
+    expect(calls).toEqual(["m.gguf"]);
+  });
+});
+
+describe("uncensored downloads", () => {
+  it("get their own file name when it matches the original model's", async () => {
+    expect(savedName({ role: "uncensored", file: "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf" })).toBe("abliterated-gemma-4-26B-A4B-it-UD-Q4_K_M.gguf");
+    expect(savedName({ role: "uncensored", file: "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf" })).toBe("Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf");
+    expect(savedName({ role: "general", file: "a.gguf" })).toBe("a.gguf");
+    const pick = { repo: "g/x", file: "gemma.gguf", role: "uncensored", size_bytes: 1, mmproj: { name: "mmproj-F16.gguf", size: 1 } } as unknown as RecPick;
+    const got: string[] = [];
+    await runSetup(pick, true, { engineInstall: async () => {}, downloadModel: async (_r, f, _o, as) => { got.push(`${f}>${as ?? ""}`); return f; }, loadModel: async (n) => { got.push("load " + n); } }, () => {});
+    expect(got).toEqual(["gemma.gguf>abliterated-gemma.gguf", "mmproj-F16.gguf>abliterated-gemma.mmproj.gguf", "load abliterated-gemma.gguf"]);
   });
 });

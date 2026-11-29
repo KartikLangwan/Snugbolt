@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { backend, type Chat } from "../lib/backend";
 import { Icon } from "../lib/icons";
+import { prettyModel } from "./ModelPicker";
 import { groupByDay } from "../lib/stream";
 import type { Mode, SearchHit } from "../lib/types";
 import { useT } from "../lib/useT";
@@ -21,6 +22,10 @@ interface Props {
   onModels: () => void;
   onCollapse: () => void;
   update?: { version: string; onOpen: () => void } | null;
+  /** Chats that are writing an answer right now (maybe in the background). */
+  busyChats?: number[];
+  /** Opened in a browser: Code mode and model management stay in the desktop app. */
+  web?: boolean;
 }
 
 export function Sidebar(p: Props) {
@@ -29,6 +34,9 @@ export function Sidebar(p: Props) {
   const [editing, setEditing] = useState<number | null>(null);
   const [draft, setDraft] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
+  // Delete needs a second click within a few seconds, so one slip of the mouse never loses a chat.
+  const [confirmDel, setConfirmDel] = useState<number | null>(null);
+  useEffect(() => { if (confirmDel === null) return; const id = setTimeout(() => setConfirmDel(null), 3500); return () => clearTimeout(id); }, [confirmDel]);
 
   const rows = useMemo(() => p.chats.filter((c) => c.mode === p.mode && c.title.toLowerCase().includes(q.trim().toLowerCase())), [p.chats, p.mode, q]);
   const pinned = useMemo(() => rows.filter((c) => c.pinned), [rows]);
@@ -44,15 +52,19 @@ export function Sidebar(p: Props) {
   const label = { today: t("nav.today"), yesterday: t("nav.yesterday"), earlier: t("nav.earlier") };
 
   const renderItem = (c: Chat) => (
-    <div key={c.id} className={"chat-item" + (c.id === p.activeId ? " active" : "")} onClick={() => p.onOpen(c.id)} onDoubleClick={() => { setEditing(c.id); setDraft(c.title); }}>
+    <div key={c.id} className={"chat-item" + (c.id === p.activeId ? " active" : "") + (confirmDel === c.id ? " confirming" : "")} onClick={() => p.onOpen(c.id)} onDoubleClick={() => { setEditing(c.id); setDraft(c.title); }}>
       {editing === c.id ? (
-        <input className="rename" autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter") commit(); if (e.key === "Escape") setEditing(null); }} onClick={(e) => e.stopPropagation()} />
+        <input className="rename" autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commit} maxLength={120} onKeyDown={(e) => { if (e.key === "Enter") commit(); if (e.key === "Escape") setEditing(null); }} onClick={(e) => e.stopPropagation()} />
       ) : (
         <>
           {c.pinned && <span className="pin-mark"><Icon name="pin" size={12} /></span>}
+          {p.busyChats?.includes(c.id) && <span className="spin sm" title={t("nav.answering")} aria-label={t("nav.answering")} />}
           <span className="t">{c.title}</span>
           <button className="x" aria-label={c.pinned ? t("nav.unpin") : t("nav.pin")} title={c.pinned ? t("nav.unpin") : t("nav.pin")} onClick={(e) => { e.stopPropagation(); p.onPin(c.id, !c.pinned); }}><Icon name="pin" size={14} /></button>
-          <button className="x" aria-label={t("chat.delete")} title={t("chat.delete")} onClick={(e) => { e.stopPropagation(); p.onDelete(c.id); }}><Icon name="trash" size={14} /></button>
+          <button className="x" aria-label={t("chat.rename")} title={t("chat.rename")} onClick={(e) => { e.stopPropagation(); setEditing(c.id); setDraft(c.title); }}><Icon name="edit" size={14} /></button>
+          {confirmDel === c.id
+            ? <button className="x confirm" aria-label={t("chat.deleteConfirm")} onClick={(e) => { e.stopPropagation(); setConfirmDel(null); p.onDelete(c.id); }}>{t("chat.deleteConfirm")}</button>
+            : <button className="x" aria-label={t("chat.delete")} title={t("chat.delete")} onClick={(e) => { e.stopPropagation(); setConfirmDel(c.id); }}><Icon name="trash" size={14} /></button>}
         </>
       )}
     </div>
@@ -69,7 +81,7 @@ export function Sidebar(p: Props) {
 
       <div className="modeswitch" role="tablist" aria-label="Mode">
         <button role="tab" aria-selected={p.mode === "chat"} className={p.mode === "chat" ? "on" : ""} onClick={() => p.onMode("chat")}><Icon name="chat" size={16} />{t("nav.chat")}</button>
-        <button role="tab" aria-selected={p.mode === "code"} className={p.mode === "code" ? "on" : ""} onClick={() => p.onMode("code")}><Icon name="code" size={16} />{t("nav.code")}</button>
+        <button role="tab" aria-selected={p.mode === "code"} className={p.mode === "code" ? "on" : ""} disabled={p.web} title={p.web ? t("web.desktopOnly") : undefined} onClick={() => p.onMode("code")}><Icon name="code" size={16} />{t("nav.code")}</button>
       </div>
 
       <button className="newchat" onClick={p.onNew}><Icon name="plus" size={16} />{p.mode === "code" ? t("nav.newSession") : t("nav.newChat")}</button>
@@ -104,11 +116,11 @@ export function Sidebar(p: Props) {
 
       {p.update && <button className="update-pill" onClick={p.update.onOpen}><Icon name="download" size={14} />{t("update.available", { v: p.update.version })}</button>}
       <div className="sb-foot">
-        <button className="engine-chip" onClick={p.onModels} title={t("nav.models")}>
+        <button className="engine-chip" onClick={p.web ? undefined : p.onModels} title={t("nav.models")}>
           <span className={"dot " + (p.engineRunning ? "on" : "off")} />
-          <span className="et">{p.engineModel ?? t("status.stopped")}</span>
+          <span className="et" title={p.engineModel ?? undefined}>{p.engineModel ? prettyModel(p.engineModel) : t("status.stopped")}</span>
         </button>
-        <button className="icon-btn" title={t("nav.models")} aria-label={t("nav.models")} onClick={p.onModels}><Icon name="cpu" /></button>
+        {!p.web && <button className="icon-btn" title={t("nav.models")} aria-label={t("nav.models")} onClick={p.onModels}><Icon name="cpu" /></button>}
         <button className="icon-btn" title={t("nav.settings")} aria-label={t("nav.settings")} onClick={p.onSettings}><Icon name="settings" /></button>
       </div>
     </aside>

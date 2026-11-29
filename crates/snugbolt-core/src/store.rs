@@ -170,6 +170,18 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Add a whole chat from a backup in one transaction (new ids; timestamps kept). Returns the new chat id.
+    pub fn import_chat(&mut self, title: &str, mode: &str, pinned: bool, updated_at: i64, msgs: &[(String, String, String, i64)]) -> Result<i64, StoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute("INSERT INTO chats(title,mode,updated_at,pinned) VALUES(?1,?2,?3,?4)", params![title, mode, updated_at, pinned as i64])?;
+        let id = tx.last_insert_rowid();
+        for (role, content, origin, at) in msgs {
+            tx.execute("INSERT INTO messages(chat_id,role,content,origin,created_at) VALUES(?1,?2,?3,?4,?5)", params![id, role, content, origin, at])?;
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+
     /// "Clear all data" button in Settings > Privacy.
     pub fn clear_all(&self) -> Result<(), StoreError> {
         self.conn.execute_batch("DELETE FROM messages; DELETE FROM chats;")?;
@@ -195,6 +207,17 @@ fn snippet_around(text: &str, q: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_keeps_messages_and_times() {
+        let mut s = Store::open_in_memory().unwrap();
+        let id = s.import_chat("Old", "code", true, 50, &[("user".into(), "hi".into(), "local".into(), 10), ("assistant".into(), "yo".into(), "cloud:X".into(), 11)]).unwrap();
+        let c = &s.list_chats().unwrap()[0];
+        assert_eq!((c.id, c.title.as_str(), c.mode.as_str(), c.pinned, c.updated_at), (id, "Old", "code", true, 50));
+        let m = s.messages(id).unwrap();
+        assert_eq!(m.len(), 2);
+        assert_eq!((m[1].origin.as_str(), m[1].created_at), ("cloud:X", 11));
+    }
 
     #[test]
     fn chat_roundtrip_and_ordering() {

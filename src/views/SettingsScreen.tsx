@@ -1,9 +1,11 @@
 import { useMemo, useState } from "react";
 import { useEffect } from "react";
-import { backend, type AppInfo, type NetEvent } from "../lib/backend";
+import { backend, inWeb, type AppInfo, type NetEvent, type StorageItem, type WebStatus } from "../lib/backend";
+import { openExternal } from "../lib/external";
+import { fmtBytes } from "../components/ModelPicker";
 import { Icon } from "../lib/icons";
 import { LANGUAGES, type Key, type Lang } from "../i18n";
-import { setSetting, useSettings, type Settings, type Theme } from "../lib/settings";
+import { DEFAULTS, setSetting, useSettings, type Settings, type Theme } from "../lib/settings";
 import type { Hardware } from "../lib/types";
 import { ACCENTS } from "../lib/appearance";
 import { CloudEditor } from "./CloudEditor";
@@ -20,30 +22,30 @@ type Field =
   | { kind: "text" | "password"; setting: string; label: Key; help?: Key; phase?: number }
   | { kind: "textarea"; setting: string; label: Key; help?: Key; max?: number; phase?: undefined };
 
-interface Section { id: string; title: Key; fields?: Field[]; special?: "privacy" | "shortcuts" | "advanced" | "hardware" | "diagnostics" | "personas" | "memory" | "mcp" | "cloud" | "accent" }
+interface Section { id: string; title: Key; group: Key; fields?: Field[]; special?: "privacy" | "shortcuts" | "advanced" | "hardware" | "diagnostics" | "personas" | "memory" | "mcp" | "cloud" | "accent" | "hf" | "storage" | "about" | "web" }
 
 const SECTIONS: Section[] = [
-  { id: "general", title: "settings.general", fields: [
+  { id: "general", title: "settings.general", group: "sg.basics", fields: [
     { kind: "select", setting: "lang", label: "set.language", help: "set.language.help", options: LANGUAGES.map((l) => ({ value: l.id, label: l.label })) },
     { kind: "toggle", setting: "autoload", label: "set.autoload" },
     { kind: "toggle", setting: "updateCheck", label: "set.updateCheck", help: "set.updateCheck.help" },
     { kind: "toggle", setting: "startup", label: "set.startup", phase: 6 },
     { kind: "toggle", setting: "tray", label: "set.tray", phase: 6 },
   ] },
-  { id: "appearance", title: "settings.appearance", special: "accent", fields: [
+  { id: "appearance", title: "settings.appearance", group: "sg.basics", special: "accent", fields: [
     { kind: "select", setting: "theme", label: "set.theme", options: [{ value: "system", label: "set.theme.system", tr: true }, { value: "light", label: "set.theme.light", tr: true }, { value: "dark", label: "set.theme.dark", tr: true }] },
     { kind: "select", setting: "textSize", label: "set.textSize", options: [{ value: "small", label: "set.textSize.small", tr: true }, { value: "normal", label: "set.textSize.normal", tr: true }, { value: "large", label: "set.textSize.large", tr: true }, { value: "xlarge", label: "set.textSize.xlarge", tr: true }] },
     { kind: "select", setting: "density", label: "set.density", options: [{ value: "comfortable", label: "set.density.comfortable", tr: true }, { value: "compact", label: "set.density.compact", tr: true }] },
     { kind: "toggle", setting: "reduceMotion", label: "set.reduceMotion", help: "set.reduceMotion.help" },
     { kind: "toggle", setting: "highContrast", label: "set.highContrast" },
   ] },
-  { id: "models", title: "settings.models", fields: [
+  { id: "models", title: "settings.models", group: "sg.ai", fields: [
     { kind: "number", setting: "context", label: "set.context", help: "set.context.help", step: 1024, min: 1024, max: 131072 },
     { kind: "number", setting: "threads", label: "set.threads", min: 0, max: 128 },
     { kind: "toggle", setting: "flash", label: "set.flash" },
     { kind: "number", setting: "idleUnload", label: "set.idleUnload", min: 0, max: 1440 },
   ] },
-  { id: "chat", title: "settings.chat", fields: [
+  { id: "chat", title: "settings.chat", group: "sg.ai", fields: [
     { kind: "number", setting: "temperature", label: "set.temperature", step: 0.1, min: 0, max: 2 },
     { kind: "toggle", setting: "autoTitle", label: "set.autoTitle" },
     { kind: "toggle", setting: "enterSends", label: "set.enterSends" },
@@ -52,27 +54,32 @@ const SECTIONS: Section[] = [
     { kind: "select", setting: "thinking", label: "set.thinking", options: [{ value: "auto", label: "tools.thinking.auto", tr: true }, { value: "on", label: "tools.thinking.on", tr: true }, { value: "off", label: "tools.thinking.off", tr: true }] },
     { kind: "textarea", setting: "customInstructions", label: "set.customInstructions", help: "set.customInstructions.help", max: 1000 },
   ] },
-  { id: "personas", title: "settings.personas", special: "personas" },
-  { id: "memory", title: "settings.memory", special: "memory" },
-  { id: "mcp", title: "settings.mcp", special: "mcp" },
-  { id: "search", title: "settings.webSearch", fields: [
+  { id: "personas", title: "settings.personas", group: "sg.ai", special: "personas" },
+  { id: "memory", title: "settings.memory", group: "sg.ai", special: "memory" },
+  { id: "api", title: "settings.api", group: "sg.connections", special: "cloud" },
+  { id: "search", title: "settings.webSearch", group: "sg.connections", fields: [
     { kind: "toggle", setting: "webSearch", label: "set.searchEnabled" },
-    { kind: "select", setting: "searchEngine", label: "set.searchEngine", help: "set.searchEngine.help", options: [{ value: "exa", label: "Exa (no key needed)" }, { value: "duckduckgo", label: "DuckDuckGo" }] },
+    { kind: "select", setting: "searchEngine", label: "set.searchEngine", help: "set.searchEngine.help", options: [{ value: "exa", label: "set.searchEngine.exa", tr: true }, { value: "duckduckgo", label: "DuckDuckGo" }] },
   ] },
-  { id: "api", title: "settings.api", special: "cloud" },
-  { id: "hf", title: "settings.hf", fields: [{ kind: "password", setting: "hfToken", label: "set.hfToken", help: "set.hfToken.help" }] },
-  { id: "privacy", title: "settings.privacy", special: "privacy" },
-  { id: "code", title: "settings.code", fields: [
+  { id: "hf", title: "settings.hf", group: "sg.connections", special: "hf" },
+  { id: "mcp", title: "settings.mcp", group: "sg.connections", special: "mcp" },
+  { id: "web", title: "settings.web", group: "sg.connections", special: "web" },
+  { id: "code", title: "settings.code", group: "sg.code", fields: [
     { kind: "select", setting: "posture", label: "set.defaultPosture", options: [{ value: "plan", label: "posture.plan", tr: true }, { value: "ask", label: "posture.ask", tr: true }, { value: "accept_edits", label: "posture.accept_edits", tr: true }, { value: "full", label: "posture.full", tr: true }] },
     { kind: "number", setting: "cmdTimeout", label: "set.cmdTimeout", min: 5, max: 1800 },
     { kind: "number", setting: "maxSteps", label: "set.maxSteps", help: "set.maxSteps.help", min: 2, max: 50 },
     { kind: "toggle", setting: "projectInstructions", label: "set.projectInstructions" },
   ] },
-  { id: "hardware", title: "settings.hardware", special: "hardware" },
-  { id: "shortcuts", title: "settings.shortcuts", special: "shortcuts" },
-  { id: "diagnostics", title: "settings.diagnostics", special: "diagnostics" },
-  { id: "advanced", title: "settings.advanced", special: "advanced" },
+  { id: "privacy", title: "settings.privacy", group: "sg.data", special: "privacy" },
+  { id: "storage", title: "settings.storage", group: "sg.data", special: "storage" },
+  { id: "hardware", title: "settings.hardware", group: "sg.system", special: "hardware" },
+  { id: "shortcuts", title: "settings.shortcuts", group: "sg.system", special: "shortcuts" },
+  { id: "diagnostics", title: "settings.diagnostics", group: "sg.system", special: "diagnostics" },
+  { id: "advanced", title: "settings.about", group: "sg.system", special: "about" },
 ];
+
+/** Sections that work when Snugbolt is opened in a browser (the rest need the desktop app). */
+const WEB_SECTIONS = ["general", "appearance", "chat", "personas", "memory", "privacy", "shortcuts", "advanced"];
 
 function PersonasEditor() {
   const t = useT();
@@ -118,6 +125,107 @@ function MemoryEditor() {
   );
 }
 
+/** The token goes straight to the OS keychain; it is never shown again or kept in the page. */
+function HfTokenEditor() {
+  const t = useT();
+  const [has, setHas] = useState<boolean | null>(null);
+  const [draft, setDraft] = useState("");
+  useEffect(() => { void backend.hfTokenStatus().then(setHas).catch(() => setHas(false)); }, []);
+  const save = async () => {
+    try { await backend.hfTokenSet(draft.trim()); setDraft(""); setHas(true); toast.ok(t("hf.saved")); } catch (e) { toast.error(String(e)); }
+  };
+  const clear = async () => { try { await backend.hfTokenClear(); setHas(false); } catch (e) { toast.error(String(e)); } };
+  return (
+    <div className="setting col">
+      <div><div className="label">{t("set.hfToken")}</div><div className="help">{t("set.hfToken.help")}</div></div>
+      {has ? (
+        <div className="row gap" style={{ justifyContent: "flex-start" }}><span className="pill ok">{t("hf.stored")}</span><button className="btn sm" onClick={() => void clear()}><Icon name="trash" size={13} />{t("hf.remove")}</button></div>
+      ) : (
+        <form className="searchrow" onSubmit={(e) => { e.preventDefault(); if (draft.trim()) void save(); }}>
+          <input type="password" autoComplete="off" style={{ flex: 1 }} value={draft} placeholder="hf_…" aria-label={t("set.hfToken")} onChange={(e) => setDraft(e.target.value)} />
+          <button className="btn-primary" type="submit" disabled={!draft.trim()}>{t("hf.save")}</button>
+        </form>
+      )}
+    </div>
+  );
+}
+
+const STORAGE_KEYS = ["models", "engine", "chats", "pictures", "orphans", "partial", "undo", "logs"] as const;
+/** Browser access: Snugbolt serves its chat on http://127.0.0.1:<port> (and, if allowed, to the home network). */
+function WebAccessPane() {
+  const t = useT();
+  const s = useSettings();
+  const [st, setSt] = useState<WebStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { void backend.webStatus().then(setSt).catch(() => {}); }, []);
+  const apply = async (on: boolean, port = Number(s.webPort) || 4321, lan = !!s.webLan) => {
+    setBusy(true);
+    try {
+      if (on) { setSt(await backend.webStart(port, lan)); setSetting("webAccess", true); }
+      else { await backend.webStop(); setSt(await backend.webStatus()); setSetting("webAccess", false); }
+    } catch (e) { toast.error(String(e)); setSetting("webAccess", false); }
+    setBusy(false);
+  };
+  const copy = async (u: string) => { try { await navigator.clipboard.writeText(u); toast.ok(t("diag.copied")); } catch { /* clipboard unavailable */ } };
+  return (
+    <>
+      <p className="muted">{t("web.intro")}</p>
+      <div className="setting"><div><div className="label">{t("web.on")}</div><div className="help">{t("web.on.help")}</div></div>
+        <button role="switch" aria-checked={!!st?.running} aria-label={t("web.on")} disabled={busy} className={"toggle" + (st?.running ? " on" : "")} onClick={() => void apply(!st?.running)} /></div>
+      <div className="setting"><div><div className="label">{t("web.port")}</div></div>
+        <input type="number" min={1024} max={65535} value={Number(s.webPort)} aria-label={t("web.port")} onChange={(e) => { const n = Number(e.target.value); if (n >= 1024 && n <= 65535) setSetting("webPort", n); }} onBlur={() => { if (st?.running) void apply(true); }} /></div>
+      <div className="setting"><div><div className="label">{t("web.lan")}</div><div className="help">{t("web.lan.help")}</div></div>
+        <button role="switch" aria-checked={!!s.webLan} aria-label={t("web.lan")} disabled={busy} className={"toggle" + (s.webLan ? " on" : "")} onClick={() => { const lan = !s.webLan; setSetting("webLan", lan); if (st?.running) void apply(true, Number(s.webPort) || 4321, lan); }} /></div>
+      {st?.running && (
+        <div className="web-urls">
+          {[st.url, st.lan_url].filter((u): u is string => !!u).map((u) => (
+            <div className="web-url" key={u}>
+              <span className="mono">{u.replace(/token=[0-9a-f]+/, "token=••••")}</span>
+              <button className="btn sm" onClick={() => void copy(u)}><Icon name="copy" size={13} />{t("chat.copy")}</button>
+              <button className="btn sm" onClick={() => void openExternal(u)}><Icon name="globe" size={13} />{t("web.open")}</button>
+            </div>
+          ))}
+          <div className="help">{t("web.limits")}</div>
+        </div>
+      )}
+    </>
+  );
+}
+
+function StoragePane() {
+  const t = useT();
+  const [items, setItems] = useState<StorageItem[] | null>(null);
+  const [busy, setBusy] = useState("");
+  const load = () => void backend.storageInfo().then(setItems).catch((e) => toast.error(String(e)));
+  useEffect(load, []);
+  const clean = async (which: string) => {
+    setBusy(which);
+    try { const freed = await backend.clearCache(which); toast.ok(t("storage.freed", { size: fmtBytes(freed) })); load(); } catch (e) { toast.error(String(e)); }
+    setBusy("");
+  };
+  const cleanable = items?.filter((i) => i.cleanable).reduce((n, i) => n + i.bytes, 0) ?? 0;
+  return (
+    <>
+      <p className="muted">{t("storage.intro")}</p>
+      {!items ? <div className="rec-loading"><span className="spin" /></div> : STORAGE_KEYS.map((k) => {
+        const it = items.find((x) => x.id === k);
+        if (!it) return null;
+        return (
+          <div className="setting" key={k}>
+            <div><div className="label">{t(`storage.${k}` as Key)}</div><div className="help">{t(`storage.${k}.help` as Key)}</div></div>
+            <div className="row gap"><span className="mono">{fmtBytes(it.bytes)}</span>
+              {it.cleanable && <button className="btn sm" disabled={!!busy || it.bytes === 0} onClick={() => void clean(k)}>{busy === k ? <span className="spin" /> : <Icon name="trash" size={13} />}{t("storage.clean")}</button>}</div>
+          </div>
+        );
+      })}
+      <p className="row gap" style={{ justifyContent: "flex-start" }}>
+        <button className="btn-primary" disabled={!!busy || !items} onClick={() => void clean("all")}><Icon name="trash" size={15} />{t("storage.cleanAll", { size: fmtBytes(cleanable) })}</button>
+        <button className="btn" onClick={load}><Icon name="refresh" size={15} />{t("diag.refresh")}</button>
+      </p>
+    </>
+  );
+}
+
 function Diagnostics() {
   const t = useT();
   const [engine, setEngine] = useState("");
@@ -152,8 +260,9 @@ export function SettingsScreen({ info, hw, initialSection, onBack, onCleared }: 
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return SECTIONS;
-    return SECTIONS.filter((sec) => t(sec.title).toLowerCase().includes(q) || sec.fields?.some((f) => t(f.label).toLowerCase().includes(q)));
+    const base = inWeb ? SECTIONS.filter((x) => WEB_SECTIONS.includes(x.id)) : SECTIONS;
+    if (!q) return base;
+    return base.filter((sec) => t(sec.title).toLowerCase().includes(q) || sec.fields?.some((f) => t(f.label).toLowerCase().includes(q)));
   }, [query, t]);
   const section = visible.find((x) => x.id === active) ?? visible[0];
 
@@ -202,27 +311,50 @@ export function SettingsScreen({ info, hw, initialSection, onBack, onCleared }: 
     await onCleared();
     setNotice(t("set.clearAll.done"));
   };
+  const forget = async () => {
+    if (!window.confirm(t("set.forget.confirm"))) return;
+    for (const k of ["memory", "personas", "activePersona", "customInstructions"] as const) setSetting(k, DEFAULTS[k]);
+    try { await backend.hfTokenClear(); } catch { /* no token stored */ }
+    setNotice(t("set.forget.done"));
+  };
 
   return (
     <div className="page-screen">
-      <div className="page-top"><button className="icon-btn" onClick={onBack} aria-label={t("nav.back")} title={t("nav.back")}><Icon name="back" /></button><h1>{t("settings.title")}</h1></div>
+      <div className="settings-top"><h1>{t("settings.title")}</h1><span className="muted st-hint">Esc</span><button className="icon-btn" onClick={onBack} aria-label={t("nav.back")} title={t("nav.back")}><Icon name="x" /></button></div>
       <div className="settings">
         <nav className="settings-nav" aria-label={t("settings.title")}>
           <label className="searchbox"><Icon name="search" size={15} /><input type="search" placeholder={t("settings.search")} aria-label={t("settings.search")} value={query} onChange={(e) => setQuery(e.target.value)} /></label>
-          {visible.map((sec) => <button key={sec.id} className={"nav-item" + (section?.id === sec.id ? " active" : "")} onClick={() => setActive(sec.id)}>{t(sec.title)}</button>)}
+          {visible.map((sec, i) => (
+            <div key={sec.id} className="nav-entry">
+              {(i === 0 || visible[i - 1].group !== sec.group) && <div className="nav-group">{t(sec.group)}</div>}
+              <button className={"nav-item" + (section?.id === sec.id ? " active" : "")} onClick={() => setActive(sec.id)}>{t(sec.title)}</button>
+            </div>
+          ))}
         </nav>
         <div className="settings-body">
           {section && (
-            <div className="settings-pane">
+            <div className="settings-pane" key={section.id}>
+              <div className="sp-kicker">{t(section.group)}</div>
               <h2>{t(section.title)}</h2>
               {section.fields?.map(renderField)}
               {section.special === "privacy" && (
                 <>
                   {(["set.privacy.noTelemetry", "set.privacy.local", "set.privacy.keys", "set.privacy.noFallback", "set.privacy.web"] as const).map((k) => <div className="fact" key={k}>{t(k)}</div>)}
-                  <p><button className="btn" onClick={() => void clearAll()}><Icon name="trash" size={15} />{t("set.clearAll")}</button> <span className="muted">{notice}</span></p>
+                  <p className="row gap" style={{ justifyContent: "flex-start", flexWrap: "wrap" }}>
+                    <button className="btn" onClick={() => void clearAll()}><Icon name="trash" size={15} />{t("set.clearAll")}</button>
+                    <button className="btn" onClick={() => void forget()}><Icon name="trash" size={15} />{t("set.forget")}</button>
+                    <span className="muted">{notice}</span></p>
+                  <p className="muted">{t("set.clearAll.help")}</p>
+                  <h3>{t("backup.title")}</h3>
+                  <p className="muted">{t("backup.help")}</p>
+                  <p className="row gap" style={{ justifyContent: "flex-start" }}>
+                    <button className="btn" onClick={() => void backend.exportChats().then((n) => { if (n !== null) toast.ok(t("backup.exported", { n })); }).catch((e) => toast.error(String(e)))}><Icon name="download" size={15} />{t("backup.export")}</button>
+                    <button className="btn" onClick={() => void backend.importChats().then(async (n) => { if (n !== null) { toast.ok(t("backup.imported", { n })); await onCleared(); } }).catch((e) => toast.error(String(e)))}><Icon name="plus" size={15} />{t("backup.import")}</button>
+                  </p>
                 </>
               )}
               {section.special === "diagnostics" && <Diagnostics />}
+              {section.special === "hf" && <HfTokenEditor />}
               {section.special === "personas" && <PersonasEditor />}
               {section.special === "memory" && <MemoryEditor />}
               {section.special === "accent" && (
@@ -235,20 +367,35 @@ export function SettingsScreen({ info, hw, initialSection, onBack, onCleared }: 
               {section.special === "cloud" && <CloudEditor />}
               {section.special === "hardware" && (
                 <>
-                  <div className="setting"><span className="label">{t("set.hw.cpu")}</span><span>{hw ? `${hw.cpu_name || "CPU"} · ${hw.cpu_threads} threads` : "…"}</span></div>
+                  <div className="setting"><span className="label">{t("set.hw.cpu")}</span><span>{hw ? `${hw.cpu_name || "CPU"} · ${t("set.hw.threads", { n: hw.cpu_threads })}` : "…"}</span></div>
                   <div className="setting"><span className="label">{t("set.hw.ram")}</span><span>{hw ? `${(hw.ram_mb / 1024).toFixed(1)} GB` : "…"}</span></div>
                   <div className="setting"><span className="label">{t("set.hw.gpu")}</span><span>{hw ? (hw.gpu_name ? `${hw.gpu_name} · ${(hw.vram_mb / 1024).toFixed(1)} GB` : t("set.hw.none")) : "…"}</span></div>
                 </>
               )}
               {section.special === "shortcuts" && (
-                <>{([["set.shortcuts.chat", "Ctrl+1"], ["set.shortcuts.code", "Ctrl+2"], ["set.shortcuts.models", "Ctrl+3"], ["set.shortcuts.settings", "Ctrl+4"], ["set.shortcuts.new", "Ctrl+N"], ["set.shortcuts.sidebar", "Ctrl+B"], ["set.shortcuts.palette", "Ctrl+K"]] as const).map(([k, keys]) => (
+                <>{([["set.shortcuts.chat", "Ctrl+1"], ["set.shortcuts.code", "Ctrl+2"], ["set.shortcuts.models", "Ctrl+3"], ["set.shortcuts.settings", "Ctrl+4"], ["set.shortcuts.new", "Ctrl+N"], ["set.shortcuts.sidebar", "Ctrl+B"], ["set.shortcuts.palette", "Ctrl+K"], ["set.shortcuts.help", "Ctrl+/"]] as const).map(([k, keys]) => (
                   <div className="setting" key={k}><span className="label">{t(k)}</span><kbd className="pill plain">{keys}</kbd></div>
                 ))}</>
               )}
-              {section.special === "advanced" && (
+              {section.special === "storage" && <StoragePane />}
+              {section.special === "web" && <WebAccessPane />}
+              {section.special === "about" && (
                 <>
+                  <div className="about-card">
+                    <img src="/logo.png" alt="" />
+                    <div>
+                      <div className="about-name">snug<span>bolt</span> <span className="muted mono">{info?.version ?? ""}</span></div>
+                      <div className="muted">{t("app.tagline")}</div>
+                    </div>
+                  </div>
+                  <div className="made-card">
+                    <div className="label">{t("about.madeBy")}</div>
+                    <div className="made-name">Kartik Langwan</div>
+                    <div className="muted">{t("about.bio")}</div>
+                    <button className="btn sm" style={{ marginTop: 10 }} onClick={() => void openExternal("https://kartiklangwan.runs-on.dev")}><Icon name="globe" size={14} />kartiklangwan.runs-on.dev</button>
+                  </div>
                   <div className="setting"><span className="label">{t("set.version")}</span><span>{info?.version ?? "…"}</span></div>
-                  <div className="setting"><span className="label">{t("set.install")}</span><span>{info ? (info.runtime === "browser" ? t("set.install.browser") : info.portable ? t("set.install.portable") : t("set.install.installed")) : "…"}</span></div>
+                  <div className="setting"><span className="label">{t("set.install")}</span><span>{info ? (info.runtime === "browser" ? t("set.install.browser") : info.runtime === "web" ? t("set.install.web") : info.portable ? t("set.install.portable") : t("set.install.installed")) : "…"}</span></div>
                   <div className="setting"><span className="label">{t("set.dataFolder")}</span><span className="mono">{info?.data_dir ?? "…"}</span></div>
                   <p className="muted">{t("set.credits", { author: "Kartik Langwan" })}</p>
                 </>

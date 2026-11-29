@@ -4,6 +4,7 @@ import App from "./App";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { backend } from "./lib/backend";
 import { installLinkHandler } from "./lib/external";
+import { initSettings } from "./lib/settings";
 import "./styles.css";
 
 installLinkHandler();
@@ -11,10 +12,10 @@ installLinkHandler();
 window.addEventListener("error", (e) => void backend.logFrontend("error", `${e.message} (${e.filename}:${e.lineno})`));
 window.addEventListener("unhandledrejection", (e) => void backend.logFrontend("error", `unhandled promise rejection: ${String(e.reason)}`));
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
+void initSettings().finally(() => ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <ErrorBoundary>
       <App />
     </ErrorBoundary>
   </React.StrictMode>,
-);
+));

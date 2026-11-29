@@ -38,6 +38,8 @@ interface Props {
   onRemoveAttachment: (i: number) => void;
   /** Code mode: slash commands like /plan or /clear. */
   onSlash?: (id: string) => void;
+  /** How full the model's context window is (shown next to the hint). */
+  ctx?: { used: number; total: number; exact: boolean; last?: { tokens: number; tps: number } };
   /** Code mode: `@` file mentions. */
   fileSearch?: (query: string) => Promise<string[]>;
 }
@@ -52,6 +54,23 @@ const SLASH: { name: string; id: string; desc: Key }[] = [
   { name: "terminal", id: "terminal", desc: "slash.terminal" },
   { name: "clear", id: "clear", desc: "slash.clear" },
 ];
+
+const kfmt = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n));
+
+/** How full the model's context window is: exact numbers from the engine when it reports them. */
+function ContextMeter({ used, total, exact, last }: NonNullable<Props["ctx"]>) {
+  const t = useT();
+  const pct = Math.min(100, (used / Math.max(1, total)) * 100);
+  const level = pct >= 85 ? "bad" : pct >= 60 ? "warn" : "ok";
+  return (
+    <span className={"ctx-meter " + level} title={t("ctx.help", { used: used.toLocaleString(), total: total.toLocaleString() })}>
+      {last && last.tps > 0 && <span className="mono cm-speed">{last.tps.toFixed(1)} tok/s</span>}
+      <span className="cm-ring" style={{ ["--p" as string]: `${pct}%` }} aria-hidden />
+      <span className="mono">{exact ? "" : "~"}{kfmt(used)} / {kfmt(total)}</span>
+      {pct >= 60 && <span className="cm-warn">{t("ctx.trimming")}</span>}
+    </span>
+  );
+}
 
 export function Composer(p: Props) {
   const t = useT();
@@ -197,7 +216,10 @@ export function Composer(p: Props) {
           </div>
         </div>
       </div>
-      <div className="composer-hint">{p.disabledReason ?? t("chat.private")}</div>
+      <div className="composer-foot">
+        <span className="cf-hint">{p.disabledReason ?? t("chat.private")}</span>
+        {p.ctx && <ContextMeter {...p.ctx} />}
+      </div>
     </div>
   );
 }

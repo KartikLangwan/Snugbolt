@@ -15,6 +15,7 @@ impl SearchProvider for DuckDuckGo {
         crate::netlog::record("Web search (DuckDuckGo)", "https://html.duckduckgo.com/html/");
         let resp = crate::http()
             .post("https://html.duckduckgo.com/html/")
+            .timeout(std::time::Duration::from_secs(20))
             .set("Referer", "https://html.duckduckgo.com/")
             .send_form(&[("q", query), ("kl", "wt-wt")])
             .map_err(|e| match e {
@@ -49,6 +50,7 @@ impl SearchProvider for ExaHosted {
         crate::netlog::record("Web search (Exa)", "https://mcp.exa.ai/mcp");
         let resp = crate::http()
             .post("https://mcp.exa.ai/mcp")
+            .timeout(std::time::Duration::from_secs(20))
             .set("content-type", "application/json")
             .set("accept", "application/json, text/event-stream")
             .send_json(body)
@@ -176,7 +178,7 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() + 0 {
+        if b[i] == b'%' && i + 2 < b.len() {
             if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
                 out.push(v);
                 i += 3;
@@ -212,10 +214,103 @@ pub fn strip_tags(s: &str) -> String {
     decode_entities(&out)
 }
 
+/// Is this address on the public internet? Loopback, private, link-local, carrier-grade NAT and other
+/// special ranges are not: web tools driven by a model must never reach this PC or the local network
+/// (a router page, a NAS, or the local engine itself), even if a page or file tells the model to.
+pub fn is_public_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            !(v.is_loopback() || v.is_private() || v.is_link_local() || v.is_unspecified() || v.is_broadcast() || v.is_documentation() || v.is_multicast()
+                || o[0] == 0 || (o[0] == 100 && (64..128).contains(&o[1])) || (o[0] == 192 && o[1] == 0 && o[2] == 0) || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) || o[0] >= 240)
+        }
+        IpAddr::V6(v) => {
+            if let Some(v4) = v.to_ipv4_mapped() {
+                return is_public_ip(IpAddr::V4(v4));
+            }
+            let seg = v.segments();
+            !(v.is_loopback() || v.is_unspecified() || v.is_multicast() || (seg[0] & 0xfe00) == 0xfc00 || (seg[0] & 0xffc0) == 0xfe80)
+        }
+    }
+}
+
+/// Host and port of an http(s) URL (no external URL parser needed).
+pub fn url_host_port(url: &str) -> Option<(String, u16)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let default = match scheme.to_ascii_lowercase().as_str() { "http" => 80, "https" => 443, _ => return None };
+    let auth = rest.split(['/', '?', '#']).next()?;
+    let auth = auth.rsplit('@').next()?;
+    if let Some(r) = auth.strip_prefix('[') {
+        let (h, tail) = r.split_once(']')?;
+        let port = tail.strip_prefix(':').and_then(|p| p.parse().ok()).unwrap_or(default);
+        return Some((h.to_string(), port));
+    }
+    match auth.rsplit_once(':') {
+        Some((h, p)) => Some((h.to_string(), p.parse().ok()?)),
+        None => Some((auth.to_string(), default)),
+    }
+}
+
+/// Refuse URLs that point at this PC or the local network.
+pub fn check_public_url(url: &str) -> Result<(), String> {
+    use std::net::ToSocketAddrs;
+    let (host, port) = url_host_port(url).ok_or("not a web address")?;
+    let h = host.to_ascii_lowercase();
+    if h.is_empty() || h == "localhost" || h.ends_with(".localhost") || h.ends_with(".local") || h.ends_with(".internal") || h.ends_with(".lan") || h.ends_with(".home.arpa") {
+        return Err("web tools cannot open addresses on this PC or the local network".into());
+    }
+    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+        return if is_public_ip(ip) { Ok(()) } else { Err("web tools cannot open addresses on this PC or the local network".into()) };
+    }
+    let addrs: Vec<_> = match (h.as_str(), port).to_socket_addrs() {
+        Ok(a) => a.collect(),
+        // Behind a proxy without local name lookup, the proxy resolves the name; the literal checks above still apply.
+        Err(_) if ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"].iter().any(|k| std::env::var(k).is_ok()) => return Ok(()),
+        Err(e) => return Err(format!("could not find that site ({e})")),
+    };
+    if addrs.is_empty() || addrs.iter().any(|a| !is_public_ip(a.ip())) {
+        return Err("web tools cannot open addresses on this PC or the local network".into());
+    }
+    Ok(())
+}
+
 /// Fetch a page as readable text (scripts and styles removed), capped for the model's context.
+/// Every hop (including redirects) must be a public address.
 pub fn fetch_page_text(url: &str, max_chars: usize) -> Result<String, String> {
     crate::netlog::record("Open web page", url);
-    let resp = crate::http().get(url).call().map_err(|e| format!("could not load the page: {e}"))?;
+    let agent = ureq::AgentBuilder::new()
+        .try_proxy_from_env(true)
+        .timeout_connect(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(30))
+        .redirects(0)
+        .user_agent("Snugbolt/0.1 (+https://github.com/KartikLangwan/snugbolt)")
+        .build();
+    let mut current = url.to_string();
+    let mut hops = 0;
+    let resp = loop {
+        check_public_url(&current)?;
+        let r = match agent.get(&current).call() {
+            Ok(r) => r,
+            Err(ureq::Error::Status(_, r)) if (300..400).contains(&r.status()) => r,
+            Err(e) => return Err(format!("could not load the page: {e}")),
+        };
+        if (300..400).contains(&r.status()) {
+            hops += 1;
+            let loc = r.header("location").ok_or("the page redirected without an address")?.to_string();
+            if hops > 5 { return Err("too many redirects".into()); }
+            current = if loc.starts_with("http://") || loc.starts_with("https://") {
+                loc
+            } else if let Some(path) = loc.strip_prefix('/') {
+                let (scheme, rest) = current.split_once("://").ok_or("bad address")?;
+                format!("{scheme}://{}/{path}", rest.split('/').next().unwrap_or(""))
+            } else {
+                return Err("the page redirected to an unsupported address".into());
+            };
+            continue;
+        }
+        break r;
+    };
     let ctype = resp.content_type().to_string();
     if !(ctype.starts_with("text/") || ctype.contains("json") || ctype.contains("xml")) {
         return Err(format!("not a text page ({ctype})"));
@@ -295,6 +390,17 @@ mod tests {
     fn html_to_text_drops_scripts_and_tags() {
         let t = html_to_text("<html><head><title>x</title></head><body><script>evil()</script><h1>Hi</h1><p>a &amp; b</p><style>p{}</style></body></html>");
         assert_eq!(t, "Hi a & b");
+    }
+
+    #[test]
+    fn local_and_private_addresses_are_refused() {
+        for u in ["http://127.0.0.1:8080/", "http://localhost/x", "http://[::1]/", "http://192.168.1.1/admin", "http://10.0.0.5", "http://169.254.169.254/latest/meta-data", "http://user@172.16.0.1:81/", "http://0.0.0.0/", "http://printer.local/", "http://[fd00::1]/", "http://100.64.1.1/"] {
+            assert!(check_public_url(u).is_err(), "{u}");
+        }
+        assert!(is_public_ip("8.8.8.8".parse().unwrap()));
+        assert!(is_public_ip("2606:4700::1111".parse().unwrap()));
+        assert_eq!(url_host_port("https://a.com:8443/x?y"), Some(("a.com".into(), 8443)));
+        assert_eq!(url_host_port("http://[::1]:9/"), Some(("::1".into(), 9)));
     }
 
     #[test]

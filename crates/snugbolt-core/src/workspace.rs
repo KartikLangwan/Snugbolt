@@ -113,8 +113,10 @@ impl Workspace {
         }
     }
 
+    /// Paths in the main folder are shown relative to it. Paths in other folders are shown in full, because
+    /// relative paths are always resolved against the main folder (a short path there would point elsewhere).
     pub fn display(&self, p: &Path) -> String {
-        for r in &self.roots {
+        if let Some(r) = self.roots.first() {
             if let Ok(rel) = p.strip_prefix(r) {
                 let s = rel.to_string_lossy().replace('\\', "/");
                 return if s.is_empty() { ".".into() } else { s };
@@ -236,25 +238,46 @@ impl Workspace {
     }
 
     /// Plan replacing exactly one occurrence of `old` with `new`.
+    /// Files with Windows line endings (CRLF) are matched and edited with CRLF, because models write `\n`.
     pub fn plan_edit(&self, p: &str, old: &str, new: &str) -> R<WritePlan> {
         let path = self.resolve(p)?;
-        let before = fs::read_to_string(&path).map_err(|_| WsError::NotFound(p.into()))?;
-        let count = before.matches(old).count();
+        let before = read_text(&path, p)?;
+        let crlf = before.contains("\r\n");
+        let (old, new) = if crlf { (to_crlf(old), to_crlf(new)) } else { (old.to_string(), new.to_string()) };
+        let mut count = before.matches(old.as_str()).count();
+        let mut old = old;
+        if count == 0 && !crlf && old.contains("\r\n") {
+            // The model sent CRLF for a file that uses plain LF.
+            old = old.replace("\r\n", "\n");
+            count = before.matches(old.as_str()).count();
+        }
         if count == 0 {
+            // Small models often get indentation or trailing spaces slightly wrong. If the lines match when
+            // whitespace at their ends is ignored, and only one place matches, edit that place.
+            if let Some(after) = loose_replace(&before, &old, &new, crlf) {
+                return Ok(self.make_plan(path, Some(before), after));
+            }
             return Err(WsError::Other("the text to replace was not found; read the file again and copy it exactly".into()));
         }
         if count > 1 {
             return Err(WsError::Other(format!("the text to replace appears {count} times; include more surrounding lines so it is unique")));
         }
-        let after = before.replacen(old, new, 1);
+        let after = before.replacen(old.as_str(), &new, 1);
         Ok(self.make_plan(path, Some(before), after))
     }
 
-    /// Plan creating or overwriting a file.
+    /// Plan creating or overwriting a file. An existing CRLF file keeps its CRLF line endings.
     pub fn plan_write(&self, p: &str, content: &str) -> R<WritePlan> {
         let path = self.resolve(p)?;
-        let before = fs::read_to_string(&path).ok();
-        Ok(self.make_plan(path, before, content.to_string()))
+        if path.is_dir() {
+            return Err(WsError::Other(format!("{p} is a folder, not a file")));
+        }
+        let before = if path.exists() { Some(read_text(&path, p)?) } else { None };
+        let content = match &before {
+            Some(b) if b.contains("\r\n") => to_crlf(content),
+            _ => content.to_string(),
+        };
+        Ok(self.make_plan(path, before, content))
     }
 
     fn make_plan(&self, path: PathBuf, before: Option<String>, after: String) -> WritePlan {
@@ -313,11 +336,62 @@ impl Workspace {
     pub fn apply(&self, plan: &WritePlan) -> R<()> {
         // Re-check containment at apply time.
         let again = self.resolve(&plan.path.to_string_lossy())?;
+        // The user approved a diff against `before`. If the file changed since (the user kept working while
+        // the approval was waiting), writing now would silently destroy that newer work.
+        let now = fs::read_to_string(&again).ok();
+        let unchanged = match (&plan.before, &now) {
+            (Some(b), Some(n)) => b == n,
+            (None, None) => true,
+            (None, Some(_)) => false,
+            (Some(_), None) => false,
+        };
+        if !unchanged {
+            return Err(WsError::Other("the file changed after this edit was planned; read it again and redo the edit".into()));
+        }
         if let Some(parent) = again.parent() {
             fs::create_dir_all(parent).map_err(|e| WsError::Other(e.to_string()))?;
         }
         fs::write(&again, &plan.new_content).map_err(|e| WsError::Other(e.to_string()))
     }
+}
+
+/// Replace the one block of lines in `text` that equals `old` when each line is trimmed. The replacement's
+/// lines are re-indented by the difference between the file's and the model's first-line indentation.
+fn loose_replace(text: &str, old: &str, new: &str, crlf: bool) -> Option<String> {
+    let nl = if crlf { "\r\n" } else { "\n" };
+    let lines: Vec<&str> = text.split(nl).collect();
+    let want: Vec<&str> = old.split(nl).map(str::trim).collect::<Vec<_>>();
+    let want: Vec<&str> = { let mut w = want; while w.first() == Some(&"") { w.remove(0); } while w.last() == Some(&"") { w.pop(); } w };
+    if want.is_empty() || want.iter().all(|l| l.is_empty()) { return None; }
+    let hits: Vec<usize> = (0..lines.len().saturating_sub(want.len() - 1)).filter(|&i| lines[i..i + want.len()].iter().map(|l| l.trim()).eq(want.iter().copied())).collect();
+    if hits.len() != 1 { return None; }
+    let at = hits[0];
+    let file_indent: String = lines[at].chars().take_while(|c| c.is_whitespace()).collect();
+    let old_first = old.split(nl).find(|l| !l.trim().is_empty()).unwrap_or("");
+    let model_indent: String = old_first.chars().take_while(|c| c.is_whitespace()).collect();
+    let fixed: Vec<String> = new.split(nl).map(|l| {
+        if l.trim().is_empty() { String::new() }
+        else if let Some(rest) = l.strip_prefix(model_indent.as_str()) { format!("{file_indent}{rest}") }
+        else { format!("{file_indent}{}", l.trim_start()) }
+    }).collect();
+    let mut out: Vec<String> = lines[..at].iter().map(|s| s.to_string()).collect();
+    if !(new.is_empty()) { out.extend(fixed); }
+    out.extend(lines[at + want.len()..].iter().map(|s| s.to_string()));
+    Some(out.join(nl))
+}
+
+/// `\n` -> `\r\n` without doubling existing `\r\n`.
+fn to_crlf(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+/// Read a text file for editing, with a clear error for files that are not UTF-8 text.
+fn read_text(path: &Path, shown: &str) -> R<String> {
+    let bytes = fs::read(path).map_err(|_| WsError::NotFound(shown.into()))?;
+    if bytes.contains(&0) {
+        return Err(WsError::Other(format!("{shown} is a binary file and cannot be edited")));
+    }
+    String::from_utf8(bytes).map_err(|_| WsError::Other(format!("{shown} is not UTF-8 text, so it cannot be edited safely")))
 }
 
 /// `*` = any chars except `/`, `**` = any chars including `/`, `?` = one char.
@@ -341,6 +415,50 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crlf_files_can_be_edited_with_lf_text_and_keep_crlf() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("a.rs"), "fn a() {\r\n    1\r\n}\r\n").unwrap();
+        let w = Workspace::new(vec![d.path().into()]);
+        let p = w.plan_edit("a.rs", "fn a() {\n    1\n}", "fn a() {\n    2\n}").unwrap();
+        assert_eq!(p.new_content, "fn a() {\r\n    2\r\n}\r\n");
+        let p2 = w.plan_write("a.rs", "x\ny\n").unwrap();
+        assert_eq!(p2.new_content, "x\r\ny\r\n");
+    }
+
+    #[test]
+    fn edits_with_wrong_indentation_still_apply_once() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("a.py"), "def f():\n    x = 1  \n    return x\n").unwrap();
+        let w = Workspace::new(vec![d.path().into()]);
+        let p = w.plan_edit("a.py", "x = 1\nreturn x", "x = 2\nreturn x * 2").unwrap();
+        assert_eq!(p.new_content, "def f():\n    x = 2\n    return x * 2\n");
+        fs::write(d.path().join("b.py"), "a\n  x\nb\n  x\n").unwrap();
+        assert!(w.plan_edit("b.py", "x ", "y").is_err(), "two loose matches: refuse");
+    }
+
+    #[test]
+    fn apply_refuses_when_the_file_changed_after_planning() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("a.txt"), "one\n").unwrap();
+        let w = Workspace::new(vec![d.path().into()]);
+        let p = w.plan_edit("a.txt", "one", "two").unwrap();
+        fs::write(d.path().join("a.txt"), "one\nuser work\n").unwrap();
+        assert!(w.apply(&p).is_err());
+        assert_eq!(fs::read_to_string(d.path().join("a.txt")).unwrap(), "one\nuser work\n");
+        let p = w.plan_edit("a.txt", "user work", "ok").unwrap();
+        w.apply(&p).unwrap();
+    }
+
+    #[test]
+    fn non_utf8_files_get_a_clear_error() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("l.txt"), [0xE9u8, b'a']).unwrap();
+        let w = Workspace::new(vec![d.path().into()]);
+        let e = w.plan_edit("l.txt", "a", "b").unwrap_err().to_string();
+        assert!(e.contains("UTF-8"), "{e}");
+    }
 
     fn ws() -> (tempfile::TempDir, Workspace) {
         let d = tempfile::tempdir().unwrap();

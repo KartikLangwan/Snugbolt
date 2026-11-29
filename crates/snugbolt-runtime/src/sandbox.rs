@@ -46,7 +46,7 @@ fn eval(code: &str) -> Result<String, String> {
     ctx.eval(Source::from_bytes(PRELUDE)).map_err(|e| format!("sandbox setup failed: {e}"))?;
 
     let result = ctx.eval(Source::from_bytes(code));
-    let _ = ctx.run_jobs(); // let promise callbacks (then/catch) finish
+    ctx.run_jobs(); // let promise callbacks (then/catch) finish
     let printed = ctx
         .eval(Source::from_bytes("__out.join('\\n')"))
         .ok()
@@ -127,9 +127,8 @@ mod tests {
             if code.starts_with("import") { continue; } // a rejected Promise is an object; covered by imports_cannot_read_files
             let r = run(&format!("typeof ({code})"));
             // either a ReferenceError or the type "undefined": never a usable object
-            match r {
-                Ok(v) => assert!(v.contains("undefined"), "{code} gave {v}"),
-                Err(_) => {}
+            if let Ok(v) = r {
+                assert!(v.contains("undefined"), "{code} gave {v}");
             }
         }
         assert!(run("require('fs').readFileSync('/etc/passwd')").is_err());

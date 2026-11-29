@@ -21,6 +21,8 @@ pub enum EngineError {
     Exited(String),
     #[error("the model took too long to load (over {0}s)")]
     Timeout(u64),
+    #[error("loading was cancelled")]
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +82,8 @@ pub struct Engine {
     pub port: u16,
     pub model: PathBuf,
     pub load_ms: u128,
+    /// The context window the engine actually uses (from /props; `--fit` may lower it to fit memory). 0 if unknown.
+    pub n_ctx: u32,
     log_path: PathBuf,
     pid_file: PathBuf,
 }
@@ -91,6 +95,11 @@ impl Engine {
 
     /// Start the server and block until `/health` says the model is loaded.
     pub fn start(binary: &Path, model: &Path, opts: &EngineOpts, log_dir: &Path, timeout_s: u64) -> Result<Engine, EngineError> {
+        Self::start_cancellable(binary, model, opts, log_dir, timeout_s, &std::sync::atomic::AtomicBool::new(false))
+    }
+
+    /// Like `start`, but stops loading (and the process) as soon as `cancel` is set.
+    pub fn start_cancellable(binary: &Path, model: &Path, opts: &EngineOpts, log_dir: &Path, timeout_s: u64, cancel: &std::sync::atomic::AtomicBool) -> Result<Engine, EngineError> {
         if !binary.exists() {
             return Err(EngineError::BinaryMissing(binary.display().to_string()));
         }
@@ -120,13 +129,14 @@ impl Engine {
         #[cfg(windows)]
         job::assign(&child); // Windows: the engine dies with the app, even if the app is killed
         let _ = std::fs::write(log_dir.join(PID_FILE), child.id().to_string());
-        let mut eng = Engine { child, port, model: model.to_path_buf(), load_ms: 0, log_path, pid_file: log_dir.join(PID_FILE) };
-        eng.wait_healthy(timeout_s)?;
+        let mut eng = Engine { child, port, model: model.to_path_buf(), load_ms: 0, n_ctx: 0, log_path, pid_file: log_dir.join(PID_FILE) };
+        eng.wait_healthy(timeout_s, cancel)?;
         eng.load_ms = t0.elapsed().as_millis();
+        eng.n_ctx = eng.read_n_ctx().unwrap_or(0);
         Ok(eng)
     }
 
-    fn wait_healthy(&mut self, timeout_s: u64) -> Result<(), EngineError> {
+    fn wait_healthy(&mut self, timeout_s: u64, cancel: &std::sync::atomic::AtomicBool) -> Result<(), EngineError> {
         let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(2)).build();
         let url = format!("{}/health", self.base_url());
         let start = Instant::now();
@@ -139,12 +149,22 @@ impl Engine {
                     return Ok(());
                 }
             }
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                self.stop();
+                return Err(EngineError::Cancelled);
+            }
             if start.elapsed() > Duration::from_secs(timeout_s) {
                 let _ = self.child.kill();
                 return Err(EngineError::Timeout(timeout_s));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
+
+    fn read_n_ctx(&self) -> Option<u32> {
+        let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(3)).build();
+        let v: serde_json::Value = agent.get(&format!("{}/props", self.base_url())).call().ok()?.into_json().ok()?;
+        parse_n_ctx(&v)
     }
 
     pub fn is_running(&mut self) -> bool {
@@ -171,6 +191,11 @@ impl Drop for Engine {
 }
 
 const PID_FILE: &str = "llama-server.pid";
+
+/// `n_ctx` from llama-server's /props answer (per slot, which is the whole window with `-np 1`).
+pub fn parse_n_ctx(v: &serde_json::Value) -> Option<u32> {
+    v.pointer("/default_generation_settings/n_ctx").or_else(|| v.get("n_ctx")).and_then(|x| x.as_u64()).filter(|n| *n > 0).map(|n| n as u32)
+}
 
 /// Called at app start: if a previous run left an engine behind (crash, Task Manager kill), stop it.
 /// Only a process whose name still contains "llama-server" is touched, so a reused PID is safe.
@@ -218,6 +243,13 @@ fn free_port() -> std::io::Result<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_real_context_window_is_read_from_props() {
+        assert_eq!(parse_n_ctx(&serde_json::json!({"default_generation_settings": {"n_ctx": 6144}})), Some(6144));
+        assert_eq!(parse_n_ctx(&serde_json::json!({"n_ctx": 8192})), Some(8192));
+        assert_eq!(parse_n_ctx(&serde_json::json!({})), None);
+    }
 
     #[test]
     fn args_use_fit_single_slot_and_localhost_only() {

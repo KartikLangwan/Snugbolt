@@ -3,7 +3,7 @@ import { Icon } from "../lib/icons";
 import { splitAttachments } from "../lib/attachments";
 import { splitImages } from "../lib/images";
 import { backend } from "../lib/backend";
-import { renderMarkdown } from "../lib/markdown";
+import { hideToolMarkup, renderMarkdown } from "../lib/markdown";
 import { useSettings } from "../lib/settings";
 import type { Source } from "../lib/types";
 import { useT } from "../lib/useT";
@@ -26,6 +26,7 @@ function Picture({ name }: { name: string }) {
 
 export function UserMsg({ text, onEdit }: { text: string; onEdit?: (newText: string) => void }) {
   const t = useT();
+  const s = useSettings();
   const { text: t0, files } = splitAttachments(text);
   const { text: body, images } = splitImages(t0);
   const [editing, setEditing] = useState(false);
@@ -37,7 +38,7 @@ export function UserMsg({ text, onEdit }: { text: string; onEdit?: (newText: str
       {files.length > 0 && <div className="file-chips">{files.map((f, i) => <span key={i} className="file-chip"><Icon name="file" size={13} />{f.name}<span className="muted">{Math.max(1, Math.round(f.chars / 1000))}k</span></span>)}</div>}
       {editing ? (
         <>
-          <textarea className="edit-area" autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); save(); } if (e.key === "Escape") setEditing(false); }} aria-label={t("chat.edit")} />
+          <textarea className="edit-area" autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.nativeEvent.isComposing) return; const sendKey = s.enterSends ? !e.shiftKey : e.ctrlKey || e.metaKey; if (e.key === "Enter" && sendKey) { e.preventDefault(); save(); } if (e.key === "Escape") setEditing(false); }} aria-label={t("chat.edit")} />
           <div className="edit-actions"><button className="btn-primary sm" onClick={save}>{t("chat.edit.save")}</button><button className="btn sm" onClick={() => setEditing(false)}>{t("chat.edit.cancel")}</button></div>
         </>
       ) : (
@@ -50,24 +51,46 @@ export function UserMsg({ text, onEdit }: { text: string; onEdit?: (newText: str
   );
 }
 
-/** The model's reasoning, collapsed once it is done. */
+/** Seconds since this component appeared, ticking while `on`. */
+function useElapsed(on: boolean) {
+  const [start] = useState(() => Date.now());
+  const [now, setNow] = useState(start);
+  useEffect(() => { if (!on) return; const id = setInterval(() => setNow(Date.now()), 250); return () => clearInterval(id); }, [on]);
+  return Math.max(0, Math.round((now - start) / 1000));
+}
+
+/** Shown while the model reads the conversation, before its first word. */
+export function Working() {
+  const t = useT();
+  const secs = useElapsed(true);
+  return (
+    <div className="working" role="status">
+      <span className="orb" aria-hidden />
+      <div><div className="shimmer">{t("think.reading")}{secs >= 2 ? ` · ${secs}s` : ""}</div><div className="made-by">{t("brand.madeBy")}</div></div>
+    </div>
+  );
+}
+
+/** The model's reasoning: streamed live (with a timer), then collapsed. */
 export function ThinkBlock({ text, live }: { text: string; live?: boolean }) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const secs = useElapsed(!!live);
   const show = live || open;
   return (
     <div className={"think" + (live ? " live" : "")}>
       <button className="think-head" onClick={() => !live && setOpen((o) => !o)} aria-expanded={show}>
-        {live ? <span className="spin" /> : <Icon name={show ? "chevronDown" : "chevronRight"} size={13} />}
-        <span>{live ? t("think.live") : t("think.done")}</span>
+        {live ? <span className="orb sm" aria-hidden /> : <Icon name={show ? "chevronDown" : "chevronRight"} size={13} />}
+        <span className={live ? "shimmer" : ""}>{live ? `${t("think.live")} · ${secs}s` : t("think.done")}</span>
       </button>
       {show && <div className="think-body">{text}</div>}
+      {live && <div className="made-by">{t("brand.madeBy")}</div>}
     </div>
   );
 }
 
 /** Assistant text rendered as markdown. Copy buttons inside code blocks are handled by delegation. */
-export const AiMsg = memo(function AiMsg({ text, live, stats, onRetry, origin }: { text: string; live?: boolean; stats?: { tps: number; tokens: number }; onRetry?: () => void; origin?: string }) {
+export const AiMsg = memo(function AiMsg({ text, live, stats, onRetry, onContinue, origin }: { text: string; live?: boolean; stats?: { tps: number; tokens: number; truncated?: boolean }; onRetry?: () => void; onContinue?: () => void; origin?: string }) {
   const t = useT();
   const s = useSettings();
   const [copied, setCopied] = useState(false);
@@ -82,15 +105,20 @@ export const AiMsg = memo(function AiMsg({ text, live, stats, onRetry, origin }:
     b.textContent = t("chat.copied");
     setTimeout(() => { b.textContent = t("chat.copy"); }, 1200);
   };
+  // A tool call the model wrote as text is run by the app and shown as a tool card, not as an answer.
+  if (!hideToolMarkup(text).trim()) return null;
   return (
     <div className="msg-ai">
       <img className="ai-avatar" src="/logo.png" alt="" />
       <div className="ai-body">
-        <div className={"md" + (live ? " live" : "")} onClick={onClick} dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }} />
+        <div className={"md" + (live ? " live" : "")} onClick={onClick} dangerouslySetInnerHTML={{ __html: renderMarkdown(text, { copy: t("chat.copy") }) }} />
         {!live && (
           <div className="msg-actions">
-            {origin?.startsWith("cloud") ? <span className="pill blue" title={t("badge.cloud.help", { name: origin.slice(6) })}><Icon name="globe" size={12} />{t("badge.cloud")}{origin.length > 6 ? ` · ${origin.slice(6)}` : ""}</span> : <span className="pill ok">{t("badge.local")}</span>}
+            {origin?.startsWith("cloud") ? <span className="pill blue" title={t("badge.cloud.help", { name: origin.slice(6) })}><Icon name="globe" size={12} />{t("badge.cloud")}{origin.length > 6 ? ` · ${origin.slice(6)}` : ""}</span>
+              : origin?.startsWith("lan:") ? <span className="pill ok" title={t("badge.lan.help", { name: origin.slice(4) })}>{t("badge.local")} · {origin.slice(4)}</span>
+              : <span className="pill ok">{t("badge.local")}</span>}
             <button className="link-btn" onClick={() => void copy(text, true)}><Icon name="copy" size={13} />{copied ? t("chat.copied") : t("chat.copy")}</button>
+            {onContinue && <button className="link-btn" onClick={onContinue} title={t("chat.continue.help")}><Icon name="chevronRight" size={13} />{t("chat.continue")}</button>}
             {onRetry && <button className="link-btn" onClick={onRetry}><Icon name="refresh" size={13} />{t("chat.retry")}</button>}
             {s.showTps && stats && stats.tps > 0 && <span className="muted">{t("chat.tps", { tps: stats.tps.toFixed(1) })}</span>}
           </div>

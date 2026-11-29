@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod host;
+mod web;
 
 use host::{AppState, DownloadEvent, FlagGuard, InstallEvent};
 use serde::Serialize;
@@ -33,24 +34,40 @@ struct AppInfo { name: &'static str, version: &'static str, portable: bool, tagl
 fn app_info(st: tauri::State<AppState>) -> AppInfo {
     AppInfo { name: snugbolt_core::APP_NAME, version: env!("CARGO_PKG_VERSION"), portable: st.portable, tagline: snugbolt_core::TAGLINE, data_dir: st.data_dir.display().to_string() }
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn list_chats(st: tauri::State<AppState>) -> Res<Vec<Chat>> { st.store.lock().unwrap().list_chats().map_err(err) }
-#[tauri::command]
+#[tauri::command(async)]
 fn create_chat(st: tauri::State<AppState>, title: String, mode: String) -> Res<Chat> { st.store.lock().unwrap().create_chat(&title, &mode, now()).map_err(err) }
-#[tauri::command]
+#[tauri::command(async)]
 fn rename_chat(st: tauri::State<AppState>, id: i64, title: String) -> Res<()> { st.store.lock().unwrap().rename_chat(id, &title).map_err(err) }
-#[tauri::command]
-fn delete_chat(st: tauri::State<AppState>, id: i64) -> Res<()> { st.store.lock().unwrap().delete_chat(id).map_err(err) }
-#[tauri::command]
+/// Deleting a chat also deletes its pictures and undo records, so nothing of it is left on disk.
+#[tauri::command(async)]
+fn delete_chat(st: tauri::State<AppState>, id: i64) -> Res<()> {
+    let msgs = { let store = st.store.lock().unwrap(); let m = store.messages(id).unwrap_or_default(); store.delete_chat(id).map_err(err)?; m };
+    for m in &msgs {
+        if m.role == "user" {
+            for name in snugbolt_core::agent::split_image_markers(&m.content).1 {
+                if safe_image_name(&name) { let _ = std::fs::remove_file(st.images_dir().join(name)); }
+            }
+        } else if m.role == "tool" {
+            if let Ok(card) = serde_json::from_str::<snugbolt_core::agent::ToolCard>(&m.content) {
+                if card.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { let _ = std::fs::remove_file(st.undo_dir().join(format!("{}.json", card.id))); }
+            }
+        }
+    }
+    Ok(())
+}
+#[tauri::command(async)]
 fn list_messages(st: tauri::State<AppState>, chat_id: i64) -> Res<Vec<Message>> { st.store.lock().unwrap().messages(chat_id).map_err(err) }
-#[tauri::command]
+#[tauri::command(async)]
 fn pin_chat(st: tauri::State<AppState>, id: i64, pinned: bool) -> Res<()> { st.store.lock().unwrap().set_pinned(id, pinned).map_err(err) }
 #[tauri::command(async)]
 fn search_chats(st: tauri::State<AppState>, query: String) -> Res<Vec<snugbolt_core::store::SearchHit>> { st.store.lock().unwrap().search(&query, 30).map_err(err) }
-#[tauri::command]
+#[tauri::command(async)]
 fn clear_all_data(st: tauri::State<AppState>) -> Res<()> {
     st.store.lock().unwrap().clear_all().map_err(err)?;
     let _ = std::fs::remove_dir_all(st.images_dir()); // pictures belong to the chats that were just erased
+    let _ = std::fs::remove_dir_all(st.undo_dir()); // and so do the undo records of Code sessions
     Ok(())
 }
 
@@ -71,9 +88,9 @@ fn hardware_info(st: tauri::State<AppState>) -> Hardware {
 }
 
 #[derive(Serialize)]
-struct EngineStatus { installed: bool, version: Option<String>, running: bool, model: Option<String>, loading: bool, load_ms: u128 }
+struct EngineStatus { installed: bool, version: Option<String>, running: bool, model: Option<String>, loading: bool, load_ms: u128, ctx: u32 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn engine_status(st: tauri::State<AppState>) -> EngineStatus {
     let mut g = st.engine.lock().unwrap();
     let running = g.as_mut().map(|e| e.is_running()).unwrap_or(false);
@@ -84,6 +101,8 @@ fn engine_status(st: tauri::State<AppState>) -> EngineStatus {
         model: if running { g.as_ref().and_then(|e| e.model.file_name().map(|n| n.to_string_lossy().into_owned())) } else { None },
         loading: st.loading.load(Ordering::Relaxed),
         load_ms: g.as_ref().map(|e| e.load_ms).unwrap_or(0),
+        // The window the engine really has (it may be smaller than asked when memory is tight).
+        ctx: g.as_ref().map(|e| e.n_ctx).filter(|n| *n > 0).unwrap_or_else(|| st.opts.lock().unwrap().ctx),
     }
 }
 
@@ -101,19 +120,32 @@ fn engine_install(st: tauri::State<AppState>, backend: String, on_event: Channel
     st.install_cancel.store(false, Ordering::Relaxed);
     let say = |stage: &str, done: u64, total: u64| { let _ = on_event.send(InstallEvent { stage: stage.into(), done, total }); };
     say("check", 0, 0);
-    let (tag, assets) = install::latest_release()?;
+    snugbolt_runtime::applog::info(&format!("engine install: backend {chosen:?} (GPU: {})", hw.gpu_name.as_deref().unwrap_or("none detected")));
+    let (tag, assets) = install::latest_release().map_err(|e| { snugbolt_runtime::applog::error(&format!("engine install: {e}")); e })?;
     let (main, rt) = install::pick_windows_assets(&assets, chosen).ok_or("No matching llama.cpp build was found for this PC. You can point Snugbolt at your own llama-server in Settings.")?;
     let dest = st.data_dir.join("engine").join(format!("{tag}-{chosen:?}").to_lowercase());
     let tmp = st.data_dir.join("engine").join("download");
     std::fs::create_dir_all(&tmp).map_err(err)?;
+    let _ = std::fs::remove_dir_all(&dest); // a half-unpacked earlier try must not mix with this one
     for (label, asset) in std::iter::once(("engine", main)).chain(rt.into_iter().map(|a| ("runtime", a))) {
+        snugbolt_runtime::applog::info(&format!("engine install: downloading {}", asset.name));
         let zip = tmp.join(&asset.name);
-        install::download_to(&asset.url, &zip, &st.install_cancel, &mut |d, t| say(label, d, t))?;
+        install::download_to(&asset.url, &zip, asset.size, &st.install_cancel, &mut |d, t| say(label, d, t)).map_err(|e| {
+            if e != "cancelled" { snugbolt_runtime::applog::error(&format!("engine install: {} failed: {e}", asset.name)); }
+            if e == "cancelled" { e } else if chosen == install::Backend::Cuda { format!("{e}. If this keeps failing, choose \"Vulkan\" or \"CPU\" in Models > Engine and try again.") } else { e }
+        })?;
         say("unpack", 0, 0);
-        install::unzip(&zip, &dest)?;
+        install::unzip(&zip, &dest).map_err(|e| { snugbolt_runtime::applog::error(&format!("engine install: unpacking {} failed: {e}", asset.name)); format!("Could not unpack {}: {e}", asset.name) })?;
         let _ = std::fs::remove_file(&zip);
     }
+    if install::find_server_binary(&dest).is_none() {
+        snugbolt_runtime::applog::error("engine install: no llama-server in the downloaded files");
+        return Err("The downloaded engine has no llama-server program. Try another engine type in Models > Engine.".into());
+    }
     std::fs::write(st.data_dir.join("engine").join("version.txt"), format!("{tag} ({chosen:?})")).map_err(err)?;
+    // The new folder becomes current only now that it is complete; then old versions are deleted.
+    let dir_name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    install::set_current_and_prune(&st.data_dir.join("engine"), &dir_name).map_err(err)?;
     say("done", 1, 1);
     Ok(tag)
 }
@@ -125,7 +157,7 @@ fn cancel_install(st: tauri::State<AppState>) { st.install_cancel.store(true, Or
 #[derive(Serialize)]
 struct LocalModel { id: String, path: String, size_bytes: u64, external: bool, vision: bool }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_models(st: tauri::State<AppState>) -> Vec<LocalModel> {
     let mut out = Vec::new();
     if let Ok(rd) = std::fs::read_dir(st.models_dir()) {
@@ -144,11 +176,11 @@ fn list_models(st: tauri::State<AppState>) -> Vec<LocalModel> {
             out.push(LocalModel { id: pb.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(p.clone()), size_bytes: pb.metadata().map(|m| m.len()).unwrap_or(0), vision: snugbolt_runtime::engine::mmproj_for(&pb).is_some(), path: p, external: true });
         }
     }
-    out.sort_by(|a, b| a.id.to_lowercase().cmp(&b.id.to_lowercase()));
+    out.sort_by_key(|a| a.id.to_lowercase());
     out
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn import_model(st: tauri::State<AppState>, path: String) -> Res<()> {
     let p = PathBuf::from(&path);
     if !p.is_file() || !p.extension().map(|x| x.eq_ignore_ascii_case("gguf")).unwrap_or(false) { return Err("Choose a .gguf model file.".into()); }
@@ -157,7 +189,7 @@ fn import_model(st: tauri::State<AppState>, path: String) -> Res<()> {
     st.save_external_models(&v)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_model(st: tauri::State<AppState>, path: String) -> Res<()> {
     let p = PathBuf::from(&path);
     let mut ext = st.external_models();
@@ -169,13 +201,27 @@ fn delete_model(st: tauri::State<AppState>, path: String) -> Res<()> {
     std::fs::remove_file(p).map_err(err)
 }
 
+// ---------- Hugging Face token (OS keychain only, never returned to the page) ----------
+const HF_TOKEN_ID: &str = "huggingface-token";
+fn hf_token(st: &AppState) -> Option<String> { st.secrets.get(HF_TOKEN_ID).ok().flatten() }
 #[tauri::command(async)]
-fn hf_search(query: String, token: Option<String>) -> Res<Vec<hf::HfModel>> { hf::search(&query, token.as_deref()) }
+fn hf_token_status(st: tauri::State<AppState>) -> bool { hf_token(&st).is_some() }
 #[tauri::command(async)]
-fn hf_files(repo: String, token: Option<String>) -> Res<Vec<hf::HfFile>> { hf::files(&repo, token.as_deref()) }
+fn hf_token_set(st: tauri::State<AppState>, token: String) -> Res<()> {
+    let t = snugbolt_runtime::secrets::clean_key(&token)?;
+    st.secrets.set(HF_TOKEN_ID, &t)
+}
+#[tauri::command(async)]
+fn hf_token_clear(st: tauri::State<AppState>) -> Res<()> { st.secrets.delete(HF_TOKEN_ID) }
 
 #[tauri::command(async)]
-fn download_model(st: tauri::State<AppState>, repo: String, file: String, save_as: Option<String>, token: Option<String>, on_event: Channel<DownloadEvent>) -> Res<String> {
+fn hf_search(st: tauri::State<AppState>, query: String) -> Res<Vec<hf::HfModel>> { hf::search(&query, hf_token(&st).as_deref()) }
+#[tauri::command(async)]
+fn hf_files(st: tauri::State<AppState>, repo: String) -> Res<Vec<hf::HfFile>> { hf::files(&repo, hf_token(&st).as_deref()) }
+
+#[tauri::command(async)]
+fn download_model(st: tauri::State<AppState>, repo: String, file: String, save_as: Option<String>, on_event: Channel<DownloadEvent>) -> Res<String> {
+    let token = hf_token(&st);
     let id = format!("{repo}/{}", save_as.as_deref().unwrap_or(&file));
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
@@ -202,20 +248,24 @@ fn cancel_download(st: tauri::State<AppState>, id: String) {
 #[tauri::command(async)]
 fn load_model(st: tauri::State<AppState>, path: String, ctx: u32, idle_minutes: u32, threads: u32, flash_attn: bool) -> Res<u64> {
     if st.busy.load(Ordering::SeqCst) { return Err("An answer is being written. Press Stop first, then change the model.".into()); }
-    if st.loading.load(Ordering::SeqCst) { return Err("A model is already loading.".into()); }
     let bin = st.find_binary().ok_or("The engine is not installed yet. Open Models and install it first.")?;
-    st.loading.store(true, Ordering::Relaxed);
+    if st.loading.swap(true, Ordering::SeqCst) { return Err("A model is already loading.".into()); }
+    let _g = FlagGuard(&st.loading);
+    st.load_cancel.store(false, Ordering::SeqCst);
     if let Some(mut old) = st.engine.lock().unwrap().take() { old.stop(); }
     let opts = EngineOpts { ctx: ctx.clamp(512, 131072), threads, flash_attn, idle_minutes };
-    let r = Engine::start(&bin, &PathBuf::from(&path), &opts, &st.data_dir.join("logs"), 300);
-    st.loading.store(false, Ordering::Relaxed);
+    let r = Engine::start_cancellable(&bin, &PathBuf::from(&path), &opts, &st.data_dir.join("logs"), 300, &st.load_cancel);
     match r {
         Ok(e) => { let ms = e.load_ms as u64; *st.opts.lock().unwrap() = opts; *st.engine.lock().unwrap() = Some(e); Ok(ms) }
+        Err(snugbolt_runtime::engine::EngineError::Cancelled) => Err("cancelled".into()),
         Err(e) => { snugbolt_runtime::applog::error(&format!("model load failed: {e}")); Err(e.to_string()) }
     }
 }
 
 #[tauri::command]
+fn cancel_load(st: tauri::State<AppState>) { st.load_cancel.store(true, Ordering::SeqCst); }
+
+#[tauri::command(async)]
 fn unload_model(st: tauri::State<AppState>) -> Res<()> {
     if st.busy.load(Ordering::SeqCst) { return Err("An answer is being written. Press Stop first, then unload the model.".into()); }
     if let Some(mut e) = st.engine.lock().unwrap().take() { e.stop(); }
@@ -227,7 +277,8 @@ struct RecommendResult { picks: Vec<snugbolt_core::recommend::Pick>, default_rep
 
 /// Look up the curated models on Hugging Face (in parallel) and pick what fits this PC.
 #[tauri::command(async)]
-fn recommend_models(st: tauri::State<AppState>, token: Option<String>) -> Res<RecommendResult> {
+fn recommend_models(st: tauri::State<AppState>) -> Res<RecommendResult> {
+    let token = hf_token(&st);
     use snugbolt_core::recommend::{recommend, File, CANDIDATES};
     let hw = st.hardware.lock().unwrap().get_or_insert_with(hardware::detect).clone();
     let handles: Vec<_> = CANDIDATES.iter().map(|c| {
@@ -256,10 +307,71 @@ fn benchmark_model(st: tauri::State<AppState>) -> Res<snugbolt_runtime::llm::Ben
     snugbolt_runtime::llm::benchmark(&base)
 }
 
+#[derive(Serialize, Clone)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum SelfTestEvent { Progress { done: usize, total: usize }, Done { report: snugbolt_core::selftest::Report } }
+
+/// Run the 30-question self-test against the loaded model. Only the first decision per question is judged
+/// and no tool is run. Stop works like for a chat answer.
+#[tauri::command(async)]
+fn self_test(st: tauri::State<AppState>, quick: Option<bool>, on_event: Channel<SelfTestEvent>) -> Res<()> {
+    use snugbolt_core::{agent::Llm, selftest::{judge, summarize, CaseResult, CASES, QUICK}, tools::openai_tools_for};
+    let cases: Vec<&snugbolt_core::selftest::Case> = if quick.unwrap_or(false) { QUICK.iter().map(|&i| &CASES[i]).collect() } else { CASES.iter().collect() };
+    if st.busy.swap(true, Ordering::SeqCst) { return Err("An answer is being written. Try again when it finishes.".into()); }
+    let _g = FlagGuard(&st.busy);
+    st.cancel.store(false, Ordering::SeqCst);
+    let base = st.engine.lock().unwrap().as_mut().and_then(|e| if e.is_running() { Some(e.base_url()) } else { None }).ok_or("Load a model first.")?;
+    let flags = ToolFlags { web: true, interpreter: true };
+    let tools = openai_tools_for(Mode::Chat, flags);
+    let sys = build_system_prompt_for(&chrono_free_date(), Mode::Chat, flags);
+    let mut client = ChatClient::local(base, st.cancel.clone());
+    client.temperature = 0.0;
+    client.thinking = Some(false);
+    client.max_tokens = Some(if quick.unwrap_or(false) { 120 } else { 200 });
+    let mut results = Vec::new();
+    for (i, case) in cases.iter().enumerate() {
+        if st.cancel.load(Ordering::Relaxed) { return Err("cancelled".into()); }
+        let _ = on_event.send(SelfTestEvent::Progress { done: i, total: cases.len() });
+        let msgs = [ChatMsg::new("system", &sys), ChatMsg::new("user", case.prompt)];
+        let t0 = std::time::Instant::now();
+        let r = client.complete(&msgs, Some(&tools), &mut |_| {});
+        let ms = t0.elapsed().as_millis() as u64;
+        results.push(match r {
+            Ok(reply) => {
+                // Same as in a chat: a call written as text counts too.
+                let text_calls = if reply.tool_calls.is_empty() { snugbolt_core::tools::parse_text_tool_calls(&reply.content).0 } else { vec![] };
+                let first = reply.tool_calls.first().map(|c| (c.name.as_str(), &c.args)).or_else(|| text_calls.first().map(|(n, a)| (n.as_str(), a)));
+                judge(case, first, ms)
+            }
+            Err(e) => CaseResult { error: Some(snugbolt_runtime::llm::friendly(&e)), ..judge(case, None, ms) },
+        });
+    }
+    if st.cancel.load(Ordering::Relaxed) { return Err("cancelled".into()); }
+    let _ = on_event.send(SelfTestEvent::Done { report: summarize(results) });
+    Ok(())
+}
+
+/// Today's date as YYYY-MM-DD without a date library (civil-from-days, Howard Hinnant's algorithm).
+fn chrono_free_date() -> String { date_from_unix(now()) }
+
+fn date_from_unix(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 // ---------- workspaces (Code mode) ----------
-#[tauri::command]
+#[tauri::command(async)]
 fn list_workspaces(st: tauri::State<AppState>) -> Vec<String> { st.workspaces() }
-#[tauri::command]
+#[tauri::command(async)]
 fn add_workspace(st: tauri::State<AppState>, path: String) -> Res<Vec<String>> {
     let p = dunce::canonicalize(&path).map_err(|_| "That folder does not exist.".to_string())?;
     if !p.is_dir() { return Err("Choose a folder.".into()); }
@@ -269,16 +381,17 @@ fn add_workspace(st: tauri::State<AppState>, path: String) -> Res<Vec<String>> {
     st.save_workspaces(&v)?;
     Ok(v)
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn remove_workspace(st: tauri::State<AppState>, path: String) -> Res<Vec<String>> {
     let mut v = st.workspaces();
     v.retain(|x| x != &path);
     st.save_workspaces(&v)?;
     Ok(v)
 }
-#[tauri::command]
-fn workspace_dir(root: String, rel: String) -> Res<Vec<Entry>> {
-    Workspace::new(vec![PathBuf::from(root)]).list_dir(&rel).map_err(err)
+#[tauri::command(async)]
+fn workspace_dir(st: tauri::State<AppState>, root: String, rel: String) -> Res<Vec<Entry>> {
+    let root = st.check_root(&root)?;
+    Workspace::new(vec![root]).list_dir(&rel).map_err(err)
 }
 
 // ---------- chat ----------
@@ -291,19 +404,21 @@ fn cancel_chat(st: tauri::State<AppState>) { st.cancel.store(true, Ordering::Rel
 
 // ---------- cloud providers (secondary; the user's own key, kept in the OS keychain) ----------
 #[derive(Serialize)]
-struct ProviderInfo { provider: snugbolt_runtime::cloud::Provider, has_key: bool }
+struct ProviderInfo { provider: snugbolt_runtime::cloud::Provider, has_key: bool, needs_key: bool, lan: bool }
 
 fn provider_infos(st: &AppState) -> Vec<ProviderInfo> {
     st.providers().into_iter().map(|p| {
         let has_key = st.secrets.get(&snugbolt_runtime::secrets::provider_key_id(&p.id)).ok().flatten().is_some();
-        ProviderInfo { provider: p, has_key }
+        // A server on the user's own network (Ollama, LM Studio, llama-server) usually has no key.
+        let lan = snugbolt_runtime::cloud::is_lan(&p.base_url);
+        ProviderInfo { provider: p, has_key, needs_key: !lan, lan }
     }).collect()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn cloud_list(st: tauri::State<AppState>) -> Vec<ProviderInfo> { provider_infos(&st) }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn cloud_save(st: tauri::State<AppState>, providers: Vec<snugbolt_runtime::cloud::Provider>) -> Res<Vec<ProviderInfo>> {
     let mut seen = std::collections::HashSet::new();
     let mut clean = Vec::new();
@@ -323,21 +438,22 @@ fn cloud_save(st: tauri::State<AppState>, providers: Vec<snugbolt_runtime::cloud
 }
 
 /// Store the key in the keychain. It is never returned to the page and never written anywhere else.
-#[tauri::command]
+#[tauri::command(async)]
 fn cloud_set_key(st: tauri::State<AppState>, id: String, key: String) -> Res<()> {
     if !st.providers().iter().any(|p| p.id == id) { return Err("Unknown provider.".into()); }
     let k = snugbolt_runtime::secrets::clean_key(&key)?;
     st.secrets.set(&snugbolt_runtime::secrets::provider_key_id(&id), &k)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn cloud_clear_key(st: tauri::State<AppState>, id: String) -> Res<()> { st.secrets.delete(&snugbolt_runtime::secrets::provider_key_id(&id)) }
 
 #[tauri::command(async)]
 fn cloud_fetch_models(st: tauri::State<AppState>, id: String) -> Res<Vec<String>> {
     let p = st.providers().into_iter().find(|p| p.id == id).ok_or("Unknown provider.")?;
-    let key = st.secrets.get(&snugbolt_runtime::secrets::provider_key_id(&id))?.ok_or("Add this provider's API key first.")?;
-    snugbolt_runtime::cloud::fetch_models(&p.base_url, &key)
+    let key = st.secrets.get(&snugbolt_runtime::secrets::provider_key_id(&id))?;
+    if key.is_none() && !snugbolt_runtime::cloud::is_lan(&p.base_url) { return Err("Add this provider's API key first.".into()); }
+    snugbolt_runtime::cloud::fetch_models(&p.base_url, key.as_deref())
 }
 
 // ---------- MCP servers ----------
@@ -351,12 +467,13 @@ fn mcp_info(st: &AppState) -> Vec<McpServerInfo> {
     let errors = st.mcp_errors.lock().unwrap();
     st.mcp_configs().into_iter().map(|config| {
         let cl = running.get(&config.name);
-        let tools = cl.map(|c| c.lock().unwrap().tools.iter().map(|t| McpToolInfo { name: t.name.clone(), description: t.description.chars().take(160).collect() }).collect()).unwrap_or_default();
+        // A server that is in the middle of a tool call holds its lock; show it as running without waiting for it.
+        let tools = cl.and_then(|c| c.try_lock().ok().map(|c| c.tools.iter().map(|t| McpToolInfo { name: t.name.clone(), description: t.description.chars().take(160).collect() }).collect())).unwrap_or_default();
         McpServerInfo { running: cl.is_some(), error: errors.get(&config.name).cloned(), tools, config }
     }).collect()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn mcp_list(st: tauri::State<AppState>) -> Vec<McpServerInfo> { mcp_info(&st) }
 
 /// Save the list, then start/stop servers to match. Returns the new state (errors are shown per server).
@@ -372,7 +489,7 @@ fn mcp_save(st: tauri::State<AppState>, servers: Vec<snugbolt_runtime::mcp::Serv
     Ok(mcp_info(&st))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn mcp_import(text: String) -> Res<Vec<snugbolt_runtime::mcp::ServerConfig>> { snugbolt_runtime::mcp::import_json(&text) }
 
 // ---------- pictures ----------
@@ -394,7 +511,7 @@ fn load_image_data_url(dir: &std::path::Path, name: &str) -> Result<String, Stri
 }
 
 /// Store a picture chosen in the UI (already downscaled there) and return its file name.
-#[tauri::command]
+#[tauri::command(async)]
 fn save_image(st: tauri::State<AppState>, data_url: String) -> Res<String> {
     use base64::Engine as _;
     let (head, b64) = data_url.split_once(',').ok_or("not a picture")?;
@@ -421,7 +538,7 @@ fn read_image_path(path: String) -> Res<String> {
     Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn read_image(st: tauri::State<AppState>, name: String) -> Res<String> { load_image_data_url(&st.images_dir(), &name) }
 
 #[derive(serde::Deserialize)]
@@ -495,12 +612,14 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
             let _ = on_event.send(StreamEvent::Error { message: "That cloud provider was removed. Pick a model again.".into() });
             return Ok(());
         };
+        let lan = snugbolt_runtime::cloud::is_lan(&p.base_url);
         let key = match st.secrets.get(&snugbolt_runtime::secrets::provider_key_id(&p.id)) {
             Ok(Some(k)) => k,
+            Ok(None) if lan => String::new(), // Ollama and friends on the user's own network need no key
             Ok(None) => { let _ = on_event.send(StreamEvent::Error { message: format!("No API key saved for {}. Add it in Settings > Cloud.", p.name) }); return Ok(()); }
             Err(e) => { let _ = on_event.send(StreamEvent::Error { message: e }); return Ok(()); }
         };
-        cloud_client = Some((ChatClient::cloud(&p.base_url, key, sel.model.clone(), st.cancel.clone()), p.name));
+        cloud_client = Some((ChatClient::cloud(&p.base_url, key, sel.model.clone(), st.cancel.clone()), if lan { format!("lan:{}", p.name) } else { p.name }));
     } else {
         let b = st.engine.lock().unwrap().as_mut().and_then(|e| if e.is_running() { Some(e.base_url()) } else { None });
         let Some(b) = b else {
@@ -512,24 +631,36 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     let is_cloud = cloud_client.is_some();
 
     // History: user/assistant text only, newest kept, trimmed to ~60% of the context window.
-    let ctx = if is_cloud { 64_000 } else { st.opts.lock().unwrap().ctx as usize };
+    // Servers on the user's network (Ollama) often run with a small context window (Ollama's default is
+    // 4096 tokens), so history is trimmed for 8k there; cloud models have large windows.
+    let on_lan = cloud_client.as_ref().map(|(_, n)| n.starts_with("lan:")).unwrap_or(false);
+    let real_ctx = st.engine.lock().unwrap().as_ref().map(|e| e.n_ctx).filter(|n| *n > 0);
+    let ctx = if on_lan { 8_192 } else if is_cloud { 64_000 } else { real_ctx.unwrap_or_else(|| st.opts.lock().unwrap().ctx) as usize };
     let history = st.store.lock().unwrap().messages(opts.chat_id).map_err(err)?;
-    let mut msgs: Vec<ChatMsg> = history.iter().filter(|h| h.role == "user" || h.role == "assistant").map(|h| ChatMsg::new(&h.role, &h.content)).collect();
+    let rows: Vec<(String, String)> = history.iter().map(|h| (h.role.clone(), h.content.clone())).collect();
+    let mut msgs: Vec<ChatMsg> = snugbolt_core::agent::history_from_stored(&rows, m == Mode::Code);
     // Pictures: only the newest few are sent (each costs context); older ones become a short note.
     let engine_sees = is_cloud || st.engine.lock().unwrap().as_ref().map(|e| snugbolt_runtime::engine::mmproj_for(&e.model).is_some()).unwrap_or(false);
     let mut pics_left = MAX_PICTURES_SENT;
     let mut image_cost = 0usize;
-    for m in msgs.iter_mut().rev() {
+    let newest_user = msgs.iter().rposition(|m| m.role == "user");
+    for (idx, m) in msgs.iter_mut().enumerate().rev() {
         if m.role != "user" { continue; }
         let (text, names) = snugbolt_core::agent::split_image_markers(&m.content);
         if names.is_empty() { continue; }
         let mut note = String::new();
         for n in names.iter().rev() {
-            if pics_left == 0 { note.push_str("[an earlier picture is not included]\n"); continue; }
             if !engine_sees {
-                let _ = on_event.send(StreamEvent::Error { message: "This model cannot see pictures. Pick a vision model (the eye icon in Models), or remove the picture from the message.".into() });
-                return Ok(());
+                // Only the message being sent now must be seen. Older pictures in the chat become a note,
+                // so one picture does not make the whole chat unusable with a text-only model.
+                if Some(idx) == newest_user {
+                    let _ = on_event.send(StreamEvent::Error { message: "This model cannot see pictures. Pick a vision model (the eye icon in Models), or remove the picture from the message.".into() });
+                    return Ok(());
+                }
+                note.push_str("[an earlier picture is not included]\n");
+                continue;
             }
+            if pics_left == 0 { note.push_str("[an earlier picture is not included]\n"); continue; }
             match load_image_data_url(&st.images_dir(), n) {
                 Ok(u) => { m.images.insert(0, u); pics_left -= 1; image_cost += IMAGE_TOKENS; }
                 Err(_) => note.push_str("[a picture is no longer available]\n"),
@@ -537,10 +668,14 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
         }
         m.content = format!("{note}{text}").trim().to_string();
     }
-    let _ = image_cost;
     if st.mcp_configs().iter().any(|c| c.enabled) { st.mcp_sync(); }
     let flags = ToolFlags { web: opts.web, interpreter: opts.interpreter };
-    let mut sys = build_system_prompt_for(&opts.date, m, flags);
+    // The real model name goes into the prompt, so "which model are you?" gets a true answer.
+    let model_name = match &opts.cloud {
+        Some(sel) => sel.model.clone(),
+        None => st.engine.lock().unwrap().as_ref().and_then(|e| e.model.file_stem().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default(),
+    };
+    let mut sys = snugbolt_core::prompt::build_system_prompt_full(&opts.date, m, flags, &model_name);
     if let Some(ci) = opts.custom_instructions.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
         sys.push_str(&format!("\nThe user's own instructions:\n{}", ci.chars().take(2500).collect::<String>()));
     }
@@ -551,33 +686,221 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     let mut budget = (ctx * 6 / 10).saturating_sub(estimate_tokens(&sys) + 400 + image_cost);
     let mut keep = 0usize;
     for h in msgs.iter().rev() { let t = estimate_tokens(&h.content); if t > budget && keep > 0 { break; } budget = budget.saturating_sub(t); keep += 1; }
-    let start = msgs.len() - keep;
+    let mut start = msgs.len() - keep;
+    // Templates expect the conversation to open with the user, so a cut never starts on an assistant turn.
+    while start < msgs.len().saturating_sub(1) && msgs[start].role != "user" { start += 1; }
     let mut convo = vec![ChatMsg::new("system", &sys)];
     convo.extend(msgs.drain(start..));
 
     let ws = if m == Mode::Code { Workspace::new(st.workspaces().into_iter().map(PathBuf::from).collect()) } else { Workspace::default() };
-    let (mut client, origin) = match cloud_client.take() { Some((c, name)) => (c, format!("cloud:{name}")), None => (ChatClient::local(base, st.cancel.clone()), "local".to_string()) };
+    let (mut client, origin) = match cloud_client.take() { Some((c, name)) if name.starts_with("lan:") => (c, name), Some((c, name)) => (c, format!("cloud:{name}")), None => (ChatClient::local(base, st.cancel.clone()), "local".to_string()) };
     client.temperature = opts.temperature.clamp(0.0, 2.0);
     if !is_cloud { client.thinking = match opts.think.as_deref() { Some("on") => Some(true), Some("off") => Some(false), _ => None }; }
     let mut host = host::TauriHost::new(app.clone(), opts.chat_id, on_event.clone(), ws.roots().first().cloned(), opts.web, opts.search_engine.clone(), std::time::Duration::from_secs(opts.cmd_timeout_secs.unwrap_or(120).clamp(5, 1800)));
     host.origin = origin;
 
     let t0 = std::time::Instant::now();
-    let result = run_agent_with(&mut client, &mut host, &ws, m, posture, opts.max_steps.unwrap_or(m.max_steps()), flags, &mut convo);
+    let result = run_agent_with(&mut client, &mut host, &ws, m, posture, if m == Mode::Code { opts.max_steps.unwrap_or(m.max_steps()).clamp(2, 50) } else { m.max_steps() }, flags, &mut convo);
     host.flush_segment();
     match result {
         Ok(out) => {
             let ms = t0.elapsed().as_millis() as u64;
-            let tps = if ms > 0 { out.tokens as f32 / (ms as f32 / 1000.0) } else { 0.0 };
-            let _ = on_event.send(StreamEvent::Done { tokens: out.tokens, tps, ms });
+            // Speed = tokens / time spent writing them (prompt reading and tool runs are not counted).
+            let gen = if out.gen_ms > 0 { out.gen_ms } else { ms };
+            let tps = if gen > 0 { out.tokens as f32 / (gen as f32 / 1000.0) } else { 0.0 };
+            let _ = on_event.send(StreamEvent::Done { tokens: out.tokens, tps, ms, truncated: out.truncated && !out.cancelled, context: out.context_tokens });
         }
         Err(e) => { snugbolt_runtime::applog::error(&format!("chat failed: {e}")); let _ = on_event.send(StreamEvent::Error { message: snugbolt_runtime::llm::friendly(&e) }); }
     }
     Ok(())
 }
 
+// ---------- backup: export / import every chat as one JSON file ----------
+#[tauri::command(async)]
+fn export_chats(st: tauri::State<AppState>, path: String) -> Res<usize> {
+    let p = PathBuf::from(&path);
+    if !p.extension().map(|e| e.eq_ignore_ascii_case("json")).unwrap_or(false) { return Err("Choose a .json file name.".into()); }
+    let store = st.store.lock().unwrap();
+    let chats = store.list_chats().map_err(err)?;
+    let mut out = Vec::new();
+    for c in &chats {
+        let msgs: Vec<_> = store.messages(c.id).map_err(err)?.into_iter().map(|m| serde_json::json!({"role": m.role, "content": m.content, "origin": m.origin, "created_at": m.created_at})).collect();
+        out.push(serde_json::json!({"title": c.title, "mode": c.mode, "pinned": c.pinned, "updated_at": c.updated_at, "messages": msgs}));
+    }
+    drop(store);
+    let doc = serde_json::json!({"app": "snugbolt", "format": 1, "exported_at": now(), "chats": out});
+    std::fs::write(&p, serde_json::to_string_pretty(&doc).map_err(err)?).map_err(err)?;
+    Ok(chats.len())
+}
+
+/// Adds the chats from a backup as new chats (nothing existing is replaced). Returns how many were added.
+#[tauri::command(async)]
+fn import_chats(st: tauri::State<AppState>, path: String) -> Res<usize> {
+    let meta = std::fs::metadata(&path).map_err(|_| "Cannot open that file.".to_string())?;
+    if meta.len() > 500_000_000 { return Err("That file is too large to be a Snugbolt backup.".into()); }
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).map_err(|_| "Cannot read that file.".to_string())?).map_err(|_| "That file is not a Snugbolt backup.".to_string())?;
+    if v["app"] != "snugbolt" { return Err("That file is not a Snugbolt backup.".into()); }
+    let chats = v["chats"].as_array().ok_or("That file is not a Snugbolt backup.")?;
+    let mut store = st.store.lock().unwrap();
+    let mut n = 0;
+    const ROLES: &[&str] = &["user", "assistant", "tool", "think", "sources"];
+    for c in chats {
+        let title: String = c["title"].as_str().unwrap_or("Imported chat").chars().take(200).collect();
+        let mode = if c["mode"] == "code" { "code" } else { "chat" };
+        let msgs: Vec<(String, String, String, i64)> = c["messages"].as_array().map(|a| a.iter().filter_map(|m| {
+            let role = m["role"].as_str().filter(|r| ROLES.contains(r))?;
+            Some((role.to_string(), m["content"].as_str()?.to_string(), m["origin"].as_str().unwrap_or("local").chars().take(80).collect(), m["created_at"].as_i64().unwrap_or(0)))
+        }).collect()).unwrap_or_default();
+        store.import_chat(&title, mode, c["pinned"].as_bool().unwrap_or(false), c["updated_at"].as_i64().unwrap_or_else(now), &msgs).map_err(err)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+// ---------- storage: what takes space, and cleaning caches (never models or chats) ----------
+fn dir_size(p: &std::path::Path) -> (u64, usize) {
+    let mut total = (0u64, 0usize);
+    if let Ok(rd) = std::fs::read_dir(p) {
+        for e in rd.flatten() {
+            let path = e.path();
+            if path.is_symlink() { continue; }
+            if path.is_dir() { let (b, n) = dir_size(&path); total.0 += b; total.1 += n; }
+            else if let Ok(m) = e.metadata() { total.0 += m.len(); total.1 += 1; }
+        }
+    }
+    total
+}
+
+#[derive(Serialize)]
+struct StorageItem { id: &'static str, bytes: u64, files: usize, cleanable: bool }
+
+/// Pictures no chat refers to any more (left over from deleted messages or older versions).
+fn orphan_pictures(st: &AppState) -> Vec<PathBuf> {
+    let used: std::collections::HashSet<String> = {
+        let store = st.store.lock().unwrap();
+        let chats = store.list_chats().unwrap_or_default();
+        chats.iter().flat_map(|c| store.messages(c.id).unwrap_or_default()).filter(|m| m.role == "user").flat_map(|m| snugbolt_core::agent::split_image_markers(&m.content).1).collect()
+    };
+    std::fs::read_dir(st.images_dir()).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && !used.contains(&p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())).collect()).unwrap_or_default()
+}
+
+fn partial_downloads(st: &AppState) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(st.models_dir()).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().map(|x| x == "part" || x == "partial" || x == "tmp").unwrap_or(false)).collect()).unwrap_or_default();
+    let dl = st.data_dir.join("engine").join("download");
+    if dl.exists() { v.push(dl); }
+    v
+}
+
+#[tauri::command(async)]
+fn storage_info(st: tauri::State<AppState>) -> Vec<StorageItem> {
+    let (mb, mn) = dir_size(&st.models_dir());
+    let (eb, en) = dir_size(&st.data_dir.join("engine"));
+    let (ib, inn) = dir_size(&st.images_dir());
+    let (ub, un) = dir_size(&st.undo_dir());
+    let (lb, ln) = dir_size(&st.data_dir.join("logs"));
+    let db = ["chats.db", "chats.db-wal", "chats.db-shm"].iter().filter_map(|f| std::fs::metadata(st.data_dir.join(f)).ok()).map(|m| m.len()).sum();
+    let orphans = orphan_pictures(&st);
+    let ob = orphans.iter().filter_map(|p| p.metadata().ok()).map(|m| m.len()).sum();
+    let parts = partial_downloads(&st);
+    let pb = parts.iter().map(|p| if p.is_dir() { dir_size(p).0 } else { p.metadata().map(|m| m.len()).unwrap_or(0) }).sum();
+    vec![
+        StorageItem { id: "models", bytes: mb, files: mn, cleanable: false },
+        StorageItem { id: "engine", bytes: eb, files: en, cleanable: false },
+        StorageItem { id: "chats", bytes: db, files: 1, cleanable: false },
+        StorageItem { id: "pictures", bytes: ib, files: inn, cleanable: false },
+        StorageItem { id: "orphans", bytes: ob, files: orphans.len(), cleanable: true },
+        StorageItem { id: "partial", bytes: pb, files: parts.len(), cleanable: true },
+        StorageItem { id: "undo", bytes: ub, files: un, cleanable: true },
+        StorageItem { id: "logs", bytes: lb, files: ln, cleanable: true },
+    ]
+}
+
+/// Clean one cache (or "all" of them). Models, chats and their pictures are never touched here.
+#[tauri::command(async)]
+fn clear_cache(st: tauri::State<AppState>, which: String) -> Res<u64> {
+    let mut freed = 0u64;
+    let all = which == "all";
+    let mut rm = |p: &std::path::Path| {
+        let size = if p.is_dir() { dir_size(p).0 } else { p.metadata().map(|m| m.len()).unwrap_or(0) };
+        let ok = if p.is_dir() { std::fs::remove_dir_all(p).is_ok() } else { std::fs::remove_file(p).is_ok() };
+        if ok { freed += size; }
+    };
+    if all || which == "orphans" { for p in orphan_pictures(&st) { rm(&p); } }
+    if all || which == "partial" {
+        let downloading = !st.downloads.lock().unwrap().is_empty() || st.installing.load(Ordering::SeqCst);
+        if downloading && !all { return Err("A download is running. Clean this when it has finished.".into()); }
+        if !downloading { for p in partial_downloads(&st) { rm(&p); } }
+    }
+    if all || which == "undo" { rm(&st.undo_dir()); }
+    if all || which == "logs" {
+        // The engine's own log is in use while a model runs; the rest goes.
+        if let Ok(rd) = std::fs::read_dir(st.data_dir.join("logs")) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if n.ends_with(".pid") || (n == "llama-server.log" && st.engine.lock().unwrap().is_some()) { continue; }
+                rm(&e.path());
+            }
+        }
+    }
+    if all || which == "search" { *st.search_cache.lock().unwrap() = Default::default(); snugbolt_runtime::netlog::clear(); }
+    snugbolt_runtime::applog::info(&format!("cleaned cache \"{which}\": {freed} bytes"));
+    Ok(freed)
+}
+
+// ---------- browser access (off unless the user turns it on) ----------
+#[derive(Serialize)]
+struct WebStatus { running: bool, port: u16, lan: bool, url: String, lan_url: Option<String> }
+
+/// This PC's address on the home network (no packet is sent: a UDP socket only picks the route).
+fn lan_ip() -> Option<String> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.168.0.1:9").ok()?;
+    let ip = s.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then(|| ip.to_string())
+}
+
+fn web_status_of(st: &AppState) -> WebStatus {
+    match st.web.lock().unwrap().as_ref() {
+        Some(w) => WebStatus { running: true, port: w.port, lan: w.lan, url: format!("http://127.0.0.1:{}/?token={}", w.port, w.token), lan_url: if w.lan { lan_ip().map(|ip| format!("http://{ip}:{}/?token={}", w.port, w.token)) } else { None } },
+        None => WebStatus { running: false, port: 0, lan: false, url: String::new(), lan_url: None },
+    }
+}
+
+#[tauri::command(async)]
+fn web_start(app: AppHandle, port: u16, lan: bool) -> Res<WebStatus> {
+    let st = app.state::<AppState>();
+    // Asking again with the same settings changes nothing (the page may ask twice on start).
+    if st.web.lock().unwrap().as_ref().map(|w| w.port == port && w.lan == lan).unwrap_or(false) { return Ok(web_status_of(&st)); }
+    if let Some(old) = st.web.lock().unwrap().take() { old.stop(); }
+    if port < 1024 { return Err("Choose a port from 1024 to 65535.".into()); }
+    let server = web::start(app.clone(), port, lan)?;
+    *st.web.lock().unwrap() = Some(server);
+    Ok(web_status_of(&st))
+}
+
+#[tauri::command(async)]
+fn web_stop(st: tauri::State<AppState>) { if let Some(w) = st.web.lock().unwrap().take() { w.stop(); } }
+
+#[tauri::command(async)]
+fn web_status(st: tauri::State<AppState>) -> WebStatus { web_status_of(&st) }
+
+// ---------- settings file (in the data folder, so a portable copy keeps them) ----------
+#[tauri::command(async)]
+fn settings_read(st: tauri::State<AppState>) -> Option<String> {
+    std::fs::read_to_string(st.data_dir.join("settings.json")).ok().filter(|t| serde_json::from_str::<serde_json::Value>(t).map(|v| v.is_object()).unwrap_or(false))
+}
+#[tauri::command(async)]
+fn settings_write(st: tauri::State<AppState>, json: String) -> Res<()> {
+    let v: serde_json::Value = serde_json::from_str(&json).map_err(err)?;
+    if !v.is_object() || json.len() > 2_000_000 { return Err("invalid settings".into()); }
+    // Write to a temporary file first so a crash mid-write never leaves broken settings.
+    let tmp = st.data_dir.join("settings.json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(&v).map_err(err)?).map_err(err)?;
+    std::fs::rename(&tmp, st.data_dir.join("settings.json")).map_err(err)
+}
+
 // ---------- diagnostics ----------
-#[tauri::command]
+#[tauri::command(async)]
 fn read_log(st: tauri::State<AppState>, kind: String, lines: Option<usize>) -> String {
     let n = lines.unwrap_or(200).min(2000);
     match kind.as_str() {
@@ -653,7 +976,7 @@ fn read_attachment(path: String) -> Res<Attachment> {
 }
 
 /// Save text chosen through the native Save dialog (chat export). Only plain text formats.
-#[tauri::command]
+#[tauri::command(async)]
 fn save_text(path: String, content: String) -> Res<()> {
     let p = PathBuf::from(&path);
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -676,8 +999,7 @@ fn term_run(st: tauri::State<AppState>, root: String, command: String, timeout_s
     let _g = FlagGuard(&st.term_busy);
     st.term_cancel.store(false, Ordering::Relaxed);
 
-    let root_path = PathBuf::from(&root);
-    if !root_path.is_dir() { send("err", "That folder no longer exists.", None); send("exit", "", Some(1)); return Ok(()); }
+    let root_path = match st.check_root(&root) { Ok(p) => p, Err(e) => { send("err", &e, None); send("exit", "", Some(1)); return Ok(()); } };
     let cwd = st.term_cwd.lock().unwrap().get(&root).cloned().filter(|p| p.is_dir()).unwrap_or_else(|| root_path.clone());
     let cmd = command.trim();
 
@@ -706,22 +1028,31 @@ fn term_run(st: tauri::State<AppState>, root: String, command: String, timeout_s
 #[tauri::command]
 fn term_cancel(st: tauri::State<AppState>) { st.term_cancel.store(true, Ordering::Relaxed); }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn term_cwd(st: tauri::State<AppState>, root: String) -> String {
     st.term_cwd.lock().unwrap().get(&root).map(|p| p.display().to_string()).unwrap_or(root)
 }
 
 #[tauri::command(async)]
-fn git_status(root: String) -> snugbolt_runtime::git::GitStatus { snugbolt_runtime::git::status(std::path::Path::new(&root)) }
+fn git_status(st: tauri::State<AppState>, root: String) -> Res<snugbolt_runtime::git::GitStatus> { Ok(snugbolt_runtime::git::status(&st.check_root(&root)?)) }
 
 #[tauri::command(async)]
-fn git_diff(root: String, path: String, untracked: bool) -> Res<Vec<snugbolt_core::workspace::DiffLine>> { snugbolt_runtime::git::diff(std::path::Path::new(&root), &path, untracked) }
+fn git_diff(st: tauri::State<AppState>, root: String, path: String, untracked: bool) -> Res<Vec<snugbolt_core::workspace::DiffLine>> {
+    let root = st.check_root(&root)?;
+    // The file must be inside the project folder (no `..`, no absolute paths, no symlink escapes).
+    let real = Workspace::new(vec![root.clone()]).resolve(&path).map_err(err)?;
+    let rel = real.strip_prefix(&root).map_err(err)?.to_string_lossy().replace('\\', "/");
+    snugbolt_runtime::git::diff(&root, &rel, untracked)
+}
 
-#[tauri::command]
-fn workspace_files(root: String, query: String) -> Vec<String> { Workspace::new(vec![PathBuf::from(root)]).find_files(&query, 12) }
+/// `@file` suggestions across every project folder (paths are relative to their folder).
+#[tauri::command(async)]
+fn workspace_files(st: tauri::State<AppState>, query: String) -> Vec<String> {
+    Workspace::new(st.workspaces().into_iter().map(PathBuf::from).collect()).find_files(&query, 12)
+}
 
 /// Undo an applied edit from its saved record, then mark the stored tool card as undone.
-#[tauri::command]
+#[tauri::command(async)]
 fn undo_edit(st: tauri::State<AppState>, chat_id: i64, card_id: String) -> Res<()> {
     if !card_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { return Err("invalid edit id".into()); }
     let file = st.undo_dir().join(format!("{card_id}.json"));
@@ -757,6 +1088,7 @@ fn main() {
             snugbolt_runtime::applog::install_panic_hook();
             snugbolt_runtime::applog::info(&format!("Snugbolt {} started ({} {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH));
             if snugbolt_runtime::engine::kill_stale(&data_dir.join("logs")) { snugbolt_runtime::applog::info("stopped an engine left over from a previous run"); }
+            install::prune_old(&data_dir.join("engine")); // engine versions that were still in use at the last update
             let store = Store::open(&data_dir.join("chats.db"))?;
             app.manage(AppState::new(store, data_dir, paths::is_portable(&exe_dir)));
             Ok(())
@@ -772,10 +1104,20 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             app_info, list_chats, create_chat, rename_chat, delete_chat, pin_chat, search_chats, list_messages, clear_all_data, system_prompt, model_fit,
             hardware_info, engine_status, engine_install, cancel_install,
-            recommend_models, benchmark_model, list_models, import_model, delete_model, hf_search, hf_files, download_model, cancel_download, load_model, unload_model,
+            recommend_models, benchmark_model, self_test, list_models, import_model, delete_model, hf_search, hf_files, hf_token_status, hf_token_set, hf_token_clear, download_model, cancel_download, load_model, cancel_load, unload_model,
             list_workspaces, add_workspace, remove_workspace, workspace_dir,
-            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, cloud_list, cloud_save, cloud_set_key, cloud_clear_key, cloud_fetch_models, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update
+            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, cloud_list, cloud_save, cloud_set_key, cloud_clear_key, cloud_fetch_models, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, web_start, web_stop, web_status, storage_info, clear_cache, export_chats, import_chats, settings_read, settings_write, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Snugbolt");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn dates_without_a_date_library() {
+        assert_eq!(super::date_from_unix(0), "1970-01-01");
+        assert_eq!(super::date_from_unix(951_782_400), "2000-02-29");
+        assert_eq!(super::date_from_unix(1_795_910_400), "2026-11-29");
+    }
 }

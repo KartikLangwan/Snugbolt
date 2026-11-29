@@ -57,7 +57,7 @@ export function applyEvent(items: Item[], ev: StreamEvent, origin = "local"): It
       return [...items, { kind: "sources", key: nextKey("s"), items: ev.items }];
     case "done": {
       const idx = items.map((x) => x.kind === "ai").lastIndexOf(true);
-      return items.map((x, j) => (j === idx && x.kind === "ai" ? { ...x, live: false, stats: { tps: ev.tps, tokens: ev.tokens } } : x.kind === "ai" || x.kind === "think" ? { ...x, live: false } : x));
+      return items.map((x, j) => (j === idx && x.kind === "ai" ? { ...x, live: false, stats: { tps: ev.tps, tokens: ev.tokens, truncated: !!ev.truncated, context: ev.context || undefined } } : x.kind === "ai" || x.kind === "think" ? { ...x, live: false } : x));
     }
     case "error":
       return [...items.map((x) => (x.kind === "ai" || x.kind === "think" ? { ...x, live: false } : x)), { kind: "error", key: nextKey("e"), text: ev.message }];

@@ -34,6 +34,7 @@ pub struct AppState {
     pub installing: AtomicBool,
     pub cancel: Arc<AtomicBool>,
     pub install_cancel: AtomicBool,
+    pub load_cancel: AtomicBool,
     pub approvals: Mutex<HashMap<String, mpsc::Sender<bool>>>,
     pub downloads: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub search_cache: Mutex<QueryCache>,
@@ -43,15 +44,16 @@ pub struct AppState {
     pub secrets: Arc<dyn SecretStore>,
     pub mcp: Mutex<HashMap<String, Arc<Mutex<McpClient>>>>,
     pub mcp_errors: Mutex<HashMap<String, String>>,
+    pub web: Mutex<Option<crate::web::WebServer>>,
 }
 
 impl AppState {
     pub fn new(store: Store, data_dir: PathBuf, portable: bool) -> Self {
         Self {
             store: Mutex::new(store), data_dir, portable, hardware: Mutex::new(None), engine: Mutex::new(None), opts: Mutex::new(EngineOpts::default()),
-            loading: AtomicBool::new(false), busy: AtomicBool::new(false), installing: AtomicBool::new(false), cancel: Arc::new(AtomicBool::new(false)), install_cancel: AtomicBool::new(false),
+            loading: AtomicBool::new(false), busy: AtomicBool::new(false), installing: AtomicBool::new(false), cancel: Arc::new(AtomicBool::new(false)), install_cancel: AtomicBool::new(false), load_cancel: AtomicBool::new(false),
             approvals: Mutex::new(HashMap::new()), downloads: Mutex::new(HashMap::new()), search_cache: Mutex::new(QueryCache::default()), term_busy: AtomicBool::new(false), term_cancel: AtomicBool::new(false), term_cwd: Mutex::new(HashMap::new()),
-            secrets: Arc::new(Keychain), mcp: Mutex::new(HashMap::new()), mcp_errors: Mutex::new(HashMap::new()),
+            secrets: Arc::new(Keychain), mcp: Mutex::new(HashMap::new()), mcp_errors: Mutex::new(HashMap::new()), web: Mutex::new(None),
         }
     }
     pub fn providers(&self) -> Vec<Provider> {
@@ -72,7 +74,7 @@ impl AppState {
         let cfgs = self.mcp_configs();
         {
             let mut m = self.mcp.lock().unwrap();
-            m.retain(|name, c| cfgs.iter().any(|x| &x.name == name && x.enabled) && c.lock().map(|mut c| c.is_alive()).unwrap_or(false));
+            m.retain(|name, c| cfgs.iter().any(|x| &x.name == name && x.enabled) && c.try_lock().map(|mut c| c.is_alive()).unwrap_or(true));
         }
         let todo: Vec<ServerConfig> = cfgs.into_iter().filter(|c| c.enabled && !self.mcp.lock().unwrap().contains_key(&c.name)).collect();
         let handles: Vec<_> = todo.into_iter().map(|c| std::thread::spawn(move || { let r = McpClient::connect(&c); (c.name, r) })).collect();
@@ -124,6 +126,15 @@ impl AppState {
         std::fs::write(self.data_dir.join(name), serde_json::to_string_pretty(v).unwrap()).map_err(|e| e.to_string())
     }
     pub fn workspaces(&self) -> Vec<String> { self.json_list("workspaces.json") }
+    /// The page may only point Code-mode commands (files, git, terminal) at folders the user added.
+    pub fn check_root(&self, root: &str) -> Result<PathBuf, String> {
+        let want = dunce::canonicalize(root).map_err(|_| "That folder no longer exists.".to_string())?;
+        if self.workspaces().iter().any(|w| dunce::canonicalize(w).map(|c| c == want).unwrap_or(false)) {
+            Ok(want)
+        } else {
+            Err("That folder is not one of your project folders.".into())
+        }
+    }
     pub fn save_workspaces(&self, v: &[String]) -> Result<(), String> { self.save_json_list("workspaces.json", v) }
     pub fn external_models(&self) -> Vec<String> { self.json_list("external_models.json") }
     pub fn save_external_models(&self, v: &[String]) -> Result<(), String> { self.save_json_list("external_models.json", v) }
@@ -177,8 +188,10 @@ impl TauriHost {
             let _ = st.store.lock().unwrap().add_message(self.chat_id, "think", &self.think_seg, &self.origin, Self::now());
         }
         self.think_seg.clear();
-        if !self.seg.trim().is_empty() {
-            let _ = st.store.lock().unwrap().add_message(self.chat_id, "assistant", &self.seg, &self.origin, Self::now());
+        // Tool calls a model wrote as text are run by the agent; they are not part of the answer.
+        let seg = snugbolt_core::tools::strip_tool_markup(&self.seg);
+        if !seg.trim().is_empty() {
+            let _ = st.store.lock().unwrap().add_message(self.chat_id, "assistant", &seg, &self.origin, Self::now());
         }
         self.seg.clear();
     }

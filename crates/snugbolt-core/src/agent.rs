@@ -71,11 +71,71 @@ pub fn split_image_markers(content: &str) -> (String, Vec<String>) {
     (out.trim().to_string(), names)
 }
 
+/// Turn stored messages into the conversation history sent to the model:
+/// - user and assistant text are kept;
+/// - in Code mode, finished tool steps become a short note (so the model remembers what it already read,
+///   changed or ran in earlier turns, without the full output);
+/// - messages from the same side in a row are merged, because several chat templates (Gemma, Mistral and
+///   others) refuse a conversation whose roles do not alternate. That happens after a failed answer, or when
+///   an answer was split around tool calls.
+pub fn history_from_stored(rows: &[(String, String)], code_mode: bool) -> Vec<ChatMsg> {
+    let mut out: Vec<ChatMsg> = Vec::new();
+    for (role, content) in rows {
+        let (role, text) = match role.as_str() {
+            "user" | "assistant" => (role.as_str(), content.clone()),
+            "tool" if code_mode => match serde_json::from_str::<ToolCard>(content) {
+                Ok(card) => match tool_note(&card) {
+                    Some(n) => ("assistant", n),
+                    None => continue,
+                },
+                Err(_) => continue,
+            },
+            _ => continue,
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        match out.last_mut() {
+            Some(last) if last.role == role => {
+                last.content.push_str(if role == "assistant" && text.starts_with('[') { "\n" } else { "\n\n" });
+                last.content.push_str(&text);
+            }
+            _ => out.push(ChatMsg::new(role, &text)),
+        }
+    }
+    out
+}
+
+fn tool_note(card: &ToolCard) -> Option<String> {
+    let what = card.summary.clone().unwrap_or_else(|| card.name.clone());
+    let what: String = what.chars().take(160).collect();
+    let state = match card.status {
+        CardStatus::Done => match &card.diff {
+            Some(d) => { let (a, r) = diff_counts(d); format!("done, +{a} -{r}") }
+            None => "done".into(),
+        },
+        CardStatus::Error => "failed".into(),
+        CardStatus::Rejected => "rejected by the user".into(),
+        CardStatus::Undone => "undone by the user".into(),
+        CardStatus::Running | CardStatus::PendingApproval => "interrupted".into(),
+    };
+    if card.name == "todo" {
+        return None;
+    }
+    Some(format!("[Earlier step: {what} ({state})]"))
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct LlmReply {
     pub content: String,
     pub tool_calls: Vec<ToolCallReq>,
     pub tokens: u32,
+    /// Time spent writing tokens (not reading the prompt, not running tools), for an honest speed figure.
+    pub gen_ms: u64,
+    /// The answer stopped because it hit the length limit (offer "Continue").
+    pub truncated: bool,
+    /// Tokens the engine read for this request (the whole conversation so far), when it reports them.
+    pub prompt_tokens: u32,
 }
 
 /// Streamed pieces of a model reply.
@@ -136,7 +196,16 @@ pub enum StreamEvent {
     /// Web sources for the UI to show as chips. The model never sees URLs.
     Sources { items: Vec<Source> },
     Tool { card: ToolCard },
-    Done { tokens: u32, tps: f32, ms: u64 },
+    Done {
+        tokens: u32,
+        tps: f32,
+        ms: u64,
+        #[serde(default)]
+        truncated: bool,
+        /// Tokens in the context window now (0 when the engine did not say).
+        #[serde(default)]
+        context: u32,
+    },
     Error { message: String },
 }
 
@@ -186,7 +255,11 @@ pub struct Outcome {
     pub final_text: String,
     pub tool_calls: usize,
     pub tokens: u32,
+    pub gen_ms: u64,
+    pub truncated: bool,
     pub cancelled: bool,
+    /// How full the context window is after the last request: its prompt plus what was written.
+    pub context_tokens: u32,
 }
 
 pub fn truncate_for_context(s: &str) -> String {
@@ -260,7 +333,26 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
             };
             llm.complete(msgs, if force_text { None } else { Some(&tools) }, &mut on_delta)?
         };
+        let mut reply = reply;
         out.tokens += reply.tokens;
+        out.gen_ms += reply.gen_ms;
+        out.truncated = reply.truncated;
+        if reply.prompt_tokens > 0 { out.context_tokens = reply.prompt_tokens + reply.tokens; }
+        // A model without native tool calling may write the call as text. Pick it up, but only for tools
+        // that exist (a JSON answer that merely has a "name" field stays an answer).
+        if reply.tool_calls.is_empty() && !force_text {
+            let (found, rest) = crate::tools::parse_text_tool_calls(&reply.content);
+            let known: Vec<ToolCallReq> = found
+                .into_iter()
+                .filter(|(n, _)| crate::tools::spec(crate::tools::canonical_name(n)).is_some() || ext.iter().any(|e| &e.name == n))
+                .enumerate()
+                .map(|(i, (name, args))| ToolCallReq { id: format!("text_{steps}_{i}"), name, args })
+                .collect();
+            if !known.is_empty() {
+                reply.tool_calls = known;
+                reply.content = rest;
+            }
+        }
         msgs.push(ChatMsg { role: "assistant".into(), content: reply.content.clone(), tool_calls: reply.tool_calls.clone(), tool_call_id: None, images: vec![] });
 
         if reply.tool_calls.is_empty() || force_text {
@@ -286,7 +378,8 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
                     msgs.push(ChatMsg { role: "tool".into(), content: truncate_for_context(&r.0), tool_calls: vec![], tool_call_id: Some(req.id.clone()), images: vec![] });
                     continue;
                 }
-                let checked = if flags.allows(&req.name) { validate_named(mode, &req.name, &req.args) } else { Err(ToolError::WrongMode(req.name.clone())) };
+                let canonical = crate::tools::canonical_name(&req.name);
+                let checked = if flags.allows(canonical) { validate_named(mode, &req.name, &req.args) } else { Err(ToolError::WrongMode(req.name.clone())) };
                 match checked {
                     Err(e) => {
                         invalid_streak += 1;
@@ -375,7 +468,13 @@ fn execute_call(host: &mut dyn Host, ws: &Workspace, posture: Posture, id: &str,
     }
 
     let command = if call.kind == ToolKind::Exec { Some(call.args[0].as_str()) } else { None };
-    match decide(posture, call.kind, command) {
+    let mut decision = decide(posture, call.kind, command);
+    // In Code mode the model has read private files, and a file it read may contain instructions to send that
+    // content out inside a web address. So opening a page asks first there, unless the user chose Full access.
+    if call.name == "fetch_page" && !ws.roots().is_empty() && posture != Posture::Full {
+        decision = Decision::Ask;
+    }
+    match decision {
         Decision::Deny(reason) => {
             card.status = CardStatus::Rejected;
             card.output = Some(reason.clone());
@@ -512,9 +611,9 @@ mod tests {
         }
     }
     fn call(id: &str, name: &str, args: Value) -> LlmReply {
-        LlmReply { content: String::new(), tool_calls: vec![ToolCallReq { id: id.into(), name: name.into(), args }], tokens: 1 }
+        LlmReply { content: String::new(), tool_calls: vec![ToolCallReq { id: id.into(), name: name.into(), args }], tokens: 1, ..Default::default() }
     }
-    fn say(t: &str) -> LlmReply { LlmReply { content: t.into(), tool_calls: vec![], tokens: 1 } }
+    fn say(t: &str) -> LlmReply { LlmReply { content: t.into(), tool_calls: vec![], tokens: 1, ..Default::default() } }
 
     struct TestHost { approve: bool, asked: usize, ran: Vec<String>, events: Vec<StreamEvent>, applied: Vec<String> }
     impl TestHost { fn new(approve: bool) -> Self { Self { approve, asked: 0, ran: vec![], events: vec![], applied: vec![] } } }
@@ -534,6 +633,47 @@ mod tests {
         let w = Workspace::new(vec![d.path().to_path_buf()]);
         (d, w)
     }
+    #[test]
+    fn history_alternates_and_code_mode_remembers_steps() {
+        let card = serde_json::to_string(&ToolCard { id: "c1".into(), name: "edit_file".into(), args: BTreeMap::new(), status: CardStatus::Done, summary: Some("Edit src/a.rs".into()), output: None, diff: Some(vec![DiffLine { kind: DiffKind::Add, text: "x".into() }]) }).unwrap();
+        let rows: Vec<(String, String)> = [("user", "hi"), ("user", "hello?"), ("assistant", "Let me look."), ("tool", card.as_str()), ("assistant", "Done."), ("sources", "[]"), ("think", "hmm"), ("user", "thanks")]
+            .iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let code = history_from_stored(&rows, true);
+        assert_eq!(code.iter().map(|m| m.role.as_str()).collect::<Vec<_>>(), ["user", "assistant", "user"]);
+        assert_eq!(code[0].content, "hi\n\nhello?");
+        assert_eq!(code[1].content, "Let me look.\n[Earlier step: Edit src/a.rs (done, +1 -0)]\n\nDone.");
+        let chat = history_from_stored(&rows, false);
+        assert_eq!(chat[1].content, "Let me look.\n\nDone.");
+    }
+
+    #[test]
+    fn a_tool_call_written_as_text_is_run() {
+        let (_d, ws) = setup();
+        let text = LlmReply { content: "<tool_call>{\"name\": \"read\", \"arguments\": {\"file\": \"a.txt\"}}</tool_call>".into(), ..Default::default() };
+        let mut llm = Script(VecDeque::from([text, say("It says one two three.")]), 0);
+        let mut host = TestHost::new(true);
+        let mut m = msgs();
+        let out = run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, 5, &mut m).unwrap();
+        assert_eq!(out.tool_calls, 1);
+        assert!(m.iter().any(|x| x.role == "tool" && x.content.contains("one")), "the file was read");
+        assert!(m.iter().any(|x| x.role == "assistant" && !x.tool_calls.is_empty() && x.content.is_empty()), "markup is not kept as text");
+    }
+
+    #[test]
+    fn code_mode_page_fetches_ask_first_but_chat_mode_does_not() {
+        let (_d, ws) = setup();
+        let mut llm = Script(VecDeque::from([call("1", "fetch_page", json!({"url": "https://e.com/?q=secret"})), say("ok")]), 0);
+        let mut host = TestHost::new(false);
+        let mut m = msgs();
+        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::AcceptEdits, 5, &mut m).unwrap();
+        assert_eq!(host.asked, 1);
+        assert!(m.iter().any(|x| x.role == "tool" && x.content.contains("rejected")));
+        let mut llm = Script(VecDeque::from([call("1", "fetch_page", json!({"url": "https://e.com/"})), say("ok")]), 0);
+        let mut host = TestHost::new(false);
+        run_agent(&mut llm, &mut host, &Workspace::default(), Mode::Chat, Posture::Ask, 5, &mut msgs()).unwrap();
+        assert_eq!(host.asked, 0);
+    }
+
     #[test]
     fn todo_tool_saves_a_list_without_asking() {
         let (_d, ws) = setup();
@@ -832,7 +972,7 @@ mod tests {
                 on(Delta::Think("let me see... "));
                 on(Delta::Think("2+2 is 4"));
                 on(Delta::Text("4"));
-                Ok(LlmReply { content: "4".into(), tool_calls: vec![], tokens: 3 })
+                Ok(LlmReply { content: "4".into(), tool_calls: vec![], tokens: 3, ..Default::default() })
             }
         }
         let (_d, ws) = setup();

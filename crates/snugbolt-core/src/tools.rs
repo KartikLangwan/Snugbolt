@@ -161,38 +161,169 @@ pub fn validate_call(mode: Mode, raw: &str) -> Result<ValidCall, ToolError> {
     validate_named(mode, name, &args)
 }
 
+/// Small models often use a near-miss name for a tool. These are mapped to the real tool, never to
+/// anything more powerful than what the name says.
+pub fn canonical_name(name: &str) -> &str {
+    let n = name.trim();
+    let l = n.to_ascii_lowercase().replace(['-', ' ', '.'], "_");
+    let mapped = match l.as_str() {
+        "search" | "websearch" | "web" | "google" | "google_search" | "internet_search" | "browser_search" | "search_web" | "duckduckgo" => "web_search",
+        "fetch" | "fetch_url" | "open_url" | "browse" | "read_url" | "open_page" | "visit" | "get_page" | "read_page" | "browser_open" => "fetch_page",
+        "calc" | "calculate" | "math" | "eval_math" | "compute" => "calculator",
+        "js" | "javascript" | "run_js" | "execute_code" | "code_interpreter" | "run_javascript" | "eval" => "run_code",
+        "bash" | "shell" | "terminal" | "exec" | "execute" | "execute_command" | "run_shell" | "cmd" | "powershell" => "run_command",
+        "cat" | "read" | "open_file" | "view_file" | "view" => "read_file",
+        "ls" | "list" | "list_files" | "list_directory" | "dir" => "list_dir",
+        "find_files" | "find" | "search_files" => "glob",
+        "search_text" | "search_code" | "ripgrep" | "rg" => "grep",
+        "edit" | "str_replace" | "replace_in_file" | "apply_edit" | "str_replace_editor" => "edit_file",
+        "write" | "create_file" | "save_file" | "new_file" => "write_file",
+        "todo_write" | "todowrite" | "tasks" | "plan" => "todo",
+        _ => return spec(n).map(|s| s.name).unwrap_or(n),
+    };
+    mapped
+}
+
+/// Other names models use for a parameter.
+fn aliases(param: &str) -> &'static [&'static str] {
+    match param {
+        "query" => &["q", "search", "search_query", "text", "keywords", "term", "question", "prompt", "input"],
+        "url" => &["link", "href", "website", "page", "uri", "address", "site"],
+        "expr" => &["expression", "input", "math", "formula", "equation", "calculation", "query"],
+        "code" => &["script", "source", "js", "javascript", "program", "input"],
+        "path" => &["file", "filepath", "file_path", "filename", "dir", "directory", "folder", "target", "name"],
+        "pattern" => &["glob", "query", "search", "regex", "text", "term", "needle"],
+        "old" => &["old_string", "old_str", "old_text", "search", "find", "original", "before"],
+        "new" => &["new_string", "new_str", "new_text", "replace", "replacement", "after"],
+        "content" => &["text", "contents", "data", "body", "file_text", "code"],
+        "items" => &["tasks", "todos", "list", "todo", "plan"],
+        "command" => &["cmd", "shell", "script", "bash", "line"],
+        _ => &[],
+    }
+}
+
+fn value_text(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        // A list of tasks or lines given as an array: one per line.
+        Value::Array(a) if a.iter().all(|x| x.is_string()) => Some(a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")),
+        _ => None,
+    }
+}
+
 /// Native tool call from the API: a name plus an arguments object (or a JSON string of one).
+/// Forgiving on purpose, so small models succeed: near-miss tool and parameter names are understood,
+/// numbers are accepted as text, extra arguments are ignored, and a one-parameter tool takes a lone
+/// value whatever its key. Paths, commands and URLs are still checked by the layers that use them.
 pub fn validate_named(mode: Mode, name: &str, args: &Value) -> Result<ValidCall, ToolError> {
-    let spec = spec(name).ok_or_else(|| ToolError::Unknown(name.into()))?;
+    let canonical = canonical_name(name);
+    let spec = spec(canonical).ok_or_else(|| ToolError::Unknown(name.into()))?;
     if !spec.modes.contains(&mode) {
         return Err(ToolError::WrongMode(name.into()));
     }
     let parsed;
     let args = match args {
         Value::String(s) => {
-            parsed = serde_json::from_str::<Value>(s).map_err(|_| ToolError::NotJson)?;
+            let t = s.trim();
+            parsed = match serde_json::from_str::<Value>(t) {
+                Ok(v) => v,
+                // A bare string for a one-parameter tool: `web_search("rust")`.
+                Err(_) if spec.params.len() == 1 && !t.is_empty() => json!({ spec.params[0]: t }),
+                Err(_) => return Err(ToolError::NotJson),
+            };
             &parsed
         }
+        Value::Null if spec.name == "list_dir" => { parsed = json!({"path": "."}); &parsed }
         other => other,
     };
     let obj = args.as_object().ok_or_else(|| ToolError::BadArg("arguments".into()))?;
-    if let Some(extra) = obj.keys().find(|k| !spec.params.contains(&k.as_str())) {
-        return Err(ToolError::BadArg(format!("unexpected '{extra}'")));
-    }
     let mut out = Vec::new();
     for p in spec.params {
-        let s = obj.get(*p).and_then(Value::as_str).ok_or_else(|| ToolError::BadArg((*p).into()))?;
+        let found = obj.get(*p).and_then(value_text)
+            .or_else(|| aliases(p).iter().find_map(|a| obj.get(*a).and_then(value_text)))
+            .or_else(|| if spec.params.len() == 1 && obj.len() == 1 { obj.values().next().and_then(value_text) } else { None })
+            .or_else(|| if spec.name == "list_dir" { Some(".".into()) } else { None });
+        let s = found.ok_or_else(|| ToolError::BadArg((*p).into()))?;
         // `new` (edit_file) and `content` (write_file) may legitimately be empty.
-        let may_be_empty = matches!((*p, spec.name), ("new", "edit_file") | ("content", "write_file"));
+        let may_be_empty = matches!((*p, spec.name), ("new", "edit_file") | ("content", "write_file") | ("path", "list_dir"));
         if s.trim().is_empty() && !may_be_empty {
             return Err(ToolError::BadArg((*p).into()));
         }
-        out.push(s.to_string());
+        out.push(s);
     }
-    if spec.name == "fetch_page" && !(out[0].starts_with("http://") || out[0].starts_with("https://")) {
-        return Err(ToolError::BadArg("url must start with http(s)://".into()));
+    if spec.name == "fetch_page" {
+        let u = out[0].trim().to_string();
+        // "example.com/page" is understood as https://example.com/page
+        out[0] = if u.starts_with("http://") || u.starts_with("https://") { u } else if !u.contains("://") && u.contains('.') && !u.contains(' ') { format!("https://{u}") } else { return Err(ToolError::BadArg("url must start with http(s)://".into())) };
     }
     Ok(ValidCall { name: spec.name, kind: spec.kind, args: out })
+}
+
+/// Tool calls written as text instead of the API's tool-call field (common with small models or chat
+/// templates without native tool support): `<tool_call>{json}</tool_call>`, `[TOOL_CALLS] [...]`, or a reply
+/// that is only a JSON object like `{"name": "...", "arguments": {...}}` (optionally in a ```json block).
+/// Returns the calls (name, arguments) and the text without them.
+pub fn parse_text_tool_calls(content: &str) -> (Vec<(String, Value)>, String) {
+    let mut calls = Vec::new();
+    let mut rest = content.to_string();
+    // <tool_call> ... </tool_call>  (Qwen, Hermes and many fine-tunes)
+    while let Some(i) = rest.find("<tool_call>") {
+        let after = &rest[i + 11..];
+        let end = after.find("</tool_call>").unwrap_or(after.len());
+        if let Some(c) = call_from_json(after[..end].trim()) { calls.extend(c); }
+        let cut_end = (i + 11 + end + if after[end..].starts_with("</tool_call>") { 12 } else { 0 }).min(rest.len());
+        rest.replace_range(i..cut_end, "");
+    }
+    // [TOOL_CALLS][...]  (Mistral)
+    if let Some(i) = rest.find("[TOOL_CALLS]") {
+        if let Some(c) = call_from_json(rest[i + 12..].trim()) { calls.extend(c); rest.truncate(i); }
+    }
+    if calls.is_empty() {
+        // The whole reply is one JSON call, maybe fenced.
+        let t = rest.trim();
+        let inner = t.strip_prefix("```json").or_else(|| t.strip_prefix("```")).and_then(|x| x.trim_end().strip_suffix("```")).unwrap_or(t).trim();
+        if inner.starts_with('{') || inner.starts_with('[') {
+            if let Some(c) = call_from_json(inner) { calls.extend(c); rest.clear(); }
+        }
+    }
+    (calls, rest.trim().to_string())
+}
+
+fn call_from_json(text: &str) -> Option<Vec<(String, Value)>> {
+    let v: Value = serde_json::from_str(text).ok().or_else(|| {
+        // Trailing chatter after the JSON: take the first balanced object or array.
+        let end = balanced_end(text)?;
+        serde_json::from_str(&text[..end]).ok()
+    })?;
+    let one = |o: &Value| -> Option<(String, Value)> {
+        let f = o.get("function").filter(|f| f.is_object()).unwrap_or(o);
+        let name = f.get("name").or_else(|| o.get("tool")).or_else(|| o.get("tool_name")).and_then(Value::as_str)?.to_string();
+        let args = f.get("arguments").or_else(|| f.get("parameters")).or_else(|| f.get("args")).or_else(|| f.get("input")).cloned().unwrap_or(Value::Object(Default::default()));
+        Some((name, args))
+    };
+    match &v {
+        Value::Array(a) => { let c: Vec<_> = a.iter().filter_map(one).collect(); (!c.is_empty()).then_some(c) }
+        Value::Object(_) => one(&v).map(|c| vec![c]),
+        _ => None,
+    }
+}
+
+fn balanced_end(s: &str) -> Option<usize> {
+    let (open, close) = match s.chars().next()? { '{' => ('{', '}'), '[' => ('[', ']'), _ => return None };
+    let (mut depth, mut in_str, mut esc) = (0i32, false, false);
+    for (i, c) in s.char_indices() {
+        if in_str { if esc { esc = false } else if c == '\\' { esc = true } else if c == '"' { in_str = false } continue; }
+        if c == '"' { in_str = true } else if c == open { depth += 1 } else if c == close { depth -= 1; if depth == 0 { return Some(i + 1); } }
+    }
+    None
+}
+
+/// Tool-call markup written as text is hidden from what the user sees and from stored history.
+pub fn strip_tool_markup(text: &str) -> String {
+    let (calls, rest) = parse_text_tool_calls(text);
+    if calls.is_empty() && !text.contains("<tool_call>") { text.to_string() } else { rest }
 }
 
 /// Check tool arguments against the common subset of JSON Schema that MCP servers use: the arguments must
@@ -297,9 +428,45 @@ mod tests {
         assert!(matches!(validate_call(Mode::Chat, r#"{"name":"rm_rf","arguments":{}}"#), Err(ToolError::Unknown(_))));
         assert!(matches!(validate_call(Mode::Chat, r#"{"name":"write_file","arguments":{"path":"a","content":"b"}}"#), Err(ToolError::WrongMode(_))));
         assert!(matches!(validate_call(Mode::Chat, r#"{"name":"web_search","arguments":{}}"#), Err(ToolError::BadArg(_))));
-        assert!(matches!(validate_call(Mode::Chat, r#"{"name":"web_search","arguments":{"query":"x","extra":"y"}}"#), Err(ToolError::BadArg(_))));
+        assert!(validate_call(Mode::Chat, r#"{"name":"web_search","arguments":{"query":"x","extra":"y"}}"#).is_ok(), "extra arguments are ignored");
         assert!(matches!(validate_call(Mode::Chat, r#"{"name":"web_search","arguments":{"query":"  "}}"#), Err(ToolError::BadArg(_))));
         assert!(matches!(validate_call(Mode::Chat, r#"{"name":"fetch_page","arguments":{"url":"file:///etc/passwd"}}"#), Err(ToolError::BadArg(_))));
+    }
+
+    #[test]
+    fn small_model_mistakes_are_understood() {
+        let c = validate_named(Mode::Chat, "search", &json!({"q": "delhi weather"})).unwrap();
+        assert_eq!((c.name, c.args[0].as_str()), ("web_search", "delhi weather"));
+        assert_eq!(validate_named(Mode::Chat, "calculator", &json!({"expression": 12})).unwrap().args[0], "12");
+        assert_eq!(validate_named(Mode::Chat, "web_search", &Value::String("rust news".into())).unwrap().args[0], "rust news");
+        assert_eq!(validate_named(Mode::Chat, "fetch_page", &json!({"link": "example.com/a"})).unwrap().args[0], "https://example.com/a");
+        assert_eq!(validate_named(Mode::Code, "cat", &json!({"file_path": "src/a.rs"})).unwrap().name, "read_file");
+        assert_eq!(validate_named(Mode::Code, "list_dir", &json!({})).unwrap().args[0], ".");
+        let e = validate_named(Mode::Code, "str_replace", &json!({"path": "a", "old_string": "x", "new_string": "y"})).unwrap();
+        assert_eq!((e.name, e.args.clone()), ("edit_file", vec!["a".to_string(), "x".into(), "y".into()]));
+        assert_eq!(validate_named(Mode::Code, "todo", &json!({"items": ["[ ] a", "[x] b"]})).unwrap().args[0], "[ ] a\n[x] b");
+        assert_eq!(validate_named(Mode::Code, "web_search", &json!({"anything": "one value"})).unwrap().args[0], "one value");
+        // still strict where it matters
+        assert!(validate_named(Mode::Chat, "bash", &json!({"cmd": "ls"})).is_err(), "no shell in chat mode, whatever the name");
+        assert!(validate_named(Mode::Chat, "fetch_page", &json!({"url": "file:///etc/passwd"})).is_err());
+        assert!(validate_named(Mode::Chat, "nope", &json!({})).is_err());
+    }
+
+    #[test]
+    fn tool_calls_written_as_text_are_found() {
+        let (c, rest) = parse_text_tool_calls("Let me check.\n<tool_call>\n{\"name\": \"web_search\", \"arguments\": {\"query\": \"x\"}}\n</tool_call>");
+        assert_eq!(c.len(), 1); assert_eq!(c[0].0, "web_search"); assert_eq!(rest, "Let me check.");
+        let (c, _) = parse_text_tool_calls("[TOOL_CALLS][{\"name\": \"calculator\", \"arguments\": {\"expr\": \"2+2\"}}]");
+        assert_eq!(c[0].0, "calculator");
+        let (c, rest) = parse_text_tool_calls("```json\n{\"name\": \"run_code\", \"parameters\": {\"code\": \"1\"}}\n```");
+        assert_eq!((c[0].0.as_str(), rest.as_str()), ("run_code", ""));
+        let (c, _) = parse_text_tool_calls("{\"function\": {\"name\": \"web_search\", \"arguments\": \"{\\\"query\\\": \\\"a\\\"}\"}} thanks");
+        assert_eq!(c[0].0, "web_search");
+        // ordinary answers are left alone
+        let (c, rest) = parse_text_tool_calls("Here is JSON you asked for: {\"name\": \"Bob\"}");
+        assert!(c.is_empty()); assert!(rest.contains("Bob"));
+        assert_eq!(strip_tool_markup("Hi <tool_call>{\"name\":\"x\",\"arguments\":{}}</tool_call>"), "Hi");
+        assert_eq!(strip_tool_markup("plain"), "plain");
     }
 
     #[test]
