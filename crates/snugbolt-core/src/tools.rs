@@ -2,9 +2,12 @@
 //! The model decides little; Rust checks everything.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
+/// Chat answers use at most this many tool calls in total.
 pub const MAX_TOOL_CALLS_PER_MESSAGE: usize = 3;
+/// Code mode may take many small steps (read, edit, run tests, fix...).
+pub const MAX_STEPS_CODE: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -20,6 +23,28 @@ impl Mode {
             Mode::Code => "Code",
         }
     }
+    pub fn max_steps(&self) -> usize {
+        match self {
+            Mode::Chat => MAX_TOOL_CALLS_PER_MESSAGE,
+            Mode::Code => MAX_STEPS_CODE,
+        }
+    }
+}
+
+/// What a tool does to the outside world. Drives the permission decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolKind {
+    /// Reads inside the workspace. Always allowed.
+    Read,
+    /// Reads the web. Allowed (no side effects on the PC).
+    Net,
+    /// Changes files.
+    Write,
+    /// Runs a command.
+    Exec,
+    /// Pure computation.
+    Pure,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -27,20 +52,49 @@ pub struct ToolSpec {
     pub name: &'static str,
     pub params: &'static [&'static str],
     pub help: &'static str,
+    pub kind: ToolKind,
     pub modes: &'static [Mode],
 }
 
-const TOOLS: &[ToolSpec] = &[
-    ToolSpec { name: "web_search", params: &["query"], help: "find current info on the web", modes: &[Mode::Chat] },
-    ToolSpec { name: "fetch_page", params: &["url"], help: "read one web page", modes: &[Mode::Chat] },
-    ToolSpec { name: "calculator", params: &["expr"], help: "do math", modes: &[Mode::Chat, Mode::Code] },
-    ToolSpec { name: "read_file", params: &["path"], help: "read a file", modes: &[Mode::Code] },
-    ToolSpec { name: "list_dir", params: &["path"], help: "list a folder", modes: &[Mode::Code] },
-    ToolSpec { name: "write_file", params: &["path", "content"], help: "write a file (user approves)", modes: &[Mode::Code] },
+const BOTH: &[Mode] = &[Mode::Chat, Mode::Code];
+const CODE: &[Mode] = &[Mode::Code];
+const CHAT: &[Mode] = &[Mode::Chat];
+
+pub const TOOLS: &[ToolSpec] = &[
+    ToolSpec { name: "web_search", params: &["query"], help: "find current info on the web", kind: ToolKind::Net, modes: BOTH },
+    ToolSpec { name: "fetch_page", params: &["url"], help: "read one web page", kind: ToolKind::Net, modes: BOTH },
+    ToolSpec { name: "calculator", params: &["expr"], help: "do math", kind: ToolKind::Pure, modes: CHAT },
+    ToolSpec { name: "read_file", params: &["path"], help: "read a file", kind: ToolKind::Read, modes: CODE },
+    ToolSpec { name: "list_dir", params: &["path"], help: "list a folder", kind: ToolKind::Read, modes: CODE },
+    ToolSpec { name: "glob", params: &["pattern"], help: "find files by name, e.g. src/**/*.rs", kind: ToolKind::Read, modes: CODE },
+    ToolSpec { name: "grep", params: &["pattern"], help: "search text in all files", kind: ToolKind::Read, modes: CODE },
+    ToolSpec { name: "edit_file", params: &["path", "old", "new"], help: "replace one exact text snippet in a file", kind: ToolKind::Write, modes: CODE },
+    ToolSpec { name: "write_file", params: &["path", "content"], help: "create or overwrite a file", kind: ToolKind::Write, modes: CODE },
+    ToolSpec { name: "run_command", params: &["command"], help: "run a shell command in the workspace", kind: ToolKind::Exec, modes: CODE },
 ];
 
 pub fn tools_for_mode(mode: Mode) -> impl Iterator<Item = &'static ToolSpec> {
     TOOLS.iter().filter(move |t| t.modes.contains(&mode))
+}
+
+pub fn spec(name: &str) -> Option<&'static ToolSpec> {
+    TOOLS.iter().find(|t| t.name == name)
+}
+
+/// OpenAI-style `tools` array for llama-server's native tool calling (`--jinja`).
+/// Only the active mode's tools are sent, and every parameter is a plain string.
+pub fn openai_tools(mode: Mode) -> Value {
+    Value::Array(
+        tools_for_mode(mode)
+            .map(|t| {
+                let props: serde_json::Map<String, Value> = t.params.iter().map(|p| ((*p).to_string(), json!({"type": "string"}))).collect();
+                json!({"type": "function", "function": {
+                    "name": t.name, "description": t.help,
+                    "parameters": {"type": "object", "properties": props, "required": t.params}
+                }})
+            })
+            .collect(),
+    )
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -60,27 +114,43 @@ pub enum ToolError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidCall {
     pub name: &'static str,
+    pub kind: ToolKind,
     /// Arguments in declared order, all strings.
     pub args: Vec<String>,
 }
 
-/// Validate one call. `raw` looks like `{"name":"web_search","arguments":{"query":"..."}}`.
-/// Extra arguments are rejected, missing or non-string ones too.
+/// Router-style call: `{"name":"web_search","arguments":{"query":"..."}}`.
 pub fn validate_call(mode: Mode, raw: &str) -> Result<ValidCall, ToolError> {
     let v: Value = serde_json::from_str(raw).map_err(|_| ToolError::NotJson)?;
     let name = v.get("name").and_then(Value::as_str).ok_or_else(|| ToolError::BadArg("name".into()))?;
-    let spec = TOOLS.iter().find(|t| t.name == name).ok_or_else(|| ToolError::Unknown(name.into()))?;
+    let args = v.get("arguments").cloned().unwrap_or(Value::Null);
+    validate_named(mode, name, &args)
+}
+
+/// Native tool call from the API: a name plus an arguments object (or a JSON string of one).
+pub fn validate_named(mode: Mode, name: &str, args: &Value) -> Result<ValidCall, ToolError> {
+    let spec = spec(name).ok_or_else(|| ToolError::Unknown(name.into()))?;
     if !spec.modes.contains(&mode) {
         return Err(ToolError::WrongMode(name.into()));
     }
-    let args = v.get("arguments").and_then(Value::as_object).ok_or_else(|| ToolError::BadArg("arguments".into()))?;
-    if let Some(extra) = args.keys().find(|k| !spec.params.contains(&k.as_str())) {
+    let parsed;
+    let args = match args {
+        Value::String(s) => {
+            parsed = serde_json::from_str::<Value>(s).map_err(|_| ToolError::NotJson)?;
+            &parsed
+        }
+        other => other,
+    };
+    let obj = args.as_object().ok_or_else(|| ToolError::BadArg("arguments".into()))?;
+    if let Some(extra) = obj.keys().find(|k| !spec.params.contains(&k.as_str())) {
         return Err(ToolError::BadArg(format!("unexpected '{extra}'")));
     }
     let mut out = Vec::new();
     for p in spec.params {
-        let s = args.get(*p).and_then(Value::as_str).ok_or_else(|| ToolError::BadArg((*p).into()))?;
-        if s.trim().is_empty() {
+        let s = obj.get(*p).and_then(Value::as_str).ok_or_else(|| ToolError::BadArg((*p).into()))?;
+        // `new` (edit_file) and `content` (write_file) may legitimately be empty.
+        let may_be_empty = matches!((*p, spec.name), ("new", "edit_file") | ("content", "write_file"));
+        if s.trim().is_empty() && !may_be_empty {
             return Err(ToolError::BadArg((*p).into()));
         }
         out.push(s.to_string());
@@ -88,10 +158,9 @@ pub fn validate_call(mode: Mode, raw: &str) -> Result<ValidCall, ToolError> {
     if spec.name == "fetch_page" && !(out[0].starts_with("http://") || out[0].starts_with("https://")) {
         return Err(ToolError::BadArg("url must start with http(s)://".into()));
     }
-    Ok(ValidCall { name: spec.name, args: out })
+    Ok(ValidCall { name: spec.name, kind: spec.kind, args: out })
 }
 
-/// Enforce the per-message cap before running anything.
 pub fn check_call_budget(already_made: usize) -> Result<(), ToolError> {
     if already_made >= MAX_TOOL_CALLS_PER_MESSAGE {
         Err(ToolError::TooMany)
@@ -109,6 +178,7 @@ mod tests {
         let c = validate_call(Mode::Chat, r#"{"name":"web_search","arguments":{"query":"rust stable version"}}"#).unwrap();
         assert_eq!(c.name, "web_search");
         assert_eq!(c.args, vec!["rust stable version"]);
+        assert_eq!(c.kind, ToolKind::Net);
     }
 
     #[test]
@@ -123,13 +193,31 @@ mod tests {
     }
 
     #[test]
-    fn code_mode_allows_file_tools() {
+    fn code_mode_allows_file_tools_and_empty_replacement() {
         assert!(validate_call(Mode::Code, r#"{"name":"read_file","arguments":{"path":"src/main.rs"}}"#).is_ok());
+        let c = validate_named(Mode::Code, "edit_file", &json!({"path":"a.txt","old":"x","new":""})).unwrap();
+        assert_eq!(c.kind, ToolKind::Write);
+        assert!(validate_named(Mode::Code, "edit_file", &json!({"path":"a.txt","old":"","new":"y"})).is_err(), "old must not be empty");
+    }
+
+    #[test]
+    fn native_args_may_be_a_json_string() {
+        let c = validate_named(Mode::Code, "run_command", &Value::String(r#"{"command":"cargo test"}"#.into())).unwrap();
+        assert_eq!(c.args, vec!["cargo test"]);
+        assert_eq!(c.kind, ToolKind::Exec);
     }
 
     #[test]
     fn call_budget_is_three() {
         assert!(check_call_budget(2).is_ok());
         assert_eq!(check_call_budget(3).unwrap_err(), ToolError::TooMany);
+    }
+
+    #[test]
+    fn openai_schema_only_has_active_mode_tools() {
+        let chat = openai_tools(Mode::Chat).to_string();
+        assert!(chat.contains("web_search") && !chat.contains("edit_file"));
+        let code = openai_tools(Mode::Code).to_string();
+        assert!(code.contains("edit_file") && code.contains("run_command") && !code.contains("calculator"));
     }
 }

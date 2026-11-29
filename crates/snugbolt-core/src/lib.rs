@@ -1,12 +1,15 @@
 //! Snugbolt core. Pure Rust, no UI, no network, no Tauri.
 //! Everything here is unit-testable on any OS and is reused by a future phone shell.
 
+pub mod agent;
 pub mod fit;
 pub mod paths;
+pub mod permissions;
 pub mod prompt;
 pub mod search;
 pub mod store;
 pub mod tools;
+pub mod workspace;
 
 /// Product constants. Single place to rename the app.
 pub const APP_NAME: &str = "Snugbolt";

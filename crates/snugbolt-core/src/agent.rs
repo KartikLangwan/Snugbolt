@@ -1,0 +1,497 @@
+//! The agent harness loop. The model proposes tool calls; Rust validates them, plans edits with a
+//! diff, asks the user when the permission posture says so, executes, trims the result, and feeds
+//! it back. No network and no process code here: those come in through the `Llm` and `Host` traits.
+
+use crate::permissions::{decide, Decision, Posture};
+use crate::tools::{openai_tools, validate_named, Mode, ToolKind, ValidCall, MAX_TOOL_CALLS_PER_MESSAGE};
+use crate::workspace::{DiffKind, DiffLine, Workspace, WritePlan};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+pub const RESULT_MAX_CHARS: usize = 6000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCallReq {
+    pub id: String,
+    pub name: String,
+    pub args: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatMsg {
+    /// system | user | assistant | tool
+    pub role: String,
+    pub content: String,
+    #[serde(default)]
+    pub tool_calls: Vec<ToolCallReq>,
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
+}
+
+impl ChatMsg {
+    pub fn new(role: &str, content: &str) -> Self {
+        Self { role: role.into(), content: content.into(), tool_calls: vec![], tool_call_id: None }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LlmReply {
+    pub content: String,
+    pub tool_calls: Vec<ToolCallReq>,
+    pub tokens: u32,
+}
+
+pub trait Llm {
+    /// `tools` is `None` when the model must answer in plain text.
+    fn complete(&mut self, msgs: &[ChatMsg], tools: Option<&Value>, on_token: &mut dyn FnMut(&str)) -> Result<LlmReply, String>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardStatus {
+    PendingApproval,
+    Running,
+    Done,
+    Rejected,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCard {
+    pub id: String,
+    pub name: String,
+    pub args: BTreeMap<String, String>,
+    pub status: CardStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<Vec<DiffLine>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StreamEvent {
+    Token { text: String },
+    Tool { card: ToolCard },
+    Done { tokens: u32, tps: f32, ms: u64 },
+    Error { message: String },
+}
+
+pub trait Host {
+    fn emit(&mut self, ev: &StreamEvent);
+    /// Blocks until the user decides. `card` carries the diff or command.
+    fn approve(&mut self, card: &ToolCard) -> bool;
+    fn cancelled(&self) -> bool;
+    fn run_command(&mut self, command: &str) -> Result<String, String>;
+    fn web_search(&mut self, query: &str) -> Result<String, String>;
+    fn fetch_page(&mut self, url: &str) -> Result<String, String>;
+}
+
+#[derive(Debug, Default)]
+pub struct Outcome {
+    pub final_text: String,
+    pub tool_calls: usize,
+    pub tokens: u32,
+    pub cancelled: bool,
+}
+
+pub fn truncate_for_context(s: &str) -> String {
+    if s.chars().count() <= RESULT_MAX_CHARS {
+        return s.to_string();
+    }
+    let head: String = s.chars().take(RESULT_MAX_CHARS).collect();
+    format!("{head}\n[output cut at {RESULT_MAX_CHARS} characters]")
+}
+
+fn card_for(id: &str, call: &ValidCall) -> ToolCard {
+    let args: BTreeMap<String, String> = crate::tools::spec(call.name)
+        .map(|s| s.params.iter().zip(call.args.iter()).map(|(k, v)| ((*k).to_string(), v.clone())).collect())
+        .unwrap_or_default();
+    ToolCard { id: id.into(), name: call.name.into(), args, status: CardStatus::Running, summary: None, output: None, diff: None }
+}
+
+fn summary_for(call: &ValidCall) -> String {
+    let a0 = call.args.first().map(String::as_str).unwrap_or("");
+    match call.name {
+        "read_file" => format!("Read {a0}"),
+        "list_dir" => format!("List {a0}"),
+        "glob" => format!("Find files {a0}"),
+        "grep" => format!("Search for \"{a0}\""),
+        "edit_file" => format!("Edit {a0}"),
+        "write_file" => format!("Write {a0}"),
+        "run_command" => format!("Run {a0}"),
+        "web_search" => format!("Search the web: {a0}"),
+        "fetch_page" => format!("Read page {a0}"),
+        "calculator" => format!("Calculate {a0}"),
+        other => other.to_string(),
+    }
+}
+
+pub fn run_agent(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mode: Mode, posture: Posture, msgs: &mut Vec<ChatMsg>) -> Result<Outcome, String> {
+    let mut out = Outcome::default();
+    let max_steps = mode.max_steps();
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut invalid_streak = 0usize;
+    let tools = openai_tools(mode);
+    let mut steps = 0usize;
+
+    loop {
+        if host.cancelled() {
+            out.cancelled = true;
+            return Ok(out);
+        }
+        let force_text = steps >= max_steps || invalid_streak >= 2;
+        let reply = {
+            let mut on_token = |t: &str| host.emit(&StreamEvent::Token { text: t.to_string() });
+            llm.complete(msgs, if force_text { None } else { Some(&tools) }, &mut on_token)?
+        };
+        out.tokens += reply.tokens;
+        msgs.push(ChatMsg { role: "assistant".into(), content: reply.content.clone(), tool_calls: reply.tool_calls.clone(), tool_call_id: None });
+
+        if reply.tool_calls.is_empty() || force_text {
+            out.final_text = reply.content;
+            return Ok(out);
+        }
+        steps += 1;
+
+        for (i, req) in reply.tool_calls.iter().enumerate() {
+            if host.cancelled() {
+                out.cancelled = true;
+                return Ok(out);
+            }
+            let result = if i >= MAX_TOOL_CALLS_PER_MESSAGE {
+                "Skipped: too many tool calls in one message. Make fewer calls per step.".to_string()
+            } else {
+                out.tool_calls += 1;
+                match validate_named(mode, &req.name, &req.args) {
+                    Err(e) => {
+                        invalid_streak += 1;
+                        let mut card = ToolCard { id: req.id.clone(), name: req.name.clone(), args: BTreeMap::new(), status: CardStatus::Error, summary: Some(format!("Invalid call to {}", req.name)), output: Some(e.to_string()), diff: None };
+                        card.args.insert("error".into(), e.to_string());
+                        host.emit(&StreamEvent::Tool { card });
+                        format!("Invalid tool call: {e}. Fix the arguments and try again.")
+                    }
+                    Ok(call) => {
+                        invalid_streak = 0;
+                        let key = format!("{}:{:?}", call.name, call.args);
+                        let n = seen.entry(key).or_insert(0);
+                        *n += 1;
+                        if *n > 2 {
+                            "You already did this exact step. Try something different, or answer now.".to_string()
+                        } else {
+                            execute_call(host, ws, posture, &req.id, &call)
+                        }
+                    }
+                }
+            };
+            msgs.push(ChatMsg { role: "tool".into(), content: truncate_for_context(&result), tool_calls: vec![], tool_call_id: Some(req.id.clone()) });
+        }
+    }
+}
+
+fn execute_call(host: &mut dyn Host, ws: &Workspace, posture: Posture, id: &str, call: &ValidCall) -> String {
+    let mut card = card_for(id, call);
+    card.summary = Some(summary_for(call));
+
+    // Plan writes first so the user can see the diff before deciding.
+    let mut plan: Option<WritePlan> = None;
+    if call.kind == ToolKind::Write {
+        let planned = if call.name == "edit_file" { ws.plan_edit(&call.args[0], &call.args[1], &call.args[2]) } else { ws.plan_write(&call.args[0], &call.args[1]) };
+        match planned {
+            Ok(p) => {
+                card.diff = Some(p.diff.clone());
+                plan = Some(p);
+            }
+            Err(e) => return fail(host, card, e.to_string()),
+        }
+    }
+
+    let command = if call.kind == ToolKind::Exec { Some(call.args[0].as_str()) } else { None };
+    match decide(posture, call.kind, command) {
+        Decision::Deny(reason) => {
+            card.status = CardStatus::Rejected;
+            card.output = Some(reason.clone());
+            host.emit(&StreamEvent::Tool { card });
+            return format!("Denied: {reason}");
+        }
+        Decision::Ask => {
+            card.status = CardStatus::PendingApproval;
+            host.emit(&StreamEvent::Tool { card: card.clone() });
+            if !host.approve(&card) {
+                card.status = CardStatus::Rejected;
+                card.output = Some("Rejected by you.".into());
+                host.emit(&StreamEvent::Tool { card });
+                return "The user rejected this action. Do not retry it; ask what they want instead.".to_string();
+            }
+        }
+        Decision::Allow => {}
+    }
+    card.status = CardStatus::Running;
+    host.emit(&StreamEvent::Tool { card: card.clone() });
+
+    let result: Result<String, String> = match call.name {
+        "read_file" => ws.read_file(&call.args[0]).map(|(t, cut)| if cut { format!("{t}\n[file cut]") } else { t }).map_err(|e| e.to_string()),
+        "list_dir" => ws.list_dir(&call.args[0]).map(|v| v.into_iter().map(|e| if e.is_dir { format!("{}/", e.name) } else { e.name }).collect::<Vec<_>>().join("\n")).map_err(|e| e.to_string()),
+        "glob" => Ok(ws.glob(&call.args[0]).join("\n")),
+        "grep" => Ok(ws.grep(&call.args[0]).join("\n")),
+        "edit_file" | "write_file" => {
+            let p = plan.as_ref().expect("planned above");
+            ws.apply(p).map(|_| format!("Done: {} (+{} -{})", p.display, p.added, p.removed)).map_err(|e| e.to_string())
+        }
+        "run_command" => host.run_command(&call.args[0]),
+        "web_search" => host.web_search(&call.args[0]),
+        "fetch_page" => host.fetch_page(&call.args[0]),
+        "calculator" => eval_expr(&call.args[0]).map(|v| v.to_string()),
+        other => Err(format!("tool not implemented: {other}")),
+    };
+    match result {
+        Ok(text) => {
+            card.status = CardStatus::Done;
+            card.output = Some(truncate_for_context(&text));
+            host.emit(&StreamEvent::Tool { card });
+            if text.is_empty() { "(no output)".into() } else { text }
+        }
+        Err(e) => fail(host, card, e),
+    }
+}
+
+fn fail(host: &mut dyn Host, mut card: ToolCard, msg: String) -> String {
+    card.status = CardStatus::Error;
+    card.output = Some(msg.clone());
+    host.emit(&StreamEvent::Tool { card });
+    format!("Error: {msg}")
+}
+
+/// Small exact calculator: + - * / ^ and parentheses. No variables, no functions.
+pub fn eval_expr(s: &str) -> Result<f64, String> {
+    struct P<'a> { b: &'a [u8], i: usize }
+    impl P<'_> {
+        fn ws(&mut self) { while self.i < self.b.len() && self.b[self.i] == b' ' { self.i += 1; } }
+        fn peek(&mut self) -> Option<u8> { self.ws(); self.b.get(self.i).copied() }
+        fn expr(&mut self) -> Result<f64, String> {
+            let mut v = self.term()?;
+            while let Some(c) = self.peek() {
+                if c == b'+' { self.i += 1; v += self.term()?; } else if c == b'-' { self.i += 1; v -= self.term()?; } else { break; }
+            }
+            Ok(v)
+        }
+        fn term(&mut self) -> Result<f64, String> {
+            let mut v = self.pow()?;
+            while let Some(c) = self.peek() {
+                if c == b'*' { self.i += 1; v *= self.pow()?; }
+                else if c == b'/' { self.i += 1; let d = self.pow()?; if d == 0.0 { return Err("division by zero".into()); } v /= d; }
+                else { break; }
+            }
+            Ok(v)
+        }
+        fn pow(&mut self) -> Result<f64, String> {
+            let base = self.unary()?;
+            if self.peek() == Some(b'^') { self.i += 1; let e = self.pow()?; return Ok(base.powf(e)); }
+            Ok(base)
+        }
+        fn unary(&mut self) -> Result<f64, String> {
+            match self.peek() {
+                Some(b'-') => { self.i += 1; Ok(-self.unary()?) }
+                Some(b'(') => { self.i += 1; let v = self.expr()?; if self.peek() != Some(b')') { return Err("missing )".into()); } self.i += 1; Ok(v) }
+                Some(c) if c.is_ascii_digit() || c == b'.' => {
+                    let st = self.i;
+                    while self.i < self.b.len() && (self.b[self.i].is_ascii_digit() || self.b[self.i] == b'.') { self.i += 1; }
+                    std::str::from_utf8(&self.b[st..self.i]).unwrap().parse::<f64>().map_err(|_| "bad number".to_string())
+                }
+                _ => Err("unexpected character in expression".into()),
+            }
+        }
+    }
+    let mut p = P { b: s.as_bytes(), i: 0 };
+    let v = p.expr()?;
+    if p.peek().is_some() { return Err("unexpected trailing characters".into()); }
+    if v.is_finite() { Ok(v) } else { Err("result is not a finite number".into()) }
+}
+
+/// Used by the UI to show how many lines an edit changed.
+pub fn diff_counts(d: &[DiffLine]) -> (usize, usize) {
+    (d.iter().filter(|l| l.kind == DiffKind::Add).count(), d.iter().filter(|l| l.kind == DiffKind::Del).count())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::collections::VecDeque;
+    use std::fs;
+
+    struct Script(VecDeque<LlmReply>, usize);
+    impl Llm for Script {
+        fn complete(&mut self, _m: &[ChatMsg], tools: Option<&Value>, on_token: &mut dyn FnMut(&str)) -> Result<LlmReply, String> {
+            self.1 += 1;
+            // When tools are withheld, always answer in plain text.
+            let mut r = if tools.is_none() { LlmReply { content: "final".into(), ..Default::default() } } else { self.0.pop_front().ok_or("script ended")? };
+            if tools.is_none() { r.tool_calls.clear(); }
+            on_token(&r.content);
+            Ok(r)
+        }
+    }
+    fn call(id: &str, name: &str, args: Value) -> LlmReply {
+        LlmReply { content: String::new(), tool_calls: vec![ToolCallReq { id: id.into(), name: name.into(), args }], tokens: 1 }
+    }
+    fn say(t: &str) -> LlmReply { LlmReply { content: t.into(), tool_calls: vec![], tokens: 1 } }
+
+    struct TestHost { approve: bool, asked: usize, ran: Vec<String>, events: Vec<StreamEvent> }
+    impl TestHost { fn new(approve: bool) -> Self { Self { approve, asked: 0, ran: vec![], events: vec![] } } }
+    impl Host for TestHost {
+        fn emit(&mut self, ev: &StreamEvent) { self.events.push(ev.clone()); }
+        fn approve(&mut self, _c: &ToolCard) -> bool { self.asked += 1; self.approve }
+        fn cancelled(&self) -> bool { false }
+        fn run_command(&mut self, c: &str) -> Result<String, String> { self.ran.push(c.into()); Ok("ok".into()) }
+        fn web_search(&mut self, q: &str) -> Result<String, String> { Ok(format!("results for {q}")) }
+        fn fetch_page(&mut self, _u: &str) -> Result<String, String> { Ok("page".into()) }
+    }
+
+    fn setup() -> (tempfile::TempDir, Workspace) {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        let w = Workspace::new(vec![d.path().to_path_buf()]);
+        (d, w)
+    }
+    fn msgs() -> Vec<ChatMsg> { vec![ChatMsg::new("system", "s"), ChatMsg::new("user", "go")] }
+    fn last_tool(m: &[ChatMsg]) -> String { m.iter().rev().find(|x| x.role == "tool").map(|x| x.content.clone()).unwrap_or_default() }
+
+    #[test]
+    fn read_runs_without_approval_then_answers() {
+        let (_d, ws) = setup();
+        let mut llm = Script(VecDeque::from([call("1", "read_file", json!({"path":"a.txt"})), say("done")]), 0);
+        let mut host = TestHost::new(false);
+        let mut m = msgs();
+        let o = run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, &mut m).unwrap();
+        assert_eq!(o.final_text, "done");
+        assert_eq!(host.asked, 0);
+        assert!(last_tool(&m).contains("two"));
+    }
+
+    #[test]
+    fn ask_posture_edit_rejected_leaves_file_alone() {
+        let (d, ws) = setup();
+        let mut llm = Script(VecDeque::from([call("1", "edit_file", json!({"path":"a.txt","old":"two","new":"2"})), say("ok")]), 0);
+        let mut host = TestHost::new(false);
+        let mut m = msgs();
+        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, &mut m).unwrap();
+        assert_eq!(host.asked, 1);
+        assert_eq!(fs::read_to_string(d.path().join("a.txt")).unwrap(), "one\ntwo\nthree\n");
+        assert!(last_tool(&m).contains("rejected"));
+    }
+
+    #[test]
+    fn ask_posture_edit_approved_changes_file_and_card_has_diff() {
+        let (d, ws) = setup();
+        let mut llm = Script(VecDeque::from([call("1", "edit_file", json!({"path":"a.txt","old":"two","new":"2"})), say("ok")]), 0);
+        let mut host = TestHost::new(true);
+        let mut m = msgs();
+        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, &mut m).unwrap();
+        assert_eq!(fs::read_to_string(d.path().join("a.txt")).unwrap(), "one\n2\nthree\n");
+        let pending = host.events.iter().find_map(|e| match e { StreamEvent::Tool { card } if card.status == CardStatus::PendingApproval => Some(card.clone()), _ => None }).unwrap();
+        assert_eq!(diff_counts(pending.diff.as_ref().unwrap()), (1, 1));
+    }
+
+    #[test]
+    fn plan_posture_denies_writes_and_commands() {
+        let (d, ws) = setup();
+        let mut llm = Script(VecDeque::from([call("1", "write_file", json!({"path":"b.txt","content":"x"})), call("2", "run_command", json!({"command":"ls"})), say("ok")]), 0);
+        let mut host = TestHost::new(true);
+        let mut m = msgs();
+        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Plan, &mut m).unwrap();
+        assert!(!d.path().join("b.txt").exists());
+        assert!(host.ran.is_empty());
+        assert_eq!(host.asked, 0);
+    }
+
+    #[test]
+    fn accept_edits_writes_without_asking_but_commands_still_ask() {
+        let (d, ws) = setup();
+        let mut llm = Script(VecDeque::from([call("1", "write_file", json!({"path":"b.txt","content":"x"})), call("2", "run_command", json!({"command":"cargo build"})), say("ok")]), 0);
+        let mut host = TestHost::new(true);
+        let mut m = msgs();
+        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::AcceptEdits, &mut m).unwrap();
+        assert!(d.path().join("b.txt").exists());
+        assert_eq!(host.asked, 1, "only the command asked");
+        assert_eq!(host.ran, vec!["cargo build"]);
+    }
+
+    #[test]
+    fn blocked_command_never_reaches_the_host_even_in_full_access() {
+        let (_d, ws) = setup();
+        let mut llm = Script(VecDeque::from([call("1", "run_command", json!({"command":"rm -rf /"})), say("ok")]), 0);
+        let mut host = TestHost::new(true);
+        let mut m = msgs();
+        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Full, &mut m).unwrap();
+        assert!(host.ran.is_empty());
+        assert!(last_tool(&m).starts_with("Denied"));
+    }
+
+    #[test]
+    fn path_escape_is_an_error_result_not_a_crash() {
+        let (_d, ws) = setup();
+        let mut llm = Script(VecDeque::from([call("1", "read_file", json!({"path":"../../etc/passwd"})), say("ok")]), 0);
+        let mut host = TestHost::new(true);
+        let mut m = msgs();
+        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Full, &mut m).unwrap();
+        assert!(last_tool(&m).contains("outside the workspace"));
+    }
+
+    #[test]
+    fn invalid_call_gets_feedback_and_the_loop_recovers() {
+        let (_d, ws) = setup();
+        let mut llm = Script(VecDeque::from([call("1", "rm_rf", json!({})), call("2", "read_file", json!({"path":"a.txt"})), say("fine")]), 0);
+        let mut host = TestHost::new(true);
+        let mut m = msgs();
+        let o = run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, &mut m).unwrap();
+        assert_eq!(o.final_text, "fine");
+        assert!(m.iter().any(|x| x.role == "tool" && x.content.starts_with("Invalid tool call")));
+    }
+
+    #[test]
+    fn two_invalid_calls_in_a_row_force_a_plain_answer() {
+        let (_d, ws) = setup();
+        let mut llm = Script(VecDeque::from([call("1", "nope", json!({})), call("2", "nope2", json!({}))]), 0);
+        let mut host = TestHost::new(true);
+        let mut m = msgs();
+        let o = run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, &mut m).unwrap();
+        assert_eq!(o.final_text, "final");
+    }
+
+    #[test]
+    fn step_limit_forces_a_final_text_answer() {
+        let (_d, ws) = setup();
+        let many: VecDeque<LlmReply> = (0..50).map(|i| call(&i.to_string(), "list_dir", json!({"path": format!("d{i}")}))).collect();
+        let mut llm = Script(many, 0);
+        let mut host = TestHost::new(true);
+        let mut m = msgs();
+        let o = run_agent(&mut llm, &mut host, &ws, Mode::Chat, Posture::Ask, &mut m).unwrap();
+        assert_eq!(o.final_text, "final");
+        assert!(llm.1 <= Mode::Chat.max_steps() + 2);
+    }
+
+    #[test]
+    fn repeating_the_same_call_is_stopped() {
+        let (_d, ws) = setup();
+        let rep: VecDeque<LlmReply> = (0..4).map(|i| call(&i.to_string(), "read_file", json!({"path":"a.txt"}))).chain([say("ok")]).collect();
+        let mut llm = Script(rep, 0);
+        let mut host = TestHost::new(true);
+        let mut m = msgs();
+        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, &mut m).unwrap();
+        assert!(m.iter().any(|x| x.content.contains("already did this")));
+    }
+
+    #[test]
+    fn calculator_works_and_rejects_garbage() {
+        assert_eq!(eval_expr("2 + 3 * 4").unwrap(), 14.0);
+        assert_eq!(eval_expr("(2+3)*4").unwrap(), 20.0);
+        assert_eq!(eval_expr("2^3^2").unwrap(), 512.0);
+        assert_eq!(eval_expr("-3 + 5").unwrap(), 2.0);
+        assert!(eval_expr("1/0").is_err());
+        assert!(eval_expr("system(1)").is_err());
+        assert!(eval_expr("2 +").is_err());
+    }
+}
