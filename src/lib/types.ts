@@ -5,7 +5,7 @@ export type Posture = "plan" | "ask" | "accept_edits" | "full";
 
 export interface Hardware { cpu_name: string; cpu_threads: number; ram_mb: number; gpu_name: string | null; vram_mb: number }
 export interface EngineStatus { installed: boolean; version: string | null; running: boolean; model: string | null; loading: boolean; load_ms: number }
-export interface LocalModel { id: string; path: string; size_bytes: number; external: boolean }
+export interface LocalModel { id: string; path: string; size_bytes: number; external: boolean; vision?: boolean }
 export interface HfModel { id: string; downloads: number; likes: number; updated: string }
 export interface HfFile { name: string; size_bytes: number }
 export interface DownloadEvent { id: string; done: number; total: number; state: "running" | "done" | "error" | "cancelled"; error?: string | null }
@@ -70,6 +70,7 @@ export interface RecFile { name: string; size: number }
 export interface RecPick {
   repo: string; label: string; note: string; role: "fast" | "general" | "quality" | "code" | "vision";
   file: string; size_bytes: number; mmproj: RecFile | null; fit: "gpu" | "tight" | "partial" | "too_big";
+  moe: boolean; rank: number; total_b: number; active_b: number; est_tps: number | null;
 }
 export interface RecommendResult { picks: RecPick[]; default_repo: string | null; hardware: Hardware }
 export interface Bench { gen_tps: number; prompt_tps: number; gen_tokens: number }

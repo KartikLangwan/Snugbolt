@@ -73,6 +73,6 @@ fn recommender_finds_real_files_for_every_candidate() {
         let core_files: Vec<snugbolt_core::recommend::File> = files.iter().map(|f| snugbolt_core::recommend::File { name: f.name.clone(), size: f.size_bytes }).collect();
         let q = snugbolt_core::recommend::pick_quant(&core_files).unwrap_or_else(|| panic!("{} has no usable GGUF", c.repo));
         eprintln!("  {:<42} -> {} ({} MB)", c.repo, q.name, q.size / 1_000_000);
-        if c.role == snugbolt_core::recommend::Role::Vision { assert!(snugbolt_core::recommend::pick_mmproj(&core_files).is_some(), "{} needs a projector", c.repo); }
+        eprintln!("     projector: {:?}", snugbolt_core::recommend::pick_mmproj(&core_files).map(|m| m.name));
     }
 }

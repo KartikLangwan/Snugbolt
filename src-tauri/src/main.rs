@@ -48,7 +48,11 @@ fn pin_chat(st: tauri::State<AppState>, id: i64, pinned: bool) -> Res<()> { st.s
 #[tauri::command(async)]
 fn search_chats(st: tauri::State<AppState>, query: String) -> Res<Vec<snugbolt_core::store::SearchHit>> { st.store.lock().unwrap().search(&query, 30).map_err(err) }
 #[tauri::command]
-fn clear_all_data(st: tauri::State<AppState>) -> Res<()> { st.store.lock().unwrap().clear_all().map_err(err) }
+fn clear_all_data(st: tauri::State<AppState>) -> Res<()> {
+    st.store.lock().unwrap().clear_all().map_err(err)?;
+    let _ = std::fs::remove_dir_all(st.images_dir()); // pictures belong to the chats that were just erased
+    Ok(())
+}
 
 #[derive(Serialize)]
 struct PromptInfo { text: String, tokens: usize }
@@ -119,7 +123,7 @@ fn cancel_install(st: tauri::State<AppState>) { st.install_cancel.store(true, Or
 
 // ---------- local models ----------
 #[derive(Serialize)]
-struct LocalModel { id: String, path: String, size_bytes: u64, external: bool }
+struct LocalModel { id: String, path: String, size_bytes: u64, external: bool, vision: bool }
 
 #[tauri::command]
 fn list_models(st: tauri::State<AppState>) -> Vec<LocalModel> {
@@ -130,14 +134,14 @@ fn list_models(st: tauri::State<AppState>) -> Vec<LocalModel> {
             let fname = e.file_name().to_string_lossy().into_owned();
             if fname.to_lowercase().ends_with(".mmproj.gguf") { continue; } // vision projector, shown with its model
             if p.extension().map(|x| x.eq_ignore_ascii_case("gguf")).unwrap_or(false) {
-                out.push(LocalModel { id: fname, path: p.display().to_string(), size_bytes: std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0), external: false });
+                out.push(LocalModel { id: fname, path: p.display().to_string(), size_bytes: std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0), external: false, vision: snugbolt_runtime::engine::mmproj_for(&p).is_some() });
             }
         }
     }
     for p in st.external_models() {
         let pb = PathBuf::from(&p);
         if pb.exists() {
-            out.push(LocalModel { id: pb.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(p.clone()), size_bytes: pb.metadata().map(|m| m.len()).unwrap_or(0), path: p, external: true });
+            out.push(LocalModel { id: pb.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(p.clone()), size_bytes: pb.metadata().map(|m| m.len()).unwrap_or(0), vision: snugbolt_runtime::engine::mmproj_for(&pb).is_some(), path: p, external: true });
         }
     }
     out.sort_by(|a, b| a.id.to_lowercase().cmp(&b.id.to_lowercase()));
@@ -285,6 +289,55 @@ fn approve_tool(st: tauri::State<AppState>, id: String, allow: bool) {
 #[tauri::command]
 fn cancel_chat(st: tauri::State<AppState>) { st.cancel.store(true, Ordering::Relaxed); }
 
+// ---------- pictures ----------
+const MAX_PICTURES_SENT: usize = 4;
+/// Rough context cost of one downscaled picture.
+const IMAGE_TOKENS: usize = 700;
+const MAX_IMAGE_BYTES: usize = 3_000_000;
+
+fn safe_image_name(n: &str) -> bool {
+    !n.is_empty() && n.len() < 80 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_') && !n.starts_with('.') && (n.ends_with(".jpg") || n.ends_with(".png") || n.ends_with(".webp"))
+}
+
+fn load_image_data_url(dir: &std::path::Path, name: &str) -> Result<String, String> {
+    use base64::Engine as _;
+    if !safe_image_name(name) { return Err("bad picture name".into()); }
+    let bytes = std::fs::read(dir.join(name)).map_err(|_| "picture not found".to_string())?;
+    let mime = if name.ends_with(".png") { "image/png" } else if name.ends_with(".webp") { "image/webp" } else { "image/jpeg" };
+    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+/// Store a picture chosen in the UI (already downscaled there) and return its file name.
+#[tauri::command]
+fn save_image(st: tauri::State<AppState>, data_url: String) -> Res<String> {
+    use base64::Engine as _;
+    let (head, b64) = data_url.split_once(',').ok_or("not a picture")?;
+    let ext = if head.starts_with("data:image/jpeg") { "jpg" } else if head.starts_with("data:image/png") { "png" } else if head.starts_with("data:image/webp") { "webp" } else { return Err("Only JPEG, PNG and WebP pictures are supported.".into()) };
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64.trim()).map_err(|_| "The picture could not be read.".to_string())?;
+    if bytes.len() > MAX_IMAGE_BYTES { return Err("That picture is too large.".into()); }
+    let dir = st.images_dir();
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let name = format!("p{:x}-{}.{ext}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0), bytes.len());
+    std::fs::write(dir.join(&name), bytes).map_err(err)?;
+    Ok(name)
+}
+
+/// A picture dropped onto the window: read the file so the page can shrink it before it is stored.
+#[tauri::command(async)]
+fn read_image_path(path: String) -> Res<String> {
+    use base64::Engine as _;
+    let p = PathBuf::from(&path);
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let mime = match ext.as_str() { "jpg" | "jpeg" => "image/jpeg", "png" => "image/png", "webp" => "image/webp", "gif" => "image/gif", "bmp" => "image/bmp", _ => return Err("Not a picture file.".into()) };
+    let meta = std::fs::metadata(&p).map_err(|_| "Cannot open that picture.".to_string())?;
+    if meta.len() > 25_000_000 { return Err("That picture is too large.".into()); }
+    let bytes = std::fs::read(&p).map_err(|_| "Cannot open that picture.".to_string())?;
+    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+#[tauri::command]
+fn read_image(st: tauri::State<AppState>, name: String) -> Res<String> { load_image_data_url(&st.images_dir(), &name) }
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SendOpts {
@@ -351,6 +404,29 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     let ctx = st.opts.lock().unwrap().ctx as usize;
     let history = st.store.lock().unwrap().messages(opts.chat_id).map_err(err)?;
     let mut msgs: Vec<ChatMsg> = history.iter().filter(|h| h.role == "user" || h.role == "assistant").map(|h| ChatMsg::new(&h.role, &h.content)).collect();
+    // Pictures: only the newest few are sent (each costs context); older ones become a short note.
+    let engine_sees = st.engine.lock().unwrap().as_ref().map(|e| snugbolt_runtime::engine::mmproj_for(&e.model).is_some()).unwrap_or(false);
+    let mut pics_left = MAX_PICTURES_SENT;
+    let mut image_cost = 0usize;
+    for m in msgs.iter_mut().rev() {
+        if m.role != "user" { continue; }
+        let (text, names) = snugbolt_core::agent::split_image_markers(&m.content);
+        if names.is_empty() { continue; }
+        let mut note = String::new();
+        for n in names.iter().rev() {
+            if pics_left == 0 { note.push_str("[an earlier picture is not included]\n"); continue; }
+            if !engine_sees {
+                let _ = on_event.send(StreamEvent::Error { message: "This model cannot see pictures. Pick a vision model (the eye icon in Models), or remove the picture from the message.".into() });
+                return Ok(());
+            }
+            match load_image_data_url(&st.images_dir(), n) {
+                Ok(u) => { m.images.insert(0, u); pics_left -= 1; image_cost += IMAGE_TOKENS; }
+                Err(_) => note.push_str("[a picture is no longer available]\n"),
+            }
+        }
+        m.content = format!("{note}{text}").trim().to_string();
+    }
+    let _ = image_cost;
     let flags = ToolFlags { web: opts.web, interpreter: opts.interpreter };
     let mut sys = build_system_prompt_for(&opts.date, m, flags);
     if let Some(ci) = opts.custom_instructions.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
@@ -360,7 +436,7 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
         let ws0 = Workspace::new(st.workspaces().into_iter().map(PathBuf::from).collect());
         if let Some((name, text)) = ws0.project_instructions(1500) { sys.push_str(&format!("\nProject notes from {name} (follow them):\n{text}")); }
     }
-    let mut budget = (ctx * 6 / 10).saturating_sub(estimate_tokens(&sys) + 400);
+    let mut budget = (ctx * 6 / 10).saturating_sub(estimate_tokens(&sys) + 400 + image_cost);
     let mut keep = 0usize;
     for h in msgs.iter().rev() { let t = estimate_tokens(&h.content); if t > budget && keep > 0 { break; } budget = budget.saturating_sub(t); keep += 1; }
     let start = msgs.len() - keep;
@@ -576,7 +652,7 @@ fn main() {
             hardware_info, engine_status, engine_install, cancel_install,
             recommend_models, benchmark_model, list_models, import_model, delete_model, hf_search, hf_files, download_model, cancel_download, load_model, unload_model,
             list_workspaces, add_workspace, remove_workspace, workspace_dir,
-            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, read_attachment, save_text, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update
+            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, save_image, read_image, read_image_path, read_attachment, save_text, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Snugbolt");

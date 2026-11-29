@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mmprojName, runSetup, stem, type SetupApi, type SetupProgress } from "./setup";
 import type { RecPick } from "./types";
 
-const pick = (over: Partial<RecPick> = {}): RecPick => ({ repo: "Qwen/Qwen3-4B-GGUF", label: "Qwen3 4B", note: "", role: "general", file: "Qwen3-4B-Q4_K_M.gguf", size_bytes: 2_500_000_000, mmproj: null, fit: "gpu", ...over });
+const pick = (over: Partial<RecPick> = {}): RecPick => ({ repo: "Qwen/Qwen3-4B-GGUF", label: "Qwen3 4B", note: "", role: "general", file: "Qwen3-4B-Q4_K_M.gguf", size_bytes: 2_500_000_000, mmproj: null, fit: "gpu", moe: false, rank: 50, total_b: 4, active_b: 4, est_tps: null, ...over });
 
 function fakeApi(log: string[], fail?: string): SetupApi {
   return {

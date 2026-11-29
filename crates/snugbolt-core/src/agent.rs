@@ -36,12 +36,39 @@ pub struct ChatMsg {
     pub tool_calls: Vec<ToolCallReq>,
     #[serde(default)]
     pub tool_call_id: Option<String>,
+    /// Pictures for a user message, as `data:` URLs (sent to vision models as image parts).
+    #[serde(default)]
+    pub images: Vec<String>,
 }
 
 impl ChatMsg {
     pub fn new(role: &str, content: &str) -> Self {
-        Self { role: role.into(), content: content.into(), tool_calls: vec![], tool_call_id: None }
+        Self { role: role.into(), content: content.into(), tool_calls: vec![], tool_call_id: None, images: vec![] }
     }
+}
+
+/// Pictures travel in stored messages as `[[image: <file>]]` markers (the files live in the app's
+/// data folder). Returns the text without markers and the file names in order.
+pub fn split_image_markers(content: &str) -> (String, Vec<String>) {
+    let mut names = Vec::new();
+    let mut out = String::new();
+    let mut rest = content;
+    while let Some(i) = rest.find("[[image: ") {
+        let after = &rest[i + 9..];
+        match after.find("]]") {
+            Some(j) if !after[..j].contains('\n') => {
+                out.push_str(&rest[..i]);
+                names.push(after[..j].to_string());
+                rest = &after[j + 2..];
+            }
+            _ => {
+                out.push_str(&rest[..i + 9]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    (out.trim().to_string(), names)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -197,7 +224,7 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
             llm.complete(msgs, if force_text { None } else { Some(&tools) }, &mut on_delta)?
         };
         out.tokens += reply.tokens;
-        msgs.push(ChatMsg { role: "assistant".into(), content: reply.content.clone(), tool_calls: reply.tool_calls.clone(), tool_call_id: None });
+        msgs.push(ChatMsg { role: "assistant".into(), content: reply.content.clone(), tool_calls: reply.tool_calls.clone(), tool_call_id: None, images: vec![] });
 
         if reply.tool_calls.is_empty() || force_text {
             out.final_text = reply.content;
@@ -238,7 +265,7 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
                     }
                 }
             };
-            msgs.push(ChatMsg { role: "tool".into(), content: truncate_for_context(&result), tool_calls: vec![], tool_call_id: Some(req.id.clone()) });
+            msgs.push(ChatMsg { role: "tool".into(), content: truncate_for_context(&result), tool_calls: vec![], tool_call_id: Some(req.id.clone()), images: vec![] });
         }
     }
 }
@@ -415,6 +442,15 @@ mod tests {
         let w = Workspace::new(vec![d.path().to_path_buf()]);
         (d, w)
     }
+    #[test]
+    fn image_markers_are_split_from_text() {
+        let (t, n) = split_image_markers("look [[image: a1.jpg]] and\n[[image: b2.jpg]]\nwhat is it?");
+        assert_eq!(n, vec!["a1.jpg", "b2.jpg"]);
+        assert_eq!(t, "look  and\n\nwhat is it?");
+        let (t2, n2) = split_image_markers("a [[image: broken and text");
+        assert!(n2.is_empty() && t2 == "a [[image: broken and text");
+    }
+
     fn msgs() -> Vec<ChatMsg> { vec![ChatMsg::new("system", "s"), ChatMsg::new("user", "go")] }
     fn last_tool(m: &[ChatMsg]) -> String { m.iter().rev().find(|x| x.role == "tool").map(|x| x.content.clone()).unwrap_or_default() }
 

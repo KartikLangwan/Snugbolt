@@ -1,3 +1,4 @@
+import { splitImages } from "./images";
 import { splitAttachments } from "./attachments";
 import type { Item } from "./types";
 
@@ -6,9 +7,11 @@ export function chatToMarkdown(title: string, items: Item[], appName = "Snugbolt
   const out: string[] = [`# ${title || "Chat"}`, "", `_Exported from ${appName}. Generated on your PC._`, ""];
   for (const it of items) {
     if (it.kind === "user") {
-      const { text, files } = splitAttachments(it.text);
+      const { text: t0, files } = splitAttachments(it.text);
+      const { text, images } = splitImages(t0);
       out.push(`**You:** ${text}`);
       for (const f of files) out.push(`> Attached: ${f.name}`);
+      if (images.length) out.push(`> ${images.length} picture${images.length > 1 ? "s" : ""} attached`);
       out.push("");
     } else if (it.kind === "ai") {
       out.push(`**${appName}:**`, "", it.text, "");

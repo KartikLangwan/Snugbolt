@@ -30,6 +30,7 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact 
   const [progress, setProgress] = useState<SetupProgress | null>(null);
   const [failed, setFailed] = useState("");
   const [more, setMore] = useState(false);
+  const [noVision, setNoVision] = useState<Set<string>>(new Set());
   const cancelled = useRef(false);
 
   const load = useCallback(() => {
@@ -38,7 +39,8 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact 
   }, [s.hfToken]);
   useEffect(load, [load]);
 
-  const start = async (pick: RecPick) => {
+  const start = async (pick0: RecPick) => {
+    const pick: RecPick = noVision.has(pick0.repo) ? { ...pick0, mmproj: null } : pick0;
     cancelled.current = false;
     setRunning(pick); setFailed(""); setProgress({ stage: engineInstalled ? "model" : "engine", done: 0, total: 0 });
     try {
@@ -87,19 +89,29 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact 
   if (loading) return <div className="rec-loading"><span className="spin" />{t("rec.loading")}</div>;
   if (error || !rec) return <div className="err-inline">{error || t("rec.error")} <button className="btn sm" onClick={load}>{t("rec.retry")}</button></div>;
 
-  const main = rec.picks.filter((p) => p.role === "fast" || p.role === "quality" || p.repo === rec.default_repo);
+  // Headline cards: the pick for this PC, the fastest, and the most capable that still runs.
+  const usable = rec.picks.filter((p) => p.fit !== "too_big" && p.role !== "code");
+  const perWord = (p: RecPick) => p.size_bytes * (p.active_b / Math.max(p.total_b, 0.1));
+  const fastest = [...usable].sort((a, b) => perWord(a) - perWord(b))[0];
+  const smartest = [...usable].filter((p) => p.fit !== "partial" || (p.est_tps ?? 99) >= 5).sort((a, b) => b.rank - a.rank)[0];
+  const main = rec.picks.filter((p) => p.repo === rec.default_repo || p === fastest || p === smartest);
   const rest = rec.picks.filter((p) => !main.includes(p));
+  const toggleVision = (repo: string) => setNoVision((cur) => { const n = new Set(cur); if (n.has(repo)) n.delete(repo); else n.add(repo); return n; });
   const card = (p: RecPick, big: boolean) => {
     const f = FIT_UI[p.fit];
     const isDefault = p.repo === rec.default_repo;
-    const size = p.size_bytes + (p.mmproj?.size ?? 0);
+    const withVision = !!p.mmproj && !noVision.has(p.repo);
+    const size = p.size_bytes + (withVision ? p.mmproj!.size : 0);
+    const tag = isDefault ? t("rec.badge") : p === fastest ? t("rec.fastest") : p === smartest ? t("rec.smartest") : null;
     return (
       <div key={p.repo} className={"rec-card" + (isDefault ? " best" : "")}>
-        <div className="rc-top"><span className="rc-role">{t(`rec.role.${p.role}` as Key)}</span>{isDefault && <span className="pill blue"><Icon name="bolt" size={12} />{t("rec.badge")}</span>}</div>
+        <div className="rc-top"><span className="rc-role">{t(`rec.role.${p.role}` as Key)}</span>{tag && <span className={"pill " + (isDefault ? "blue" : "")}><Icon name="bolt" size={12} />{tag}</span>}</div>
         <div className="rc-name">{p.label}</div>
         <div className="muted rc-note">{p.note}</div>
-        <div className="rc-meta"><span className={"pill " + f.cls}>{t(f.key)}</span><span className="muted">{t("rec.size", { size: fmtSize(size) })}</span></div>
-        <button className={isDefault || big ? "btn-primary" : "btn"} onClick={() => void start(p)}><Icon name="download" size={15} />{isDefault ? t("rec.start") : t("rec.download")}</button>
+        <div className="rc-meta"><span className={"pill " + f.cls}>{t(f.key)}</span>{p.moe && <span className="pill moe" title={t("rec.moe.help", { active: p.active_b, total: p.total_b })}>MoE</span>}<span className="muted">{t("rec.size", { size: fmtSize(size) })}</span></div>
+        <div className="rc-speed muted">{p.est_tps != null ? t("rec.speed.cpu", { n: Math.max(1, Math.round(p.est_tps)) }) : p.fit === "too_big" ? t("rec.speed.none") : t("rec.speed.gpu")}</div>
+        {p.mmproj && <label className="rc-vision"><input type="checkbox" checked={withVision} onChange={() => toggleVision(p.repo)} /> {t("rec.vision", { size: fmtSize(p.mmproj.size) })}</label>}
+        <button className={isDefault || big ? "btn-primary" : "btn"} onClick={() => void start(p)} disabled={p.fit === "too_big"}><Icon name="download" size={15} />{isDefault ? t("rec.start") : t("rec.download")}</button>
       </div>
     );
   };

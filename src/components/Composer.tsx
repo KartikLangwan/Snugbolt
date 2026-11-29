@@ -30,6 +30,10 @@ interface Props {
   activePersona: string;
   onPersona: (id: string) => void;
   attachments: Attachment[];
+  /** Pictures waiting to be sent (already shrunk and stored). */
+  pictures: { name: string; url: string }[];
+  onPictures: (files: File[]) => void;
+  onRemovePicture: (i: number) => void;
   onAttach: () => void;
   onRemoveAttachment: (i: number) => void;
   /** Code mode: slash commands like /plan or /clear. */
@@ -56,6 +60,11 @@ export function Composer(p: Props) {
   const [fileSug, setFileSug] = useState<Sug | null>(null);
   const [slashIdx, setSlashIdx] = useState(0);
   const reqRef = useRef(0);
+  const picInput = useRef<HTMLInputElement>(null);
+  const onPaste = (e: React.ClipboardEvent) => {
+    const f = Array.from(e.clipboardData.files).filter((x) => x.type.startsWith("image/"));
+    if (f.length) { e.preventDefault(); p.onPictures(f); }
+  };
 
   // "/command" suggestions are computed on the spot, so Enter right after typing already works.
   const slashItems = useMemo(() => {
@@ -130,6 +139,14 @@ export function Composer(p: Props) {
         </div>
       )}
       <div className="composer-box">
+        {p.pictures.length > 0 && (
+          <div className="pic-row">
+            {p.pictures.map((x, i) => (
+              <span key={x.name} className="pic-thumb"><img src={x.url} alt={t("pic.alt")} />
+                <button className="pic-x" aria-label={t("attach.remove")} title={t("attach.remove")} onClick={() => p.onRemovePicture(i)}><Icon name="x" size={11} /></button></span>
+            ))}
+          </div>
+        )}
         {p.attachments.length > 0 && (
           <div className="file-chips attach-row">
             {p.attachments.map((a, i) => (
@@ -138,7 +155,8 @@ export function Composer(p: Props) {
             ))}
           </div>
         )}
-        <textarea ref={ta} rows={1} value={p.value} placeholder={p.placeholder} aria-label={p.placeholder} onChange={(e) => p.onChange(e.target.value)} onKeyDown={onKey} />
+        <textarea ref={ta} rows={1} value={p.value} placeholder={p.placeholder} aria-label={p.placeholder} onChange={(e) => p.onChange(e.target.value)} onKeyDown={onKey} onPaste={onPaste} />
+        <input ref={picInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden data-testid="pic-input" onChange={(e) => { const f = Array.from(e.target.files ?? []); e.target.value = ""; if (f.length) p.onPictures(f); }} />
         <div className="composer-row">
           <div className="cr-left">
             <Popover up width={310} trigger={({ open, toggle }) => (
@@ -146,6 +164,7 @@ export function Composer(p: Props) {
             )}>
               {(close) => (
                 <div className="menu" role="menu">
+                  <button className="menu-item" onClick={() => { close(); picInput.current?.click(); }}><Icon name="image" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.picture")}</div><div className="mi-sub">{t("tools.picture.help")}</div></div></button>
                   <button className="menu-item" onClick={() => { close(); p.onAttach(); }}><Icon name="paperclip" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.attach")}</div><div className="mi-sub">{t("tools.attach.help")}</div></div></button>
                   <div className="menu-sep" />
                   <button className="menu-item" role="menuitemcheckbox" aria-checked={p.webOn} onClick={p.onToggleWeb}><Icon name="globe" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.web")}</div></div><span className={"switch" + (p.webOn ? " on" : "")} /></button>
@@ -173,7 +192,7 @@ export function Composer(p: Props) {
             {p.busy ? (
               <button className="send stop" onClick={p.onStop} aria-label={t("chat.stop")} title={t("chat.stop")}><Icon name="stop" size={14} /></button>
             ) : (
-              <button className="send" onClick={p.onSend} disabled={(!p.value.trim() && p.attachments.length === 0) || p.sendDisabled} aria-label={t("chat.send")} title={t("chat.send")}><Icon name="send" size={16} strokeWidth={2.4} /></button>
+              <button className="send" onClick={p.onSend} disabled={(!p.value.trim() && p.attachments.length === 0 && p.pictures.length === 0) || p.sendDisabled} aria-label={t("chat.send")} title={t("chat.send")}><Icon name="send" size={16} strokeWidth={2.4} /></button>
             )}
           </div>
         </div>

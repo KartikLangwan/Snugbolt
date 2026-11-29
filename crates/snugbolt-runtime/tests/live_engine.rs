@@ -121,3 +121,27 @@ fn real_engine_benchmark_reports_speed() {
     eprintln!("BENCH: generate {:.1} tok/s, prompt {:.1} tok/s, {} tokens", b.gen_tps, b.prompt_tps, b.gen_tokens);
     assert!(b.gen_tps > 0.0 && b.gen_tokens > 0);
 }
+
+/// Needs a vision model whose projector sits next to it as `<name>.mmproj.gguf`, plus a picture:
+///   SNUGBOLT_VISION_MODEL=/path/v.gguf SNUGBOLT_TEST_IMAGE=/path/red.jpg (a big red square on white)
+#[test]
+fn real_vision_model_sees_a_picture() {
+    let (Some(bin), Some(model), Some(img)) = (std::env::var("SNUGBOLT_LLAMA_SERVER").ok(), std::env::var("SNUGBOLT_VISION_MODEL").ok(), std::env::var("SNUGBOLT_TEST_IMAGE").ok()) else { eprintln!("skipped: vision env not set"); return };
+    let model = PathBuf::from(model);
+    assert!(snugbolt_runtime::engine::mmproj_for(&model).is_some(), "projector next to the model");
+    let logs = tempfile::tempdir().unwrap();
+    let opts = EngineOpts { ctx: 4096, threads: 0, flash_attn: true, idle_minutes: 0 };
+    let mut eng = Engine::start(&PathBuf::from(bin), &model, &opts, logs.path(), 180).expect("engine starts");
+    let bytes = std::fs::read(&img).unwrap();
+    use base64::Engine as _;
+    let url = format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
+    let mut client = ChatClient::local(eng.base_url(), Arc::new(AtomicBool::new(false)));
+    let mut host = H { tokens: String::new(), cards: vec![] };
+    let mut user = ChatMsg::new("user", "What colour is the big square in this picture? Answer with one word.");
+    user.images.push(url);
+    let mut msgs = vec![user];
+    let out = run_agent(&mut client, &mut host, &Workspace::default(), Mode::Chat, Posture::Ask, 2, &mut msgs).expect("vision chat works");
+    eprintln!("VISION ANSWER: {:?}", out.final_text);
+    assert!(out.final_text.to_lowercase().contains("red"), "model should say red, said: {}", out.final_text);
+    eng.stop();
+}

@@ -17,8 +17,10 @@ let engineInstalled = !fresh;
 let models: LocalModel[] = fresh ? [] : [
   { id: "Qwen3-4B-Instruct-Q4_K_M.gguf", path: "/models/Qwen3-4B-Instruct-Q4_K_M.gguf", size_bytes: 2.5 * GB, external: false },
   { id: "Llama-3.2-3B-Instruct-Q4_K_M.gguf", path: "/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf", size_bytes: 2.0 * GB, external: false },
+  { id: "gemma-3-4b-it-Q4_K_M.gguf", path: "/models/gemma-3-4b-it-Q4_K_M.gguf", size_bytes: 2.5 * GB, external: false, vision: true },
 ];
 let loaded: string | null = null;
+const images = new Map<string, string>();
 let workspaces: string[] = ["/home/you/projects/snugbolt-demo"];
 const approvals = new Map<string, (ok: boolean) => void>();
 let cancelled = false;
@@ -94,14 +96,14 @@ export const mock = {
     await sleep(300);
     const g = 1_000_000_000;
     return {
-      hardware: await mock.hardware(), default_repo: "Qwen/Qwen3-4B-GGUF",
+      hardware: await mock.hardware(), default_repo: "unsloth/Qwen3.5-4B-GGUF",
       picks: [
-        { repo: "Qwen/Qwen2.5-1.5B-Instruct-GGUF", label: "Qwen2.5 1.5B", note: "Very fast, good for simple chat", role: "fast", file: "qwen2.5-1.5b-instruct-q4_k_m.gguf", size_bytes: 1.1 * g, mmproj: null, fit: "gpu" },
-        { repo: "Qwen/Qwen3-4B-GGUF", label: "Qwen3 4B", note: "Smart, uses tools well, can think", role: "general", file: "Qwen3-4B-Q4_K_M.gguf", size_bytes: 2.5 * g, mmproj: null, fit: "gpu" },
-        { repo: "bartowski/Llama-3.2-3B-Instruct-GGUF", label: "Llama 3.2 3B", note: "Balanced and friendly", role: "general", file: "Llama-3.2-3B-Instruct-Q4_K_M.gguf", size_bytes: 2.0 * g, mmproj: null, fit: "gpu" },
-        { repo: "Qwen/Qwen3-8B-GGUF", label: "Qwen3 8B", note: "Best answers; needs more memory", role: "quality", file: "Qwen3-8B-Q4_K_M.gguf", size_bytes: 5.0 * g, mmproj: null, fit: "tight" },
-        { repo: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF", label: "Qwen2.5 Coder 7B", note: "Made for programming", role: "code", file: "qwen2.5-coder-7b-instruct-q4_k_m.gguf", size_bytes: 4.7 * g, mmproj: null, fit: "tight" },
-        { repo: "ggml-org/gemma-3-4b-it-GGUF", label: "Gemma 3 4B (images)", note: "Understands pictures", role: "vision", file: "gemma-3-4b-it-Q4_K_M.gguf", size_bytes: 2.5 * g, mmproj: { name: "mmproj-model-f16.gguf", size: 0.85 * g }, fit: "gpu" },
+        { repo: "unsloth/Qwen3.5-2B-GGUF", label: "Qwen3.5 2B", note: "Very fast, light on memory, sees pictures", role: "fast", file: "Qwen3.5-2B-Q4_K_M.gguf", size_bytes: 1.28 * g, mmproj: { name: "mmproj-F16.gguf", size: 0.67 * g }, fit: "gpu", moe: false, rank: 20, total_b: 2, active_b: 2, est_tps: null },
+        { repo: "LiquidAI/LFM2.5-8B-A1B-GGUF", label: "LFM2.5 8B-A1B (MoE)", note: "Big-model brain at tiny-model speed: thinks and uses tools", role: "fast", file: "LFM2.5-8B-A1B-Q4_K_M.gguf", size_bytes: 5.16 * g, mmproj: null, fit: "partial", moe: true, rank: 45, total_b: 8.3, active_b: 1.5, est_tps: 19 },
+        { repo: "unsloth/Qwen3.5-4B-GGUF", label: "Qwen3.5 4B", note: "Balanced everyday model: thinks, uses tools, sees pictures", role: "general", file: "Qwen3.5-4B-Q4_K_M.gguf", size_bytes: 2.74 * g, mmproj: { name: "mmproj-F16.gguf", size: 0.67 * g }, fit: "gpu", moe: false, rank: 50, total_b: 4, active_b: 4, est_tps: null },
+        { repo: "unsloth/Qwen3.5-9B-GGUF", label: "Qwen3.5 9B", note: "Strong all-rounder with reasoning and pictures", role: "quality", file: "Qwen3.5-9B-Q4_K_M.gguf", size_bytes: 5.68 * g, mmproj: { name: "mmproj-F16.gguf", size: 0.92 * g }, fit: "tight", moe: false, rank: 70, total_b: 9, active_b: 9, est_tps: null },
+        { repo: "ggml-org/gpt-oss-20b-GGUF", label: "gpt-oss 20B (MoE)", note: "OpenAI's open model: strong reasoning, only 3.6B active", role: "quality", file: "gpt-oss-20b-MXFP4.gguf", size_bytes: 12.1 * g, mmproj: null, fit: "partial", moe: true, rank: 75, total_b: 21, active_b: 3.6, est_tps: 10 },
+        { repo: "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", label: "Qwen3 Coder 30B-A3B (MoE)", note: "Made for programming; needs about 24 GB memory", role: "code", file: "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", size_bytes: 18.6 * g, mmproj: null, fit: "too_big", moe: true, rank: 70, total_b: 30.5, active_b: 3.3, est_tps: null },
       ],
     };
   },
@@ -113,6 +115,8 @@ export const mock = {
   async netLog() { return [{ at: Math.floor(Date.now() / 1000) - 5, purpose: "Web search (Exa)", host: "mcp.exa.ai" }, { at: Math.floor(Date.now() / 1000) - 60, purpose: "Hugging Face (model lists)", host: "huggingface.co" }]; },
   async clearNetLog() {},
   async checkUpdate() { return { current: "0.2.0", latest: "v0.3.0", newer: true, url: "https://github.com/KartikLangwan/Snugbolt/releases" }; },
+  async saveImage(dataUrl: string): Promise<string> { const n = `mock-${images.size + 1}.jpg`; images.set(n, dataUrl); return n; },
+  async readImage(name: string): Promise<string> { const u = images.get(name); if (!u) throw new Error("picture not found"); return u; },
   async pickFiles(): Promise<string[]> { return ["/home/you/docs/notes.md"]; },
   async readAttachment(path: string): Promise<Attachment> {
     const name = path.split("/").pop() || "file.txt";
@@ -175,6 +179,10 @@ export const mock = {
     if (a.mode !== "code" && a.interpreter !== false && /\b(calculate|compute|sum of)\b/i.test(a.text)) {
       await tool({ id: "r1", name: "run_code", args: { code: "let t = 0; for (let i = 1; i <= 100; i++) t += i; t" }, status: "running", summary: "Run code", output: "=> 5050" }, false);
       text = "The sum of the numbers from 1 to 100 is **5050**. I checked it by running the code in the sandbox.";
+    } else if (a.text.includes("[[image:")) {
+      const n = (a.text.match(/\[\[image: /g) ?? []).length;
+      text = loaded?.includes("gemma") ? `I can see ${n} picture${n > 1 ? "s" : ""}. It shows a large red square on a white background.` : "";
+      if (!text) { on({ type: "error", message: "This model cannot see pictures. Pick a vision model (the eye icon in Models), or remove the picture from the message." }); return; }
     } else if (a.text.includes("[[file:")) {
       const name = /\[\[file: ([^\]]+)\]\]/.exec(a.text)?.[1] ?? "your file";
       text = `I read **${name}**. It says the parser must ignore empty tokens and prefer \`split_whitespace\`.`;

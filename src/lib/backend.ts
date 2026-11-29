@@ -87,6 +87,10 @@ export const backend = {
   netLog: (): Promise<NetEvent[]> => (inTauri ? invoke("net_log") : mock.netLog()),
   clearNetLog: (): Promise<void> => (inTauri ? invoke("clear_net_log") : mock.clearNetLog()),
   checkUpdate: (): Promise<UpdateInfo | null> => (inTauri ? invoke("check_update") : mock.checkUpdate()),
+  saveImage: (dataUrl: string): Promise<string> => (inTauri ? invoke("save_image", { dataUrl }) : mock.saveImage(dataUrl)),
+  readImage: (name: string): Promise<string> => (inTauri ? invoke("read_image", { name }) : mock.readImage(name)),
+  /** A picture dropped onto the window arrives as a path; Rust reads it so the page can shrink it. */
+  readImagePath: (path: string): Promise<string> => (inTauri ? invoke("read_image_path", { path }) : Promise.reject(new Error("not available"))),
   readAttachment: (path: string): Promise<Attachment> => (inTauri ? invoke("read_attachment", { path }) : mock.readAttachment(path)),
   async pickFiles(): Promise<string[]> {
     if (!inTauri) return mock.pickFiles();

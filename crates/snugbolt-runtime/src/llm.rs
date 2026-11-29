@@ -84,6 +84,11 @@ pub fn messages_to_json(msgs: &[ChatMsg]) -> Vec<Value> {
                     "function": {"name": c.name, "arguments": match &c.args { Value::String(s) => s.clone(), other => other.to_string() }}
                 })).collect::<Vec<_>>()
             }),
+            "user" if !m.images.is_empty() => {
+                let mut parts = vec![json!({"type": "text", "text": m.content})];
+                parts.extend(m.images.iter().map(|u| json!({"type": "image_url", "image_url": {"url": u}})));
+                json!({"role": "user", "content": parts})
+            }
             role => json!({"role": role, "content": m.content}),
         })
         .collect()
@@ -201,6 +206,16 @@ mod tests {
     }
 
     #[test]
+    fn user_pictures_become_image_parts() {
+        let mut m = ChatMsg::new("user", "what is this?");
+        m.images.push("data:image/jpeg;base64,AAAA".into());
+        let j = messages_to_json(&[m]);
+        assert_eq!(j[0]["content"][0]["text"], "what is this?");
+        assert_eq!(j[0]["content"][1]["type"], "image_url");
+        assert_eq!(j[0]["content"][1]["image_url"]["url"], "data:image/jpeg;base64,AAAA");
+    }
+
+    #[test]
     fn streams_text_and_usage() {
         let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"completion_tokens\":2}}\n\ndata: [DONE]\n\n";
         let (r, shown) = run(sse);
@@ -268,8 +283,8 @@ mod tests {
     fn messages_serialise_tool_turns_the_openai_way() {
         let msgs = vec![
             ChatMsg::new("user", "hi"),
-            ChatMsg { role: "assistant".into(), content: String::new(), tool_calls: vec![ToolCallReq { id: "c1".into(), name: "read_file".into(), args: json!({"path": "a"}) }], tool_call_id: None },
-            ChatMsg { role: "tool".into(), content: "text".into(), tool_calls: vec![], tool_call_id: Some("c1".into()) },
+            ChatMsg { role: "assistant".into(), content: String::new(), tool_calls: vec![ToolCallReq { id: "c1".into(), name: "read_file".into(), args: json!({"path": "a"}) }], tool_call_id: None, images: vec![] },
+            ChatMsg { role: "tool".into(), content: "text".into(), tool_calls: vec![], tool_call_id: Some("c1".into()), images: vec![] },
         ];
         let j = messages_to_json(&msgs);
         assert_eq!(j[1]["tool_calls"][0]["function"]["arguments"], "{\"path\":\"a\"}");

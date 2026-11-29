@@ -39,6 +39,13 @@ impl Default for EngineOpts {
     }
 }
 
+/// A vision model keeps its projector next to it as `<name>.mmproj.gguf`; the engine needs it to see pictures.
+pub fn mmproj_for(model: &Path) -> Option<PathBuf> {
+    let stem = model.file_stem()?.to_string_lossy().into_owned();
+    let p = model.with_file_name(format!("{stem}.mmproj.gguf"));
+    p.is_file().then_some(p)
+}
+
 pub fn build_args(model: &Path, port: u16, o: &EngineOpts) -> Vec<String> {
     let mut a: Vec<String> = vec![
         "-m".into(), model.to_string_lossy().into_owned(),
@@ -53,6 +60,10 @@ pub fn build_args(model: &Path, port: u16, o: &EngineOpts) -> Vec<String> {
         "--cache-reuse".into(), "256".into(),
         "--jinja".into(),
     ];
+    if let Some(mm) = mmproj_for(model) {
+        a.push("--mmproj".into());
+        a.push(mm.to_string_lossy().into_owned());
+    }
     if o.threads > 0 {
         a.push("-t".into());
         a.push(o.threads.to_string());
@@ -216,6 +227,18 @@ mod tests {
         assert!(s.contains("-fit on") && s.contains("-np 1") && s.contains("--jinja") && s.contains("-fa on"));
         assert!(!s.contains("-ngl"), "layers are chosen by --fit");
         assert!(!s.contains("-t ") && !s.contains("--sleep-idle-seconds"));
+    }
+
+    #[test]
+    fn vision_projector_is_passed_only_when_present() {
+        let d = tempfile::tempdir().unwrap();
+        let m = d.path().join("v.gguf");
+        std::fs::write(&m, b"x").unwrap();
+        assert!(!build_args(&m, 1, &EngineOpts::default()).contains(&"--mmproj".to_string()));
+        std::fs::write(d.path().join("v.mmproj.gguf"), b"x").unwrap();
+        let a = build_args(&m, 1, &EngineOpts::default());
+        let i = a.iter().position(|x| x == "--mmproj").unwrap();
+        assert!(a[i + 1].ends_with("v.mmproj.gguf"));
     }
 
     #[test]

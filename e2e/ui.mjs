@@ -255,6 +255,32 @@ ok(true, "Undo marks the edit as undone");
 await p.click(".rp-tabs button:has-text('Terminal')");
 ok((await p.locator(".tl.agent").count()) >= 1, "commands run by the agent appear in the terminal");
 
+// pictures: attach, thumbnail, vision vs non-vision model
+await p.click(".modeswitch button:has-text('Chat')");
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+await p.click("text=New chat");
+await p.setInputFiles("[data-testid='pic-input']", { name: "red.png", mimeType: "image/png", buffer: PNG });
+await p.waitForSelector(".pic-thumb img");
+ok((await p.locator(".pic-thumb").count()) === 1, "a picture attaches and shows a thumbnail");
+await p.fill("textarea", "what is this?"); await p.keyboard.press("Enter");
+await p.waitForSelector(".err-row:has-text('cannot see pictures')", { timeout: 8000 });
+ok((await p.locator(".msg-user img.msg-pic").count()) === 1, "the sent picture appears in the message");
+ok(true, "a non-vision model gives a clear message");
+await p.click("text=New chat");
+await p.click(".model-chip"); await p.click(".menu-item:has-text('gemma-3-4b')");
+await p.waitForSelector(".model-chip .dot.on");
+await p.setInputFiles("[data-testid='pic-input']", { name: "red.png", mimeType: "image/png", buffer: PNG });
+await p.waitForSelector(".pic-thumb img");
+await p.click(".pic-thumb .pic-x"); ok((await p.locator(".pic-thumb").count()) === 0, "a picture can be removed before sending");
+await p.setInputFiles("[data-testid='pic-input']", { name: "red.png", mimeType: "image/png", buffer: PNG });
+await p.waitForSelector(".pic-thumb img");
+await p.waitForSelector(".composer .send:not([disabled])"); // the model finishes loading first
+await p.click("textarea"); await p.keyboard.press("Enter"); // picture only, no text
+await p.waitForSelector(".md:has-text('red square')", { timeout: 15000 }).catch(async (e) => { console.log(await p.locator("main").innerText()); console.log(await p.evaluate(() => JSON.stringify(window.__lastSend))); throw e; }); await idle();
+ok(((await p.evaluate(() => window.__lastSend.text)) || "").includes("[[image: "), "the picture marker is sent with the message");
+ok((await p.locator(".msg-user img.msg-pic").count()) === 1 && (await p.locator(".msg-user:has-text('[[image')").count()) === 0, "markers are hidden, the picture is shown");
+await p.keyboard.press("Control+4"); await p.waitForSelector(".settings"); await p.keyboard.press("Control+1"); await p.waitForSelector(".modeswitch");
+
 // keyboard + settings + language + theme
 await p.keyboard.press("Control+4"); await p.waitForSelector(".settings");
 await p.selectOption("select[aria-label='Language']", "hi");

@@ -6,6 +6,7 @@ import { PosturePicker } from "../components/PosturePicker";
 import { RightPanel, type PanelTab } from "../components/RightPanel";
 import type { AgentRun } from "../components/Terminal";
 import { ToolCardView } from "../components/ToolCardView";
+import { MAX_IMAGES, downscale, imageMarkers, withImages } from "../lib/images";
 import { MAX_FILES, MAX_TOTAL_CHARS, attachmentBlocks, attachmentTokens, totalChars, withAttachments, type Attachment } from "../lib/attachments";
 import { buildInstructions, parsePersonas } from "../lib/instructions";
 import { backend, inTauri } from "../lib/backend";
@@ -49,6 +50,8 @@ export function ChatScreen(p: Props) {
   const busyRef = useRef(false);
   const [panelTab, setPanelTab] = useState<PanelTab>("files");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [pictures, setPictures] = useState<{ name: string; url: string }[]>([]);
+  const picCount = useRef(0);
   const [focusTick, setFocusTick] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -79,7 +82,29 @@ export function ChatScreen(p: Props) {
     if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   };
 
-  const addPaths = useCallback(async (paths: string[]) => {
+  const visionOk = !!p.models.find((m) => m.id === p.engine.model)?.vision;
+  const addPictures = useCallback(async (sources: (Blob | string)[]) => {
+    for (const src of sources) {
+      if (picCount.current >= MAX_IMAGES) { toast.info(t("pic.tooMany", { n: MAX_IMAGES })); break; }
+      picCount.current++;
+      try {
+        const url = await downscale(src);
+        const name = await backend.saveImage(url);
+        setPictures((cur) => [...cur, { name, url }]);
+      } catch (e) { picCount.current--; toast.error(cleanError(e)); }
+    }
+    if (!visionOk) toast.info(t("pic.noVision"));
+  }, [t, visionOk]);
+
+  const addPaths = useCallback(async (all: string[]) => {
+    const isPic = (x: string) => /\.(png|jpe?g|webp|gif|bmp)$/i.test(x);
+    const picPaths = all.filter(isPic);
+    const paths = all.filter((x) => !isPic(x));
+    if (picPaths.length) {
+      const urls: string[] = [];
+      for (const pp of picPaths) { try { urls.push(await backend.readImagePath(pp)); } catch (e) { toast.error(cleanError(e)); } }
+      if (urls.length) await addPictures(urls);
+    }
     const added: Attachment[] = [];
     for (const path of paths) {
       try { added.push(await backend.readAttachment(path)); } catch (e) { toast.error(cleanError(e)); }
@@ -92,7 +117,7 @@ export function ChatScreen(p: Props) {
       if (attachmentTokens(merged) > Number(s.context) * 0.5) toast.info(t("attach.large"));
       return merged;
     });
-  }, [t, s.context]);
+  }, [t, s.context, addPictures]);
 
   const attach = useCallback(async () => {
     try { const paths = await backend.pickFiles(); if (paths.length) await addPaths(paths); } catch (e) { toast.error(cleanError(e)); }
@@ -119,8 +144,8 @@ export function ChatScreen(p: Props) {
     const regenerate = !!opts.regenerate;
     const typed = input.trim();
     if (busyRef.current || p.loadingId !== null) return;
-    if (!regenerate && !opts.edit && !typed && attachments.length === 0) return;
-    const text = opts.edit ? opts.edit.text : regenerate ? typed : withAttachments(typed || t("attach.default"), attachments);
+    if (!regenerate && !opts.edit && !typed && attachments.length === 0 && pictures.length === 0) return;
+    const text = opts.edit ? opts.edit.text : regenerate ? typed : withImages(withAttachments(typed || (pictures.length ? t("pic.default") : t("attach.default")), attachments), pictures.map((x) => x.name));
     const lastUser = [...items].reverse().find((i) => i.kind === "user");
     const sendText = regenerate ? (lastUser?.kind === "user" ? lastUser.text : "") : text;
     if (regenerate && !sendText) return;
@@ -140,6 +165,8 @@ export function ChatScreen(p: Props) {
       } else {
         setInput("");
         setAttachments([]);
+        setPictures([]);
+        picCount.current = 0;
         if (cid === null) {
           const c = await backend.createChat(s.autoTitle ? (typed || attachments[0]?.name || t("chat.untitled")).slice(0, 40) : t("chat.untitled"), p.mode);
           cid = c.id;
@@ -160,7 +187,7 @@ export function ChatScreen(p: Props) {
       await p.onChanged();
       await p.refreshEngine(); // the engine may have stopped; keep the model indicator honest
     }
-  }, [input, items, attachments, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, s.thinking, s.interpreter, s.customInstructions, s.personas, s.activePersona, s.memoryOn, s.memory, posture, p, t]);
+  }, [input, items, attachments, pictures, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, s.thinking, s.interpreter, s.customInstructions, s.personas, s.activePersona, s.memoryOn, s.memory, posture, p, t]);
 
   const agentRuns = useMemo<AgentRun[]>(() => items.flatMap((i) => (i.kind === "tool" && i.card.name === "run_command" && (i.card.status === "done" || i.card.status === "error") ? [{ id: i.card.id, command: i.card.args.command ?? "", output: i.card.output ?? "", ok: i.card.status === "done" }] : [])), [items]);
 
@@ -185,7 +212,8 @@ export function ChatScreen(p: Props) {
   const editMessage = useCallback((it: Extract<Item, { kind: "user" }>, newBody: string) => {
     if (it.id === undefined || busyRef.current) return;
     const blocks = attachmentBlocks(it.text);
-    void send({ edit: { from: it.id, text: [newBody.trim(), blocks].filter(Boolean).join("\n\n") } });
+    const pics = imageMarkers(it.text);
+    void send({ edit: { from: it.id, text: [[newBody.trim(), blocks].filter(Boolean).join("\n\n"), pics].filter(Boolean).join("\n") } });
   }, [send]);
 
   const lastAiIdx = useMemo(() => items.map((i) => i.kind === "ai").lastIndexOf(true), [items]);
@@ -202,7 +230,7 @@ export function ChatScreen(p: Props) {
       interpreterOn={!!s.interpreter} onToggleInterpreter={() => setSetting("interpreter", !s.interpreter)}
       thinking={String(s.thinking)} onThinking={(m) => setSetting("thinking", m)}
       personas={personas} activePersona={String(s.activePersona || "")} onPersona={(id) => setSetting("activePersona", id)}
-      attachments={attachments} onAttach={() => void attach()} onRemoveAttachment={(i) => setAttachments((a) => a.filter((_, j) => j !== i))}
+      attachments={attachments} pictures={pictures} onPictures={(f) => void addPictures(f)} onRemovePicture={(i) => { setPictures((a) => a.filter((_, j) => j !== i)); picCount.current = Math.max(0, picCount.current - 1); }} onAttach={() => void attach()} onRemoveAttachment={(i) => setAttachments((a) => a.filter((_, j) => j !== i))}
       left={isCode ? <PosturePicker value={posture} onChange={(v) => setSetting("posture", v)} /> : undefined}
       right={<ModelPicker engine={p.engine} models={p.models} hw={p.hw} loadingId={p.loadingId} onLoad={p.onLoad} onUnload={p.onUnload} onManage={p.onManage} />}
       disabledReason={p.loadingId !== null ? t("picker.loading") : noFolder ? t("code.needFolder") : undefined}

@@ -48,6 +48,7 @@ impl AppState {
         }
     }
     pub fn models_dir(&self) -> PathBuf { self.data_dir.join("models") }
+    pub fn images_dir(&self) -> PathBuf { self.data_dir.join("images") }
     pub fn undo_dir(&self) -> PathBuf { self.data_dir.join("undo") }
     fn json_list(&self, name: &str) -> Vec<String> {
         std::fs::read_to_string(self.data_dir.join(name)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()

@@ -407,3 +407,17 @@ select:disabled, input:disabled { opacity: 0.55; }
 .palette-list { max-height: 50vh; overflow: auto; padding: 6px; }
 .palette-item { display: flex; align-items: center; gap: 12px; width: 100%; border: 0; background: transparent; padding: 9px 12px; border-radius: 10px; text-align: left; }
 .palette-item.on { background: var(--blue-soft); } .palette-item .pl { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .palette-item .pg { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+
+/* pictures */
+.pic-row { display: flex; gap: 8px; flex-wrap: wrap; padding: 2px 2px 8px; }
+.pic-thumb { position: relative; width: 64px; height: 64px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: var(--panel-2); }
+.pic-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pic-x { position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; display: grid; place-items: center; border: 0; border-radius: 50%; background: rgba(0, 0, 0, 0.62); color: #fff; padding: 0; cursor: pointer; }
+.pic-x:hover { background: rgba(0, 0, 0, 0.85); }
+.msg-pics { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.msg-pic { max-width: 220px; max-height: 180px; border-radius: 10px; display: block; object-fit: cover; }
+.msg-pic.loading { width: 120px; height: 90px; background: var(--panel-2); }
+.pic-missing { font-size: 12.5px; color: var(--muted); }
+.pill.moe { background: var(--blue-soft); color: var(--blue); border-color: transparent; font-weight: 600; cursor: help; }
+.rc-speed { font-size: 12.5px; margin: -2px 0 6px; }
+.rc-vision { display: flex; align-items: center; gap: 6px; font-size: 12.5px; margin-bottom: 8px; color: var(--muted); cursor: pointer; }

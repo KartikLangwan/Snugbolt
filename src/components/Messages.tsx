@@ -1,19 +1,39 @@
-import { memo, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { Icon } from "../lib/icons";
 import { splitAttachments } from "../lib/attachments";
+import { splitImages } from "../lib/images";
+import { backend } from "../lib/backend";
 import { renderMarkdown } from "../lib/markdown";
 import { useSettings } from "../lib/settings";
 import type { Source } from "../lib/types";
 import { useT } from "../lib/useT";
 
+const picCache = new Map<string, string>();
+
+function Picture({ name }: { name: string }) {
+  const t = useT();
+  const [url, setUrl] = useState<string | null>(picCache.get(name) ?? null);
+  const [missing, setMissing] = useState(false);
+  useEffect(() => {
+    if (url) return;
+    let live = true;
+    void backend.readImage(name).then((u) => { picCache.set(name, u); if (live) setUrl(u); }).catch(() => { if (live) setMissing(true); });
+    return () => { live = false; };
+  }, [name, url]);
+  if (missing) return <span className="pic-missing">{t("pic.open")}?</span>;
+  return url ? <img className="msg-pic" src={url} alt={t("pic.alt")} /> : <span className="msg-pic loading" />;
+}
+
 export function UserMsg({ text, onEdit }: { text: string; onEdit?: (newText: string) => void }) {
   const t = useT();
-  const { text: body, files } = splitAttachments(text);
+  const { text: t0, files } = splitAttachments(text);
+  const { text: body, images } = splitImages(t0);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(body);
-  const save = () => { const v = draft.trim(); if (v || files.length) { setEditing(false); onEdit?.(v); } };
+  const save = () => { const v = draft.trim(); if (v || files.length || images.length) { setEditing(false); onEdit?.(v); } };
   return (
     <div className={"msg-user" + (editing ? " editing" : "")}>
+      {images.length > 0 && <div className="msg-pics">{images.map((n) => <Picture key={n} name={n} />)}</div>}
       {files.length > 0 && <div className="file-chips">{files.map((f, i) => <span key={i} className="file-chip"><Icon name="file" size={13} />{f.name}<span className="muted">{Math.max(1, Math.round(f.chars / 1000))}k</span></span>)}</div>}
       {editing ? (
         <>

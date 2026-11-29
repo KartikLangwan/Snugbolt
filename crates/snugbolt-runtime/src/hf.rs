@@ -106,7 +106,7 @@ pub fn parse_files(v: &Value) -> Vec<HfFile> {
                 .filter_map(|e| {
                     let name = e.get("path")?.as_str()?.to_string();
                     let lower = name.to_lowercase();
-                    if !lower.ends_with(".gguf") || lower.contains("mmproj") || is_split_shard(&lower) {
+                    if !lower.ends_with(".gguf") || lower.contains("mmproj") || lower.starts_with("mtp-") || is_split_shard(&lower) {
                         return None;
                     }
                     let size = e.pointer("/lfs/size").and_then(Value::as_u64).or_else(|| e.get("size").and_then(Value::as_u64)).unwrap_or(0);
