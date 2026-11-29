@@ -149,8 +149,8 @@ export function Composer(p: Props) {
                 </div>
               )}
             </Popover>
-            {p.webOn && <button className="chip toggle-chip on" onClick={p.onToggleWeb} aria-pressed title={t("chat.webOn")}><Icon name="globe" size={14} /><span className="chip-t">{t("chat.webOn")}</span></button>}
-            {p.interpreterOn && <button className="chip toggle-chip on" onClick={p.onToggleInterpreter} aria-pressed title={t("tools.interpreter")}><Icon name="code" size={14} /><span className="chip-t">{t("chip.interpreter")}</span></button>}
+            {p.webOn && <button className="chip toggle-chip on icon-only" onClick={p.onToggleWeb} aria-pressed aria-label={t("chat.webOn")} title={t("chat.webOn")}><Icon name="globe" size={14} /><span className="chip-t">{t("chat.webOn")}</span></button>}
+            {p.interpreterOn && <button className="chip toggle-chip on icon-only" onClick={p.onToggleInterpreter} aria-pressed aria-label={t("tools.interpreter")} title={t("tools.interpreter")}><Icon name="code" size={14} /><span className="chip-t">{t("chip.interpreter")}</span></button>}
             {p.thinking !== "auto" && <button className="chip toggle-chip on" onClick={() => p.onThinking("auto")} title={t("tools.thinking")}><Icon name="bolt" size={14} /><span className="chip-t">{p.thinking === "on" ? t("chip.think.on") : t("chip.think.off")}</span></button>}
             {p.left}
           </div>

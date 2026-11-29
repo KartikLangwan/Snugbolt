@@ -161,7 +161,7 @@ button[disabled] { cursor: not-allowed; }
 .codebar button:hover { background: var(--hover); color: var(--text); }
 .codeblock pre { margin: 0; padding: 12px 14px; overflow: auto; }
 .codeblock code { background: transparent; border: 0; padding: 0; font-size: 13px; line-height: 1.55; }
-.md.live::after { content: ""; display: inline-block; width: 8px; height: 16px; margin-left: 3px; vertical-align: -2px; border-radius: 2px; background: var(--bolt); animation: blink 1s steps(2) infinite; }
+.md.live > :last-child::after { content: ""; display: inline-block; width: 8px; height: 16px; margin-left: 3px; vertical-align: -2px; border-radius: 2px; background: var(--bolt); animation: blink 1s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 .msg-actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12.5px; }
 .sources { display: flex; flex-wrap: wrap; gap: 6px; margin-left: 40px; }
@@ -339,3 +339,7 @@ select:disabled, input:disabled { opacity: 0.55; }
 .cmd.code { color: var(--text); }
 .setting.col { flex-direction: column; align-items: stretch; gap: 8px; }
 .setting textarea { width: 100%; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); resize: vertical; }
+
+.searchbox input, .searchbox input[type="search"] { border: 0; padding: 0; min-width: 0; background: transparent; border-radius: 0; box-shadow: none; }
+.toggle-chip.icon-only { width: 30px; padding: 0; justify-content: center; }
+.toggle-chip.icon-only .chip-t { display: none; }

@@ -25,6 +25,7 @@ impl Host for H {
     fn approve(&mut self, _c: &ToolCard) -> bool { true }
     fn cancelled(&self) -> bool { false }
     fn run_command(&mut self, _c: &str) -> Result<String, String> { Ok("ok".into()) }
+    fn run_code(&mut self, code: &str) -> Result<String, String> { snugbolt_runtime::sandbox::run_js(code, std::time::Duration::from_secs(10)) }
     fn web_search(&mut self, _q: &str) -> Result<String, String> { Ok("none".into()) }
     fn fetch_page(&mut self, _u: &str) -> Result<String, String> { Ok("none".into()) }
 }
@@ -90,5 +91,23 @@ fn real_model_reads_then_edits_a_file_with_approval() {
     eprintln!("SECONDS: {:.1}", t0.elapsed().as_secs_f32());
     eprintln!("CARDS: {:?}", host.cards.iter().map(|c| (c.name.clone(), c.status)).collect::<Vec<_>>());
     eprintln!("FILE NOW: {:?}", std::fs::read_to_string(dir.path().join("greeting.txt")).unwrap());
+    eprintln!("FINAL: {:?}", out.final_text);
+}
+
+#[test]
+fn real_model_uses_the_code_sandbox_for_math() {
+    let Some((bin, model)) = env() else { return };
+    let logs = tempfile::tempdir().unwrap();
+    let eng = Engine::start(&bin, &model, &EngineOpts { ctx: 4096, ..Default::default() }, logs.path(), 120).expect("engine starts");
+    let mut client = ChatClient::local(eng.base_url(), Arc::new(AtomicBool::new(false)));
+    client.temperature = 0.1;
+    let ws = Workspace::default();
+    let mut host = H { tokens: String::new(), cards: vec![] };
+    let sys = snugbolt_core::prompt::build_system_prompt("2026-11-29", Mode::Chat);
+    let mut msgs = vec![ChatMsg::new("system", &sys), ChatMsg::new("user", "Use the run_code tool to compute the sum of all integers from 1 to 1000, then tell me the result.")];
+    let t0 = Instant::now();
+    let out = run_agent(&mut client, &mut host, &ws, Mode::Chat, Posture::Ask, 3, &mut msgs).expect("agent runs");
+    eprintln!("SECONDS: {:.1}", t0.elapsed().as_secs_f32());
+    eprintln!("CARDS: {:?}", host.cards.iter().map(|c| (c.name.clone(), c.status, c.output.clone())).collect::<Vec<_>>());
     eprintln!("FINAL: {:?}", out.final_text);
 }
