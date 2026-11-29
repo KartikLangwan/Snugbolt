@@ -134,7 +134,7 @@ export default function App() {
             onChatCreated={async (id) => { setActive((a) => ({ ...a, [mode]: id })); await refreshChats(); }}
             onChanged={refreshChats}
             engine={engine} models={models} hw={hw} loadingId={loadingId}
-            onLoad={(m) => void loadModel(m)} onUnload={() => void unload()} onManage={() => setScreen("models")} refreshEngine={refreshEngine}
+            onLoad={(m) => void loadModel(m)} onUnload={() => void unload()} onManage={() => setScreen("models")} refreshEngine={refreshEngine} onNewChat={newChat}
             workspaces={workspaces} onAddFolder={() => void addFolder()}
             onRemoveFolder={async (p) => { try { setWorkspaces(await backend.removeWorkspace(p)); } catch (e) { toast.error(String(e)); } }}
           />

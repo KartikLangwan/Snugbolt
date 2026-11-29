@@ -3,10 +3,11 @@ import { Composer } from "../components/Composer";
 import { AiMsg, ErrorRow, SourcesRow, UserMsg } from "../components/Messages";
 import { ModelPicker } from "../components/ModelPicker";
 import { PosturePicker } from "../components/PosturePicker";
-import { RightPanel } from "../components/RightPanel";
+import { RightPanel, type PanelTab } from "../components/RightPanel";
+import type { AgentRun } from "../components/Terminal";
 import { ToolCardView } from "../components/ToolCardView";
 import { backend } from "../lib/backend";
-import { cleanError } from "../lib/toast";
+import { cleanError, toast } from "../lib/toast";
 import { Icon } from "../lib/icons";
 import { setSetting, useSettings } from "../lib/settings";
 import { applyEvent, changesFromItems, itemsFromMessages } from "../lib/stream";
@@ -27,6 +28,7 @@ interface Props {
   onUnload: () => void;
   onManage: () => void;
   refreshEngine: () => Promise<void>;
+  onNewChat: () => void;
   workspaces: string[];
   onAddFolder: () => void;
   onRemoveFolder: (p: string) => void;
@@ -41,6 +43,7 @@ export function ChatScreen(p: Props) {
   const idRef = useRef<number | null>(p.chatId);
   const runRef = useRef(0); // identifies the current answer; events from older answers are ignored
   const busyRef = useRef(false);
+  const [panelTab, setPanelTab] = useState<PanelTab>("files");
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const posture = (["plan", "ask", "accept_edits", "full"].includes(s.posture) ? s.posture : "ask") as Posture;
@@ -99,7 +102,7 @@ export function ChatScreen(p: Props) {
       }
       if (cid === null) return;
       await backend.chatSend(
-        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: Number(s.temperature) || 0.7, web: s.webSearch, searchEngine: String(s.searchEngine), regenerate },
+        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: Number(s.temperature) || 0.7, web: s.webSearch, searchEngine: String(s.searchEngine), regenerate, maxSteps: Number(s.maxSteps) || 20, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions },
         (ev) => live(() => setItems((x) => applyEvent(x, ev))),
       );
     } catch (e) {
@@ -109,7 +112,25 @@ export function ChatScreen(p: Props) {
       await p.onChanged();
       await p.refreshEngine(); // the engine may have stopped; keep the model indicator honest
     }
-  }, [input, items, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, posture, p, t]);
+  }, [input, items, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, posture, p, t]);
+
+  const agentRuns = useMemo<AgentRun[]>(() => items.flatMap((i) => (i.kind === "tool" && i.card.name === "run_command" && (i.card.status === "done" || i.card.status === "error") ? [{ id: i.card.id, command: i.card.args.command ?? "", output: i.card.output ?? "", ok: i.card.status === "done" }] : [])), [items]);
+
+  const undo = useCallback(async (cardId: string) => {
+    const cid = idRef.current;
+    if (cid === null) return;
+    try {
+      await backend.undoEdit(cid, cardId);
+      setItems((x) => x.map((it) => (it.kind === "tool" && it.card.id === cardId ? { ...it, card: { ...it.card, status: "undone" as const } } : it)));
+      toast.ok(t("toast.undone"));
+    } catch (e) { toast.error(cleanError(e)); }
+  }, [t]);
+
+  const slash = useCallback((id: string) => {
+    if (id === "plan" || id === "ask" || id === "accept_edits" || id === "full") setSetting("posture", id);
+    else if (id === "clear") p.onNewChat();
+    else if (id === "terminal") { setSetting("rightPanel", true); setPanelTab("terminal"); }
+  }, [p]);
 
   const lastAiIdx = useMemo(() => items.map((i) => i.kind === "ai").lastIndexOf(true), [items]);
   const changes = useMemo(() => changesFromItems(items), [items]);
@@ -126,6 +147,8 @@ export function ChatScreen(p: Props) {
       right={<ModelPicker engine={p.engine} models={p.models} hw={p.hw} loadingId={p.loadingId} onLoad={p.onLoad} onUnload={p.onUnload} onManage={p.onManage} />}
       disabledReason={p.loadingId !== null ? t("picker.loading") : noFolder ? t("code.needFolder") : undefined}
       sendDisabled={p.loadingId !== null}
+      onSlash={isCode ? slash : undefined}
+      fileSearch={isCode && p.workspaces[0] ? (q) => backend.workspaceFiles(p.workspaces[0], q) : undefined}
     />
   );
 
@@ -174,7 +197,7 @@ export function ChatScreen(p: Props) {
                   switch (it.kind) {
                     case "user": return <UserMsg key={it.key} text={it.text} />;
                     case "ai": return <AiMsg key={it.key} text={it.text} live={it.live} stats={it.stats} onRetry={i === lastAiIdx && !busy ? () => void send(true) : undefined} />;
-                    case "tool": return <ToolCardView key={it.key} card={it.card} onDecide={(id, allow) => void backend.approveTool(id, allow)} />;
+                    case "tool": return <ToolCardView key={it.key} card={it.card} onDecide={(id, allow) => void backend.approveTool(id, allow)} onUndo={isCode ? (id) => void undo(id) : undefined} />;
                     case "sources": return <SourcesRow key={it.key} items={it.items} />;
                     case "error": return <ErrorRow key={it.key} text={it.text} />;
                   }
@@ -186,7 +209,7 @@ export function ChatScreen(p: Props) {
           </>
         )}
       </div>
-      {isCode && s.rightPanel && <RightPanel roots={p.workspaces} changes={changes} refreshKey={items.length} />}
+      {isCode && s.rightPanel && <RightPanel roots={p.workspaces} changes={changes} refreshKey={items.length} tab={panelTab} onTab={setPanelTab} agentRuns={agentRuns} cmdTimeout={Number(s.cmdTimeout) || 120} />}
     </div>
   );
 }

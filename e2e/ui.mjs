@@ -77,6 +77,56 @@ await p.click(".tc-actions .btn:has-text('Reject')");
 await p.waitForSelector(".msg-actions:last-of-type, .md", { timeout: 15000 }); await idle();
 ok(await p.locator(".toolcard.rejected").count() >= 1, "rejecting an edit shows a rejected card and the answer continues");
 
+// ---- Code mode extras: slash commands, @mentions, terminal, git, undo
+await p.click(".modeswitch button:has-text('Code')"); await p.click("text=New session"); await p.waitForSelector(".empty-hero");
+await p.fill("textarea", "/pl"); await p.waitForSelector(".sug-item");
+ok((await p.locator(".sug-item").first().innerText()).includes("/plan"), "typing /pl suggests /plan");
+await p.keyboard.press("Enter");
+ok((await p.locator(".posture-chip").innerText()).includes("Plan"), "/plan switches the permission mode to Plan");
+await p.fill("textarea", "/full"); await p.keyboard.press("Enter");
+ok((await p.locator(".posture-chip").innerText()).includes("Full"), "/full switches to Full access");
+await p.fill("textarea", "/ask"); await p.keyboard.press("Enter");
+await p.fill("textarea", "look at @pars"); await p.waitForSelector(".sug-item");
+await p.keyboard.press("Enter");
+ok((await p.inputValue("textarea")).includes("@src/parser.rs"), "@ mention inserts the file path");
+await p.fill("textarea", "");
+
+await p.fill("textarea", "/terminal"); await p.keyboard.press("Enter");
+await p.waitForSelector(".term");
+await p.fill(".term-input input", "ls"); await p.keyboard.press("Enter");
+await p.waitForSelector(".tl.out:has-text('Cargo.toml')");
+ok(true, "terminal runs a command and streams output");
+await p.fill(".term-input input", "cargo test"); await p.keyboard.press("Enter");
+await p.waitForSelector(".tl.out:has-text('3 passed')", { timeout: 10000 });
+await p.waitForFunction(() => !document.querySelector(".term-input input").disabled);
+await p.fill(".term-input input", "sleep 10"); await p.keyboard.press("Enter");
+await p.waitForSelector(".term-bar .btn:has-text('Stop')"); await p.click(".term-bar .btn:has-text('Stop')");
+await p.waitForSelector(".tl.err:has-text('Stopped')"); await p.waitForFunction(() => !document.querySelector(".term-input input").disabled);
+ok(true, "Stop ends a long command and re-enables the prompt");
+await p.fill(".term-input input", "cd src"); await p.keyboard.press("Enter");
+await p.waitForFunction(() => document.querySelector(".term-cwd")?.textContent?.includes("src"));
+ok(true, "cd changes the shown folder");
+await p.click(".term-input input"); await p.keyboard.press("ArrowUp");
+ok((await p.inputValue(".term-input input")) === "cd src", "arrow-up recalls history");
+
+await p.click(".rp-tabs button:has-text('Changes')"); await p.waitForSelector(".git-head");
+ok((await p.locator(".git-head").innerText()).includes("main"), "Changes tab shows the Git branch");
+await p.click(".change-row:has-text('parser.rs')"); await p.waitForSelector(".diff.small .dl.add");
+ok(true, "clicking a changed file shows its diff");
+
+// undo an applied edit
+await p.click("text=New session");
+await send("Fix the bug where parse() creates empty tokens");
+await p.waitForSelector(".toolcard.pending_approval", { timeout: 15000 });
+await p.click(".tc-actions .btn-primary");
+await p.waitForSelector(".toolcard.pending_approval", { timeout: 15000 }); await p.click(".tc-actions .btn-primary");
+await p.waitForSelector(".msg-actions", { timeout: 15000 }); await idle();
+await p.click(".toolcard.done:has(.diff) .tc-actions .btn:has-text('Undo')");
+await p.waitForSelector(".toolcard.undone");
+ok(true, "Undo marks the edit as undone");
+await p.click(".rp-tabs button:has-text('Terminal')");
+ok((await p.locator(".tl.agent").count()) >= 1, "commands run by the agent appear in the terminal");
+
 // keyboard + settings + language + theme
 await p.keyboard.press("Control+4"); await p.waitForSelector(".settings");
 await p.selectOption("select[aria-label='Language']", "hi");

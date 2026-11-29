@@ -16,7 +16,6 @@ export interface Settings {
   temperature: number;
   context: number;
   idleUnload: number;
-  approvals: boolean;
   startup: boolean;
   tray: boolean;
   flash: boolean;
@@ -27,6 +26,9 @@ export interface Settings {
   lastModel: string;
   hfToken: string;
   posture: string;
+  cmdTimeout: number;
+  maxSteps: number;
+  projectInstructions: boolean;
   [k: string]: string | number | boolean;
 }
 
@@ -43,7 +45,6 @@ export const DEFAULTS: Settings = {
   temperature: 0.7,
   context: 8192,
   idleUnload: 10,
-  approvals: true,
   startup: false,
   tray: false,
   flash: true,
@@ -54,6 +55,9 @@ export const DEFAULTS: Settings = {
   lastModel: "",
   hfToken: "",
   posture: "ask",
+  cmdTimeout: 120,
+  maxSteps: 20,
+  projectInstructions: true,
 };
 
 const KEY = "snugbolt.settings.v1";

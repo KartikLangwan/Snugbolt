@@ -177,6 +177,22 @@ impl Workspace {
         }
     }
 
+    /// Files whose path contains `query` (case-insensitive), shortest paths first. For `@` mentions.
+    pub fn find_files(&self, query: &str, limit: usize) -> Vec<String> {
+        let q = query.trim().to_lowercase();
+        let mut all: Vec<String> = Vec::new();
+        self.walk(&mut |p| {
+            let d = self.display(p);
+            if q.is_empty() || d.to_lowercase().contains(&q) {
+                all.push(d);
+            }
+            all.len() < 2000
+        });
+        all.sort_by(|a, b| a.len().cmp(&b.len()).then(a.cmp(b)));
+        all.truncate(limit);
+        all
+    }
+
     pub fn glob(&self, pattern: &str) -> Vec<String> {
         let mut out = Vec::new();
         self.walk(&mut |p| {
@@ -425,6 +441,16 @@ mod tests {
         let (name, text) = w.project_instructions(10).unwrap();
         assert_eq!(name, "SNUGBOLT.md");
         assert!(text.starts_with("xxxxxxxxxx") && text.ends_with("[cut]"));
+    }
+
+    #[test]
+    fn find_files_matches_substrings_shortest_first() {
+        let (_d, w) = ws();
+        assert_eq!(w.find_files("main", 5), vec!["src/main.rs"]);
+        assert_eq!(w.find_files("READ", 5), vec!["README.md"]);
+        assert_eq!(w.find_files("", 1).len(), 1);
+        assert!(w.find_files("zzz-nothing", 5).is_empty());
+        assert!(w.find_files("junk", 5).is_empty(), "node_modules is skipped");
     }
 
     #[test]

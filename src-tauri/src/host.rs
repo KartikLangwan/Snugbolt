@@ -3,6 +3,7 @@
 
 use serde::Serialize;
 use snugbolt_core::agent::{Host, Source, StreamEvent, ToolCard};
+use snugbolt_core::workspace::WritePlan;
 use snugbolt_core::search::{format_for_model, trim_results, QueryCache, SearchProvider};
 use snugbolt_core::store::Store;
 use snugbolt_runtime::{engine::{Engine, EngineOpts}, hardware::Hardware, process, web};
@@ -33,6 +34,9 @@ pub struct AppState {
     pub approvals: Mutex<HashMap<String, mpsc::Sender<bool>>>,
     pub downloads: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub search_cache: Mutex<QueryCache>,
+    pub term_busy: AtomicBool,
+    pub term_cancel: AtomicBool,
+    pub term_cwd: Mutex<HashMap<String, PathBuf>>,
 }
 
 impl AppState {
@@ -40,10 +44,11 @@ impl AppState {
         Self {
             store: Mutex::new(store), data_dir, portable, hardware: Mutex::new(None), engine: Mutex::new(None), opts: Mutex::new(EngineOpts::default()),
             loading: AtomicBool::new(false), busy: AtomicBool::new(false), installing: AtomicBool::new(false), cancel: Arc::new(AtomicBool::new(false)), install_cancel: AtomicBool::new(false),
-            approvals: Mutex::new(HashMap::new()), downloads: Mutex::new(HashMap::new()), search_cache: Mutex::new(QueryCache::default()),
+            approvals: Mutex::new(HashMap::new()), downloads: Mutex::new(HashMap::new()), search_cache: Mutex::new(QueryCache::default()), term_busy: AtomicBool::new(false), term_cancel: AtomicBool::new(false), term_cwd: Mutex::new(HashMap::new()),
         }
     }
     pub fn models_dir(&self) -> PathBuf { self.data_dir.join("models") }
+    pub fn undo_dir(&self) -> PathBuf { self.data_dir.join("undo") }
     fn json_list(&self, name: &str) -> Vec<String> {
         std::fs::read_to_string(self.data_dir.join(name)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
@@ -83,13 +88,14 @@ pub struct TauriHost {
     root: Option<PathBuf>,
     web: bool,
     engine: String,
+    cmd_timeout: Duration,
     seg: String,
     card_msgs: HashMap<String, i64>,
 }
 
 impl TauriHost {
-    pub fn new(app: AppHandle, chat_id: i64, channel: Channel<StreamEvent>, root: Option<PathBuf>, web: bool, engine: String) -> Self {
-        Self { app, chat_id, channel, root, web, engine, seg: String::new(), card_msgs: HashMap::new() }
+    pub fn new(app: AppHandle, chat_id: i64, channel: Channel<StreamEvent>, root: Option<PathBuf>, web: bool, engine: String, cmd_timeout: Duration) -> Self {
+        Self { app, chat_id, channel, root, web, engine, cmd_timeout, seg: String::new(), card_msgs: HashMap::new() }
     }
     fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) }
 
@@ -146,9 +152,20 @@ impl Host for TauriHost {
 
     fn cancelled(&self) -> bool { self.app.state::<AppState>().cancel.load(Ordering::Relaxed) }
 
+    fn on_applied(&mut self, card: &ToolCard, plan: &WritePlan) {
+        // Keep what is needed to undo this edit (skipped for very large files).
+        let big = plan.before.as_ref().map(|b| b.len()).unwrap_or(0).max(plan.new_content.len()) > 5_000_000;
+        if big { return; }
+        let st = self.app.state::<AppState>();
+        let dir = st.undo_dir();
+        if std::fs::create_dir_all(&dir).is_err() { return; }
+        let rec = serde_json::json!({ "path": plan.path, "before": plan.before, "after": plan.new_content });
+        let _ = std::fs::write(dir.join(format!("{}.json", card.id)), rec.to_string());
+    }
+
     fn run_command(&mut self, command: &str) -> Result<String, String> {
         let cwd = self.root.clone().ok_or("No workspace folder is open. Add a folder first.")?;
-        process::run_shell(command, &cwd, Duration::from_secs(120))
+        process::run_shell(command, &cwd, self.cmd_timeout)
     }
 
     fn web_search(&mut self, query: &str) -> Result<String, String> {

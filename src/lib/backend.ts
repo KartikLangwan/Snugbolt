@@ -3,7 +3,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { mock } from "./mock";
 import type {
-  ChatSendArgs, DownloadEvent, EngineStatus, Entry, Hardware, HfFile, HfModel, InstallEvent, LocalModel, StreamEvent,
+  ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, StreamEvent, TermEvent,
 } from "./types";
 
 export interface Chat { id: number; title: string; mode: string; updated_at: number }
@@ -61,8 +61,17 @@ export const backend = {
   cancelChat: (): Promise<void> => (inTauri ? invoke("cancel_chat") : mock.cancelChat()),
   chatSend(a: ChatSendArgs, on: (e: StreamEvent) => void): Promise<void> {
     if (!inTauri) return mock.chatSend(a, on);
-    return invoke("chat_send", { opts: { chatId: a.chatId, mode: a.mode, text: a.text, posture: a.posture, date: a.date, temperature: a.temperature, web: a.web, searchEngine: a.searchEngine, regenerate: !!a.regenerate }, onEvent: chan(on) });
+    return invoke("chat_send", { opts: { chatId: a.chatId, mode: a.mode, text: a.text, posture: a.posture, date: a.date, temperature: a.temperature, web: a.web, searchEngine: a.searchEngine, regenerate: !!a.regenerate, maxSteps: a.maxSteps, cmdTimeoutSecs: a.cmdTimeoutSecs, projectInstructions: !!a.projectInstructions }, onEvent: chan(on) });
   },
+
+  termRun: (root: string, command: string, timeoutSecs: number, on: (e: TermEvent) => void): Promise<void> =>
+    inTauri ? invoke("term_run", { root, command, timeoutSecs, onEvent: chan(on) }) : mock.termRun(root, command, on),
+  termCancel: (): Promise<void> => (inTauri ? invoke("term_cancel") : mock.termCancel()),
+  termCwd: (root: string): Promise<string> => (inTauri ? invoke("term_cwd", { root }) : Promise.resolve(root)),
+  gitStatus: (root: string): Promise<GitStatus> => (inTauri ? invoke("git_status", { root }) : mock.gitStatus()),
+  gitDiff: (root: string, path: string, untracked: boolean): Promise<DiffLine[]> => (inTauri ? invoke("git_diff", { root, path, untracked }) : mock.gitDiff(path)),
+  workspaceFiles: (root: string, query: string): Promise<string[]> => (inTauri ? invoke("workspace_files", { root, query }) : mock.workspaceFiles(query)),
+  undoEdit: (chatId: number, cardId: string): Promise<void> => (inTauri ? invoke("undo_edit", { chatId, cardId }) : mock.undoEdit(cardId)),
 
   async pickFolder(): Promise<string | null> {
     if (!inTauri) return mock.pickFolder();

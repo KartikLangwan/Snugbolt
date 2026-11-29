@@ -11,6 +11,15 @@ use std::collections::BTreeMap;
 
 pub const RESULT_MAX_CHARS: usize = 6000;
 
+/// Card ids must be unique across runs and restarts: models may reuse ids like `call_0`.
+fn unique_card_id(model_id: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let safe: String = model_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').take(24).collect();
+    format!("c{ms:x}-{}-{safe}", SEQ.fetch_add(1, Ordering::Relaxed))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolCallReq {
     pub id: String,
@@ -181,10 +190,11 @@ pub fn run_agent(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mode: M
                 "Skipped: too many tool calls in one message. Make fewer calls per step.".to_string()
             } else {
                 out.tool_calls += 1;
+                let card_id = unique_card_id(&req.id);
                 match validate_named(mode, &req.name, &req.args) {
                     Err(e) => {
                         invalid_streak += 1;
-                        let mut card = ToolCard { id: req.id.clone(), name: req.name.clone(), args: BTreeMap::new(), status: CardStatus::Error, summary: Some(format!("Invalid call to {}", req.name)), output: Some(e.to_string()), diff: None };
+                        let mut card = ToolCard { id: card_id.clone(), name: req.name.clone(), args: BTreeMap::new(), status: CardStatus::Error, summary: Some(format!("Invalid call to {}", req.name)), output: Some(e.to_string()), diff: None };
                         card.args.insert("error".into(), e.to_string());
                         host.emit(&StreamEvent::Tool { card });
                         format!("Invalid tool call: {e}. Fix the arguments and try again.")
@@ -197,7 +207,7 @@ pub fn run_agent(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mode: M
                         if *n > 2 {
                             "You already did this exact step. Try something different, or answer now.".to_string()
                         } else {
-                            execute_call(host, ws, posture, &req.id, &call)
+                            execute_call(host, ws, posture, &card_id, &call)
                         }
                     }
                 }
@@ -530,6 +540,17 @@ mod tests {
         let mut m = msgs();
         run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, 20, &mut m).unwrap();
         assert!(m.iter().any(|x| x.content.contains("already did this")));
+    }
+
+    #[test]
+    fn repeated_model_call_ids_still_give_unique_card_ids() {
+        let (_d, ws) = setup();
+        // The model reuses "call_0" for different calls, as some templates do.
+        let mut llm = Script(VecDeque::from([call("call_0", "read_file", json!({"path":"a.txt"})), call("call_0", "list_dir", json!({"path":"."})), say("ok")]), 0);
+        let mut host = TestHost::new(true);
+        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, 20, &mut msgs()).unwrap();
+        let ids: std::collections::BTreeSet<String> = host.events.iter().filter_map(|e| match e { StreamEvent::Tool { card } => Some(card.id.clone()), _ => None }).collect();
+        assert_eq!(ids.len(), 2, "two different cards, not one overwritten: {ids:?}");
     }
 
     #[test]

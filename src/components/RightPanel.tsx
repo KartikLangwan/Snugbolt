@@ -1,9 +1,12 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { backend } from "../lib/backend";
 import { Icon } from "../lib/icons";
 import type { FileChange } from "../lib/stream";
-import type { Entry } from "../lib/types";
+import type { DiffLine, Entry, GitStatus } from "../lib/types";
 import { useT } from "../lib/useT";
+import { Terminal, type AgentRun } from "./Terminal";
+
+export type PanelTab = "files" | "changes" | "terminal";
 
 function Tree({ root, rel, depth }: { root: string; rel: string; depth: number }) {
   const [entries, setEntries] = useState<Entry[] | null>(null);
@@ -25,25 +28,77 @@ function Tree({ root, rel, depth }: { root: string; rel: string; depth: number }
   );
 }
 
-export function RightPanel({ roots, changes, refreshKey }: { roots: string[]; changes: FileChange[]; refreshKey: number }) {
+function GitSection({ root, refreshKey }: { root: string; refreshKey: number }) {
   const t = useT();
-  const [tab, setTab] = useState<"files" | "changes">("files");
+  const [st, setSt] = useState<GitStatus | null>(null);
+  const [openFile, setOpenFile] = useState<string | null>(null);
+  const [diff, setDiff] = useState<DiffLine[]>([]);
+  const load = useCallback(() => { void backend.gitStatus(root).then(setSt).catch(() => setSt({ is_repo: false, branch: "", files: [] })); }, [root]);
+  useEffect(load, [load, refreshKey]);
+
+  const toggle = async (path: string, untracked: boolean) => {
+    if (openFile === path) { setOpenFile(null); return; }
+    setOpenFile(path);
+    setDiff([]);
+    try { setDiff(await backend.gitDiff(root, path, untracked)); } catch { setDiff([]); }
+  };
+
+  if (!st) return null;
+  if (!st.is_repo) return <div className="empty-note">{t("changes.noRepo")}</div>;
+  return (
+    <div>
+      <div className="git-head"><Icon name="code" size={14} /><b>{st.branch}</b><button className="icon-btn" onClick={load} title={t("changes.refresh")} aria-label={t("changes.refresh")}><Icon name="refresh" size={14} /></button></div>
+      {st.files.length === 0 && <div className="empty-note">{t("changes.clean")}</div>}
+      {st.files.map((f) => (
+        <div key={f.path}>
+          <button className="change-row btn-row" onClick={() => void toggle(f.path, f.status === "??")}>
+            <span className={"gs " + (f.status === "??" ? "u" : f.status.toLowerCase())}>{f.status === "??" ? "U" : f.status}</span><span className="tn">{f.path}</span>
+          </button>
+          {openFile === f.path && <div className="diff small">{diff.map((l, i) => <div key={i} className={"dl " + l.kind}><span className="sign">{l.kind === "add" ? "+" : l.kind === "del" ? "−" : " "}</span><span className="tx">{l.text || " "}</span></div>)}</div>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+interface Props {
+  roots: string[];
+  changes: FileChange[];
+  refreshKey: number;
+  tab: PanelTab;
+  onTab: (t: PanelTab) => void;
+  agentRuns: AgentRun[];
+  cmdTimeout: number;
+}
+
+export function RightPanel({ roots, changes, refreshKey, tab, onTab, agentRuns, cmdTimeout }: Props) {
+  const t = useT();
+  const primary = roots[0] ?? null;
   return (
     <aside className="rightpanel">
       <div className="rp-tabs" role="tablist">
-        <button role="tab" aria-selected={tab === "files"} className={tab === "files" ? "on" : ""} onClick={() => setTab("files")}>{t("code.files")}</button>
-        <button role="tab" aria-selected={tab === "changes"} className={tab === "changes" ? "on" : ""} onClick={() => setTab("changes")}>{t("code.changes")}{changes.length > 0 && <span className="count">{changes.length}</span>}</button>
+        <button role="tab" aria-selected={tab === "files"} className={tab === "files" ? "on" : ""} onClick={() => onTab("files")}>{t("code.files")}</button>
+        <button role="tab" aria-selected={tab === "changes"} className={tab === "changes" ? "on" : ""} onClick={() => onTab("changes")}>{t("code.changes")}{changes.length > 0 && <span className="count">{changes.length}</span>}</button>
+        <button role="tab" aria-selected={tab === "terminal"} className={tab === "terminal" ? "on" : ""} onClick={() => onTab("terminal")}><Icon name="terminal" size={14} />{t("code.terminal")}</button>
       </div>
-      <div className="rp-body">
+      <div className={"rp-body" + (tab === "terminal" ? " flush" : "")}>
         {tab === "files" && (roots.length === 0 ? <div className="empty-note">{t("code.noFiles")}</div> : roots.map((r) => (
           <div key={r + refreshKey}>
             <div className="rp-root"><Icon name="folderOpen" size={14} /><span>{r.split(/[\\/]/).pop()}</span></div>
             <Tree root={r} rel="." depth={0} />
           </div>
         )))}
-        {tab === "changes" && (changes.length === 0 ? <div className="empty-note">{t("code.noChanges")}</div> : changes.map((c) => (
-          <div key={c.path} className="change-row"><Icon name="file" size={14} /><span className="tn">{c.path}</span><span className="add">+{c.added}</span><span className="del">−{c.removed}</span></div>
-        )))}
+        {tab === "changes" && (
+          <>
+            <div className="rp-sub">{t("changes.session")}</div>
+            {changes.length === 0 ? <div className="empty-note">{t("code.noChanges")}</div> : changes.map((c) => (
+              <div key={c.path} className="change-row"><Icon name="file" size={14} /><span className="tn">{c.path}</span><span className="add">+{c.added}</span><span className="del">−{c.removed}</span></div>
+            ))}
+            {primary && (<><div className="rp-sub">{t("changes.git")}</div><GitSection root={primary} refreshKey={refreshKey} /></>)}
+          </>
+        )}
+        {/* The terminal stays mounted so its history survives tab switches. */}
+        <div style={{ display: tab === "terminal" ? "block" : "none", height: "100%" }}><Terminal root={primary} agentRuns={agentRuns} timeoutSecs={cmdTimeout} /></div>
       </div>
     </aside>
   );

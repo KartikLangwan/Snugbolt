@@ -46,7 +46,12 @@ const SECTIONS: Section[] = [
   ] },
   { id: "hf", title: "settings.hf", fields: [{ kind: "password", setting: "hfToken", label: "set.hfToken", help: "set.hfToken.help" }] },
   { id: "privacy", title: "settings.privacy", special: "privacy" },
-  { id: "code", title: "settings.code", fields: [{ kind: "select", setting: "posture", label: "set.defaultPosture", options: [{ value: "plan", label: "posture.plan", tr: true }, { value: "ask", label: "posture.ask", tr: true }, { value: "accept_edits", label: "posture.accept_edits", tr: true }, { value: "full", label: "posture.full", tr: true }] }] },
+  { id: "code", title: "settings.code", fields: [
+    { kind: "select", setting: "posture", label: "set.defaultPosture", options: [{ value: "plan", label: "posture.plan", tr: true }, { value: "ask", label: "posture.ask", tr: true }, { value: "accept_edits", label: "posture.accept_edits", tr: true }, { value: "full", label: "posture.full", tr: true }] },
+    { kind: "number", setting: "cmdTimeout", label: "set.cmdTimeout", min: 5, max: 1800 },
+    { kind: "number", setting: "maxSteps", label: "set.maxSteps", help: "set.maxSteps.help", min: 2, max: 50 },
+    { kind: "toggle", setting: "projectInstructions", label: "set.projectInstructions" },
+  ] },
   { id: "hardware", title: "settings.hardware", special: "hardware" },
   { id: "shortcuts", title: "settings.shortcuts", special: "shortcuts" },
   { id: "advanced", title: "settings.advanced", special: "advanced" },

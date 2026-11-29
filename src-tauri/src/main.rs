@@ -294,7 +294,11 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     let ctx = st.opts.lock().unwrap().ctx as usize;
     let history = st.store.lock().unwrap().messages(opts.chat_id).map_err(err)?;
     let mut msgs: Vec<ChatMsg> = history.iter().filter(|h| h.role == "user" || h.role == "assistant").map(|h| ChatMsg::new(&h.role, &h.content)).collect();
-    let sys = build_system_prompt(&opts.date, m);
+    let mut sys = build_system_prompt(&opts.date, m);
+    if m == Mode::Code && opts.project_instructions {
+        let ws0 = Workspace::new(st.workspaces().into_iter().map(PathBuf::from).collect());
+        if let Some((name, text)) = ws0.project_instructions(1500) { sys.push_str(&format!("\nProject notes from {name} (follow them):\n{text}")); }
+    }
     let mut budget = (ctx * 6 / 10).saturating_sub(estimate_tokens(&sys) + 400);
     let mut keep = 0usize;
     for h in msgs.iter().rev() { let t = estimate_tokens(&h.content); if t > budget && keep > 0 { break; } budget = budget.saturating_sub(t); keep += 1; }
@@ -305,7 +309,7 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     let ws = if m == Mode::Code { Workspace::new(st.workspaces().into_iter().map(PathBuf::from).collect()) } else { Workspace::default() };
     let mut client = ChatClient::local(base, st.cancel.clone());
     client.temperature = opts.temperature.clamp(0.0, 2.0);
-    let mut host = host::TauriHost::new(app.clone(), opts.chat_id, on_event.clone(), ws.roots().first().cloned(), opts.web, opts.search_engine.clone());
+    let mut host = host::TauriHost::new(app.clone(), opts.chat_id, on_event.clone(), ws.roots().first().cloned(), opts.web, opts.search_engine.clone(), std::time::Duration::from_secs(opts.cmd_timeout_secs.unwrap_or(120).clamp(5, 1800)));
 
     let t0 = std::time::Instant::now();
     let result = run_agent(&mut client, &mut host, &ws, m, posture, opts.max_steps.unwrap_or(m.max_steps()), &mut convo);
@@ -317,6 +321,88 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
             let _ = on_event.send(StreamEvent::Done { tokens: out.tokens, tps, ms });
         }
         Err(e) => { let _ = on_event.send(StreamEvent::Error { message: snugbolt_runtime::llm::friendly(&e) }); }
+    }
+    Ok(())
+}
+
+// ---------- Code mode: terminal, git, undo, file search ----------
+#[derive(Serialize, Clone)]
+struct TermEvent { kind: String, text: String, code: Option<i32> }
+
+/// Run one command for the Terminal tab and stream its output. One at a time.
+#[tauri::command(async)]
+fn term_run(st: tauri::State<AppState>, root: String, command: String, timeout_secs: Option<u64>, on_event: Channel<TermEvent>) -> Res<()> {
+    use snugbolt_core::permissions::{classify_command, CmdClass};
+    use snugbolt_runtime::process::{run_shell_stream, Exit};
+    let send = |kind: &str, text: &str, code: Option<i32>| { let _ = on_event.send(TermEvent { kind: kind.into(), text: text.into(), code }); };
+    if st.term_busy.swap(true, Ordering::SeqCst) { send("err", "A command is already running. Stop it first.", None); send("exit", "", Some(1)); return Ok(()); }
+    let _g = FlagGuard(&st.term_busy);
+    st.term_cancel.store(false, Ordering::Relaxed);
+
+    let root_path = PathBuf::from(&root);
+    if !root_path.is_dir() { send("err", "That folder no longer exists.", None); send("exit", "", Some(1)); return Ok(()); }
+    let cwd = st.term_cwd.lock().unwrap().get(&root).cloned().filter(|p| p.is_dir()).unwrap_or_else(|| root_path.clone());
+    let cmd = command.trim();
+
+    // `cd` is handled here, because each command runs in its own process.
+    if cmd == "cd" || cmd.starts_with("cd ") {
+        let target = cmd.strip_prefix("cd").unwrap_or("").trim().trim_matches('"');
+        let next = if target.is_empty() { root_path.clone() } else { let t = PathBuf::from(target); if t.is_absolute() { t } else { cwd.join(t) } };
+        match std::fs::canonicalize(&next) {
+            Ok(p) if p.is_dir() => { st.term_cwd.lock().unwrap().insert(root.clone(), p.clone()); send("cwd", &p.display().to_string(), None); send("exit", "", Some(0)); }
+            _ => { send("err", &format!("cd: no such folder: {target}"), None); send("exit", "", Some(1)); }
+        }
+        return Ok(());
+    }
+    if classify_command(cmd) == CmdClass::Blocked { send("err", "This command is blocked for safety and will not run.", None); send("exit", "", Some(1)); return Ok(()); }
+
+    let timeout = std::time::Duration::from_secs(timeout_secs.unwrap_or(600).clamp(5, 3600));
+    match run_shell_stream(cmd, &cwd, timeout, &st.term_cancel, &mut |is_err, line| send(if is_err { "err" } else { "out" }, line, None)) {
+        Ok(Exit::Code(c)) => send("exit", "", Some(c)),
+        Ok(Exit::Cancelled) => { send("err", "Stopped.", None); send("exit", "", Some(130)); }
+        Ok(Exit::TimedOut) => { send("err", &format!("Timed out after {}s and was stopped.", timeout.as_secs()), None); send("exit", "", Some(124)); }
+        Err(e) => { send("err", &e, None); send("exit", "", Some(1)); }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn term_cancel(st: tauri::State<AppState>) { st.term_cancel.store(true, Ordering::Relaxed); }
+
+#[tauri::command]
+fn term_cwd(st: tauri::State<AppState>, root: String) -> String {
+    st.term_cwd.lock().unwrap().get(&root).map(|p| p.display().to_string()).unwrap_or(root)
+}
+
+#[tauri::command(async)]
+fn git_status(root: String) -> snugbolt_runtime::git::GitStatus { snugbolt_runtime::git::status(std::path::Path::new(&root)) }
+
+#[tauri::command(async)]
+fn git_diff(root: String, path: String, untracked: bool) -> Res<Vec<snugbolt_core::workspace::DiffLine>> { snugbolt_runtime::git::diff(std::path::Path::new(&root), &path, untracked) }
+
+#[tauri::command]
+fn workspace_files(root: String, query: String) -> Vec<String> { Workspace::new(vec![PathBuf::from(root)]).find_files(&query, 12) }
+
+/// Undo an applied edit from its saved record, then mark the stored tool card as undone.
+#[tauri::command]
+fn undo_edit(st: tauri::State<AppState>, chat_id: i64, card_id: String) -> Res<()> {
+    if !card_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { return Err("invalid edit id".into()); }
+    let file = st.undo_dir().join(format!("{card_id}.json"));
+    let rec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).map_err(|_| "Nothing to undo: the undo record is missing.".to_string())?).map_err(err)?;
+    let path = PathBuf::from(rec["path"].as_str().ok_or("bad undo record")?);
+    let before: Option<String> = rec["before"].as_str().map(String::from);
+    let after = rec["after"].as_str().ok_or("bad undo record")?.to_string();
+    let ws = Workspace::new(st.workspaces().into_iter().map(PathBuf::from).collect());
+    ws.undo(&path, &before, &after).map_err(err)?;
+    let _ = std::fs::remove_file(&file);
+    // Mark the persisted card as undone so the history stays truthful.
+    let store = st.store.lock().unwrap();
+    if let Ok(msgs) = store.messages(chat_id) {
+        for m in msgs.iter().filter(|m| m.role == "tool") {
+            if let Ok(mut card) = serde_json::from_str::<snugbolt_core::agent::ToolCard>(&m.content) {
+                if card.id == card_id { card.status = snugbolt_core::agent::CardStatus::Undone; let _ = store.update_message(m.id, &serde_json::to_string(&card).unwrap_or_default()); }
+            }
+        }
     }
     Ok(())
 }
@@ -347,7 +433,7 @@ fn main() {
             hardware_info, engine_status, engine_install, cancel_install,
             list_models, import_model, delete_model, hf_search, hf_files, download_model, cancel_download, load_model, unload_model,
             list_workspaces, add_workspace, remove_workspace, workspace_dir,
-            approve_tool, cancel_chat, chat_send
+            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit
         ])
         .run(tauri::generate_context!())
         .expect("error while running Snugbolt");

@@ -3,6 +3,7 @@
 
 pub mod engine;
 pub mod hardware;
+pub mod git;
 pub mod hf;
 pub mod install;
 pub mod llm;

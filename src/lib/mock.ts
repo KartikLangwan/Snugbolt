@@ -1,7 +1,7 @@
 // Browser-only stand-in for the Rust backend: lets the UI be built, previewed and screenshotted
 // without Tauri. Never used inside the desktop app. Behaviour is scripted, not a model.
 import type {
-  ChatSendArgs, DownloadEvent, EngineStatus, Entry, Hardware, HfFile, HfModel, InstallEvent, LocalModel, StreamEvent, ToolCard,
+  ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, StreamEvent, TermEvent, ToolCard,
 } from "./types";
 import type { AppInfo, Chat, Message } from "./backend";
 
@@ -18,6 +18,7 @@ let loaded: string | null = null;
 let workspaces: string[] = ["/home/you/projects/snugbolt-demo"];
 const approvals = new Map<string, (ok: boolean) => void>();
 let cancelled = false;
+let termCancelled = false;
 
 const push = (chat_id: number, role: string, content: string): Message => {
   const m = { id: db.nm++, chat_id, role, content, origin: "local", created_at: nowS() };
@@ -73,6 +74,25 @@ export const mock = {
     };
     return tree[rel === "." ? "" : rel] ?? [];
   },
+  async termRun(_root: string, command: string, on: (e: TermEvent) => void): Promise<void> {
+    termCancelled = false;
+    const out = async (t: string, kind: "out" | "err" = "out") => { if (!termCancelled) { on({ kind, text: t }); await sleep(120); } };
+    const c = command.trim();
+    if (c === "ls") { await out("Cargo.toml"); await out("README.md"); await out("src"); await out("tests"); }
+    else if (c.startsWith("cargo test")) { await out("   Compiling snugbolt-demo v0.1.0"); await out("running 3 tests"); await out("test parser::empty_input ... ok"); await out("test parser::spaces ... ok"); await out("test parser::tabs ... ok"); await out(""); await out("test result: ok. 3 passed; 0 failed"); }
+    else if (c.startsWith("sleep")) { for (let i = 0; i < 40 && !termCancelled; i++) await sleep(100); }
+    else if (c.startsWith("cd")) { on({ kind: "cwd", text: "/home/you/projects/snugbolt-demo/src" }); }
+    else await out(`${c.split(" ")[0]}: command not found`, "err");
+    if (termCancelled) { on({ kind: "err", text: "Stopped." }); on({ kind: "exit", text: "", code: 130 }); } else on({ kind: "exit", text: "", code: c.includes("not-a-command") || !["ls", "cargo", "sleep", "cd"].includes(c.split(" ")[0]) ? 127 : 0 });
+  },
+  termCancel() { termCancelled = true; return Promise.resolve(); },
+  async gitStatus(): Promise<GitStatus> { return { is_repo: true, branch: "main", files: [{ status: "M", path: "src/parser.rs" }, { status: "??", path: "notes.md" }] }; },
+  async gitDiff(path: string): Promise<DiffLine[]> {
+    if (path === "notes.md") return [{ kind: "add", text: "# Notes" }, { kind: "add", text: "- check empty input" }];
+    return [{ kind: "ctx", text: "pub fn parse(input: &str) -> Vec<Token> {" }, { kind: "del", text: "    input.split(' ').map(Token::from).collect()" }, { kind: "add", text: "    input.split_whitespace().map(Token::from).collect()" }, { kind: "ctx", text: "}" }];
+  },
+  async workspaceFiles(q: string): Promise<string[]> { return ["src/main.rs", "src/parser.rs", "tests/parser_test.rs", "Cargo.toml", "README.md"].filter((f) => f.toLowerCase().includes(q.toLowerCase())); },
+  async undoEdit(_cardId: string) {},
   approveTool(id: string, allow: boolean) { approvals.get(id)?.(allow); return Promise.resolve(); },
   cancelChat() { cancelled = true; approvals.forEach((r) => r(false)); return Promise.resolve(); },
 

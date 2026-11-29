@@ -12,9 +12,12 @@ export interface DownloadEvent { id: string; done: number; total: number; state:
 export interface InstallEvent { stage: string; done: number; total: number }
 export interface Entry { name: string; path: string; is_dir: boolean }
 export interface Source { title: string; url: string }
+export interface TermEvent { kind: "out" | "err" | "cwd" | "exit"; text: string; code?: number | null }
+export interface GitFile { status: string; path: string }
+export interface GitStatus { is_repo: boolean; branch: string; files: GitFile[] }
 
 export interface DiffLine { kind: "add" | "del" | "ctx"; text: string }
-export type CardStatus = "pending_approval" | "running" | "done" | "rejected" | "error";
+export type CardStatus = "pending_approval" | "running" | "done" | "rejected" | "error" | "undone";
 export interface ToolCard {
   id: string;
   name: string;
@@ -51,4 +54,7 @@ export interface ChatSendArgs {
   web: boolean;
   searchEngine: string;
   regenerate?: boolean;
+  maxSteps?: number;
+  cmdTimeoutSecs?: number;
+  projectInstructions?: boolean;
 }

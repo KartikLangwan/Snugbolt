@@ -44,7 +44,7 @@ fn real_engine_loads_and_streams_a_chat_answer() {
     let mut host = H { tokens: String::new(), cards: vec![] };
     let mut msgs = vec![ChatMsg::new("system", "You are a helpful assistant. Be brief."), ChatMsg::new("user", "Say hello in five words.")];
     let t1 = Instant::now();
-    let out = run_agent(&mut client, &mut host, &ws, Mode::Chat, Posture::Ask, &mut msgs).expect("chat works");
+    let out = run_agent(&mut client, &mut host, &ws, Mode::Chat, Posture::Ask, 3, &mut msgs).expect("chat works");
     let secs = t1.elapsed().as_secs_f32();
     eprintln!("ANSWER: {:?}", out.final_text);
     eprintln!("TOKENS: {}  TIME: {:.2}s  SPEED: {:.1} tok/s", out.tokens, secs, out.tokens as f32 / secs);
@@ -66,7 +66,7 @@ fn real_model_can_use_a_file_tool_in_code_mode() {
     let mut host = H { tokens: String::new(), cards: vec![] };
     let sys = snugbolt_core::prompt::build_system_prompt("2026-11-29", Mode::Code);
     let mut msgs = vec![ChatMsg::new("system", &sys), ChatMsg::new("user", "Read notes.txt and tell me the secret code word.")];
-    let out = run_agent(&mut client, &mut host, &ws, Mode::Code, Posture::Ask, &mut msgs).expect("agent runs");
+    let out = run_agent(&mut client, &mut host, &ws, Mode::Code, Posture::Ask, 20, &mut msgs).expect("agent runs");
     eprintln!("TOOL CARDS: {:?}", host.cards.iter().map(|c| (c.name.clone(), c.status)).collect::<Vec<_>>());
     eprintln!("FINAL: {:?}", out.final_text);
     // A 0.5B model may not call tools reliably; this test records what happens. The loop itself must not fail.
@@ -86,7 +86,7 @@ fn real_model_reads_then_edits_a_file_with_approval() {
     let sys = snugbolt_core::prompt::build_system_prompt("2026-11-29", Mode::Code);
     let mut msgs = vec![ChatMsg::new("system", &sys), ChatMsg::new("user", "In greeting.txt replace the word world with Snugbolt.")];
     let t0 = Instant::now();
-    let out = run_agent(&mut client, &mut host, &ws, Mode::Code, Posture::Ask, &mut msgs).expect("agent runs");
+    let out = run_agent(&mut client, &mut host, &ws, Mode::Code, Posture::Ask, 20, &mut msgs).expect("agent runs");
     eprintln!("SECONDS: {:.1}", t0.elapsed().as_secs_f32());
     eprintln!("CARDS: {:?}", host.cards.iter().map(|c| (c.name.clone(), c.status)).collect::<Vec<_>>());
     eprintln!("FILE NOW: {:?}", std::fs::read_to_string(dir.path().join("greeting.txt")).unwrap());
