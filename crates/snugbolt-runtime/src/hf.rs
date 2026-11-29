@@ -25,6 +25,7 @@ pub struct HfFile {
 }
 
 fn get_json(url: &str, token: Option<&str>) -> Result<Value, String> {
+    crate::netlog::record("Hugging Face (model lists)", url);
     let mut req = crate::http().get(url).timeout(Duration::from_secs(25));
     if let Some(t) = token.filter(|t| !t.is_empty()) {
         req = req.set("Authorization", &format!("Bearer {t}"));
@@ -162,6 +163,7 @@ pub fn download(repo: &str, file: &str, save_as: Option<&str>, dir: &Path, token
     let part = dir.join(format!("{local}.part"));
     let have = part.metadata().map(|m| m.len()).unwrap_or(0);
     let url = format!("https://huggingface.co/{repo}/resolve/main/{}", url_encode(file));
+    crate::netlog::record("Model download", &url);
     let mut req = crate::http().get(&url);
     if let Some(t) = token.filter(|t| !t.is_empty()) {
         req = req.set("Authorization", &format!("Bearer {t}"));

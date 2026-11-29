@@ -19,6 +19,7 @@ interface Props {
   onSettings: () => void;
   onModels: () => void;
   onCollapse: () => void;
+  update?: { version: string; onOpen: () => void } | null;
 }
 
 export function Sidebar(p: Props) {
@@ -70,6 +71,7 @@ export function Sidebar(p: Props) {
         ))}
       </div>
 
+      {p.update && <button className="update-pill" onClick={p.update.onOpen}><Icon name="download" size={14} />{t("update.available", { v: p.update.version })}</button>}
       <div className="sb-foot">
         <button className="engine-chip" onClick={p.onModels} title={t("nav.models")}>
           <span className={"dot " + (p.engineRunning ? "on" : "off")} />

@@ -94,6 +94,13 @@ export const mock = {
     };
   },
   async benchmark(): Promise<Bench> { await sleep(600); return { gen_tps: 42.5, prompt_tps: 310.2, gen_tokens: 80 }; },
+  async readLog(kind: string): Promise<string> {
+    return kind === "engine" ? "llama_model_load: loaded 291 tensors\nserver is listening on http://127.0.0.1:5050\nmodel loaded in 640 ms" : "[2026-11-29 12:34:56] INFO Snugbolt 0.2.0 started (windows x86_64)";
+  },
+  async diagnostics(): Promise<string> { return "Snugbolt diagnostics\nVersion: 0.2.0\nSystem: windows x86_64\nEngine running: true"; },
+  async netLog() { return [{ at: Math.floor(Date.now() / 1000) - 5, purpose: "Web search (Exa)", host: "mcp.exa.ai" }, { at: Math.floor(Date.now() / 1000) - 60, purpose: "Hugging Face (model lists)", host: "huggingface.co" }]; },
+  async clearNetLog() {},
+  async checkUpdate() { return { current: "0.2.0", latest: "v0.3.0", newer: true, url: "https://github.com/KartikLangwan/Snugbolt/releases" }; },
   async pickFiles(): Promise<string[]> { return ["/home/you/docs/notes.md"]; },
   async readAttachment(path: string): Promise<Attachment> {
     const name = path.split("/").pop() || "file.txt";

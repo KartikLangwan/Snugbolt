@@ -1,26 +1,29 @@
 import { useMemo, useState } from "react";
-import { backend, type AppInfo } from "../lib/backend";
+import { useEffect } from "react";
+import { backend, type AppInfo, type NetEvent } from "../lib/backend";
 import { Icon } from "../lib/icons";
 import { LANGUAGES, type Key, type Lang } from "../i18n";
 import { setSetting, useSettings, type Settings, type Theme } from "../lib/settings";
 import type { Hardware } from "../lib/types";
+import { toast } from "../lib/toast";
 import { useT } from "../lib/useT";
 
 type Opt = { value: string; label: string; tr?: boolean };
 type Field =
-  | { kind: "toggle"; setting: keyof Settings; label: Key; phase?: number }
+  | { kind: "toggle"; setting: keyof Settings; label: Key; help?: Key; phase?: number }
   | { kind: "select"; setting: keyof Settings; label: Key; help?: Key; options: Opt[]; phase?: number }
   | { kind: "number"; setting: keyof Settings; label: Key; help?: Key; step?: number; min?: number; max?: number; phase?: number }
   | { kind: "text" | "password"; setting: string; label: Key; help?: Key; phase?: number }
   | { kind: "textarea"; setting: string; label: Key; help?: Key; max?: number; phase?: undefined };
 
-interface Section { id: string; title: Key; fields?: Field[]; special?: "privacy" | "shortcuts" | "advanced" | "hardware" }
+interface Section { id: string; title: Key; fields?: Field[]; special?: "privacy" | "shortcuts" | "advanced" | "hardware" | "diagnostics" }
 
 const SECTIONS: Section[] = [
   { id: "general", title: "settings.general", fields: [
     { kind: "select", setting: "lang", label: "set.language", help: "set.language.help", options: LANGUAGES.map((l) => ({ value: l.id, label: l.label })) },
     { kind: "select", setting: "theme", label: "set.theme", options: [{ value: "system", label: "set.theme.system", tr: true }, { value: "light", label: "set.theme.light", tr: true }, { value: "dark", label: "set.theme.dark", tr: true }] },
     { kind: "toggle", setting: "autoload", label: "set.autoload" },
+    { kind: "toggle", setting: "updateCheck", label: "set.updateCheck", help: "set.updateCheck.help" },
     { kind: "toggle", setting: "startup", label: "set.startup", phase: 6 },
     { kind: "toggle", setting: "tray", label: "set.tray", phase: 6 },
   ] },
@@ -58,8 +61,33 @@ const SECTIONS: Section[] = [
   ] },
   { id: "hardware", title: "settings.hardware", special: "hardware" },
   { id: "shortcuts", title: "settings.shortcuts", special: "shortcuts" },
+  { id: "diagnostics", title: "settings.diagnostics", special: "diagnostics" },
   { id: "advanced", title: "settings.advanced", special: "advanced" },
 ];
+
+function Diagnostics() {
+  const t = useT();
+  const [engine, setEngine] = useState("");
+  const [app, setApp] = useState("");
+  const [net, setNet] = useState<NetEvent[]>([]);
+  const refresh = () => { void backend.readLog("engine").then(setEngine); void backend.readLog("app").then(setApp); void backend.netLog().then(setNet); };
+  useEffect(refresh, []);
+  const copy = async () => { try { await navigator.clipboard.writeText(await backend.diagnostics()); toast.ok(t("diag.copied")); } catch (e) { toast.error(String(e)); } };
+  const ago = (at: number) => { const s = Math.max(0, Math.floor(Date.now() / 1000) - at); return s < 90 ? `${s}s` : s < 5400 ? `${Math.round(s / 60)} min` : `${Math.round(s / 3600)} h`; };
+  return (
+    <>
+      <h3>{t("diag.title")}</h3>
+      <p className="muted">{t("diag.sub")}</p>
+      <div className="diag-actions"><button className="btn-primary" onClick={() => void copy()}><Icon name="copy" size={15} />{t("diag.copy")}</button><button className="btn" onClick={refresh}><Icon name="refresh" size={15} />{t("diag.refresh")}</button></div>
+      <div className="label">{t("diag.engineLog")}</div><div className="logbox mono" data-testid="engine-log">{engine || t("diag.empty")}</div>
+      <div className="label" style={{ marginTop: 14 }}>{t("diag.appLog")}</div><div className="logbox mono" data-testid="app-log">{app || t("diag.empty")}</div>
+      <h3 style={{ marginTop: 26 }}>{t("net.title")}</h3>
+      <p className="muted">{t("net.sub")}</p>
+      {net.length === 0 ? <div className="empty-note">{t("net.empty")}</div> : net.map((n, i) => <div className="net-row" key={i}><span className="when">{ago(n.at)}</span><span>{n.purpose}</span><span className="host mono">{n.host}</span></div>)}
+      {net.length > 0 && <p><button className="btn sm" onClick={() => void backend.clearNetLog().then(refresh)}>{t("net.clear")}</button></p>}
+    </>
+  );
+}
 
 export function SettingsScreen({ info, hw, onBack, onCleared }: { info: AppInfo | null; hw: Hardware | null; onBack: () => void; onCleared: () => void | Promise<void> }) {
   const t = useT();
@@ -140,6 +168,7 @@ export function SettingsScreen({ info, hw, onBack, onCleared }: { info: AppInfo 
                   <p><button className="btn" onClick={() => void clearAll()}><Icon name="trash" size={15} />{t("set.clearAll")}</button> <span className="muted">{notice}</span></p>
                 </>
               )}
+              {section.special === "diagnostics" && <Diagnostics />}
               {section.special === "hardware" && (
                 <>
                   <div className="setting"><span className="label">{t("set.hw.cpu")}</span><span>{hw ? `${hw.cpu_name || "CPU"} · ${hw.cpu_threads} threads` : "…"}</span></div>

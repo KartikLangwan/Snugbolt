@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Sidebar } from "./components/Sidebar";
 import { Toasts } from "./components/Toasts";
 import { toast } from "./lib/toast";
-import { backend, type AppInfo, type Chat } from "./lib/backend";
+import { backend, inTauri, type AppInfo, type Chat, type UpdateInfo } from "./lib/backend";
+import { openExternal } from "./lib/external";
 import { Icon } from "./lib/icons";
 import { getSettings, setSetting, useSettings } from "./lib/settings";
 import type { EngineStatus, Hardware, LocalModel, Mode } from "./lib/types";
@@ -16,6 +17,8 @@ type Screen = "main" | "models" | "settings" | "welcome";
 const EMPTY_ENGINE: EngineStatus = { installed: false, version: null, running: false, model: null, loading: false, load_ms: 0 };
 
 export default function App() {
+  // Debug hook for the browser test of the crash screen (never active inside the desktop app).
+  if (!inTauri && location.search.includes("crash=1")) throw new Error("test crash");
   const t = useT();
   const settings = useSettings();
   const [mode, setMode] = useState<Mode>("chat");
@@ -34,6 +37,7 @@ export default function App() {
 
   const refreshChats = useCallback(async () => setChats(await backend.listChats()), []);
   const [dataReady, setDataReady] = useState(false);
+  const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const refreshEngine = useCallback(async () => { setEngine(await backend.engineStatus()); setModels(await backend.listModels()); setDataReady(true); }, []);
 
   useEffect(() => {
@@ -84,6 +88,13 @@ export default function App() {
     const id = setInterval(() => void refreshEngine(), 8000);
     return () => clearInterval(id);
   }, [engine.running, refreshEngine]);
+
+  // Opt-in, at most once a day: ask whether a newer version exists. Nothing is downloaded.
+  useEffect(() => {
+    if (!settings.updateCheck || Date.now() - Number(settings.lastUpdateCheck) < 20 * 3600 * 1000) return;
+    setSetting("lastUpdateCheck", Date.now());
+    void backend.checkUpdate().then((u) => { if (u?.newer) setUpdate(u); }).catch(() => {});
+  }, [settings.updateCheck, settings.lastUpdateCheck]);
 
   // First run: nothing is set up yet, so open the welcome screen once.
   const welcomeChecked = useRef(false);
@@ -147,6 +158,7 @@ export default function App() {
           onRename={async (id, ti) => { await backend.renameChat(id, ti); await refreshChats(); }}
           onSettings={() => setScreen("settings")} onModels={() => setScreen("models")}
           onCollapse={() => setSetting("sidebarOpen", false)}
+          update={update && settings.updateCheck ? { version: update.latest, onOpen: () => void openExternal(update.url) } : null}
         />
       )}
       <main className="main">

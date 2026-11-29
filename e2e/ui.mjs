@@ -91,6 +91,13 @@ await p.waitForSelector(".attach-row .file-chip");
 ok(await p.locator(".composer .send").isEnabled(), "send is enabled with only a document attached");
 await p.keyboard.press("Escape"); await p.click("textarea"); await p.keyboard.press("Enter"); await p.waitForSelector(".msg-actions:nth-last-child(1)", { timeout: 15000 }).catch(() => {}); await idle();
 
+// source links open outside the app window
+await send("What is the latest stable Rust version?"); await p.waitForSelector(".source-chip", { timeout: 15000 }); await idle();
+const [popup] = await Promise.all([p.waitForEvent("popup"), p.click(".source-chip")]);
+ok(popup.url().includes("rust-lang.org") || popup.url() === "about:blank", "clicking a source opens a new browser window, not the app window");
+await popup.close();
+ok(await p.locator(".modeswitch").count() === 1, "the app window itself stayed on the chat");
+
 // thinking block
 await send("please think about the answer"); await p.waitForSelector(".think", { timeout: 8000 }); await p.waitForSelector(".msg-actions", { timeout: 15000 }); await idle();
 ok((await p.locator(".think-head").last().innerText()).includes("Thought process"), "finished thinking is collapsed under 'Thought process'");
@@ -112,6 +119,21 @@ const [download] = await Promise.all([p.waitForEvent("download"), p.click("butto
 ok(download.suggestedFilename().endsWith(".md"), "export downloads a Markdown file");
 const exported = await (await import("node:fs/promises")).readFile(await download.path(), "utf8");
 ok(exported.includes("**You:**") && exported.includes("Attached: notes.md"), "the exported chat has the conversation and attachment names");
+
+// ---- diagnostics, links, updates, crash screen
+await p.keyboard.press("Control+4"); await p.waitForSelector(".settings");
+await p.click(".nav-item:has-text('Diagnostics')"); await p.waitForSelector("[data-testid='engine-log']");
+ok((await p.locator("[data-testid='engine-log']").innerText()).includes("model loaded"), "diagnostics shows the engine log");
+ok((await p.locator("[data-testid='app-log']").innerText()).includes("started"), "diagnostics shows the app log");
+ok((await p.locator(".net-row").first().innerText()).includes("mcp.exa.ai"), "the network list shows what left the PC (site and reason only)");
+ok(!(await p.locator(".settings-pane").innerText()).includes("private topic"), "no content appears in the network list");
+await p.context().grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => {});
+await p.click("button:has-text('Copy diagnostics')"); await p.waitForSelector(".toast.ok");
+ok(true, "Copy diagnostics confirms with a notice");
+await p.click(".nav-item:has-text('General')");
+await p.click("button[role='switch'][aria-label='Check for updates']"); await p.waitForSelector(".update-pill", { timeout: 5000 });
+ok((await p.locator(".update-pill").innerText()).includes("v0.3.0"), "an available update shows a pill when update checks are on");
+await p.keyboard.press("Control+1"); await p.waitForSelector(".modeswitch");
 
 // custom instructions persist
 await p.keyboard.press("Control+4"); await p.waitForSelector(".settings");

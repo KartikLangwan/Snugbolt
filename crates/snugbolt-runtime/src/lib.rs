@@ -1,14 +1,17 @@
 //! Snugbolt runtime: everything that touches the network, processes or hardware.
 //! Kept free of Tauri so it can be tested (and reused by a phone shell) on its own.
 
+pub mod applog;
 pub mod engine;
 pub mod hardware;
 pub mod git;
 pub mod hf;
 pub mod install;
 pub mod llm;
+pub mod netlog;
 pub mod process;
 pub mod sandbox;
+pub mod update;
 pub mod web;
 
 /// One shared HTTP agent policy: short connect timeout, no global read timeout (streams are long).

@@ -34,6 +34,11 @@ ok(await p2.locator(".setup").count() === 1, "skipping leaves a clear 'Set up' c
 await p2.click(".setup .btn-primary"); await p2.waitForSelector(".welcome");
 ok(true, "the Set up button brings the welcome screen back");
 
+const p3 = await b.newPage({ viewport: { width: 1000, height: 700 } });
+await p3.goto(URL + "/?crash=1"); await p3.waitForSelector(".crash");
+ok((await p3.locator(".crash").innerText()).includes("Something went wrong"), "a render error shows the crash screen, not a blank window");
+ok((await p3.locator(".crash button").count()) === 2, "the crash screen offers copy details and reload");
+
 ok(errors.length === 0, "no console errors" + (errors.length ? ": " + errors[0] : ""));
 await b.close();
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");

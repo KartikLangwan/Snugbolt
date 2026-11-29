@@ -12,6 +12,7 @@ impl SearchProvider for DuckDuckGo {
     }
 
     fn search(&self, query: &str, count: usize) -> Result<Vec<SearchResult>, SearchError> {
+        crate::netlog::record("Web search (DuckDuckGo)", "https://html.duckduckgo.com/html/");
         let resp = crate::http()
             .post("https://html.duckduckgo.com/html/")
             .set("Referer", "https://html.duckduckgo.com/")
@@ -45,6 +46,7 @@ impl SearchProvider for ExaHosted {
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": { "name": "web_search_exa", "arguments": { "query": query, "numResults": count } }
         });
+        crate::netlog::record("Web search (Exa)", "https://mcp.exa.ai/mcp");
         let resp = crate::http()
             .post("https://mcp.exa.ai/mcp")
             .set("content-type", "application/json")
@@ -212,6 +214,7 @@ pub fn strip_tags(s: &str) -> String {
 
 /// Fetch a page as readable text (scripts and styles removed), capped for the model's context.
 pub fn fetch_page_text(url: &str, max_chars: usize) -> Result<String, String> {
+    crate::netlog::record("Open web page", url);
     let resp = crate::http().get(url).call().map_err(|e| format!("could not load the page: {e}"))?;
     let ctype = resp.content_type().to_string();
     if !(ctype.starts_with("text/") || ctype.contains("json") || ctype.contains("xml")) {

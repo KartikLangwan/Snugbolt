@@ -16,3 +16,4 @@ snugbolt-core = { path = "../crates/snugbolt-core" }
 dunce = "1"
 snugbolt-runtime = { path = "../crates/snugbolt-runtime" }
 tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"

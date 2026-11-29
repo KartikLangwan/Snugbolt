@@ -13,6 +13,9 @@ export interface AppInfo { name: string; version: string; portable: boolean; tag
 export type Fit = "gpu" | "tight" | "partial" | "too_big";
 export interface LoadOpts { ctx: number; idleMinutes: number; threads: number; flashAttn: boolean }
 
+export interface NetEvent { at: number; purpose: string; host: string }
+export interface UpdateInfo { current: string; latest: string; newer: boolean; url: string }
+
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 function chan<T>(cb?: (e: T) => void): Channel<T> {
@@ -76,6 +79,12 @@ export const backend = {
   workspaceFiles: (root: string, query: string): Promise<string[]> => (inTauri ? invoke("workspace_files", { root, query }) : mock.workspaceFiles(query)),
   undoEdit: (chatId: number, cardId: string): Promise<void> => (inTauri ? invoke("undo_edit", { chatId, cardId }) : mock.undoEdit(cardId)),
 
+  readLog: (kind: "engine" | "app", lines = 200): Promise<string> => (inTauri ? invoke("read_log", { kind, lines }) : mock.readLog(kind)),
+  logFrontend: (level: "info" | "error", message: string): Promise<void> => (inTauri ? invoke("log_frontend", { level, message }) : Promise.resolve()),
+  diagnostics: (): Promise<string> => (inTauri ? invoke("diagnostics") : mock.diagnostics()),
+  netLog: (): Promise<NetEvent[]> => (inTauri ? invoke("net_log") : mock.netLog()),
+  clearNetLog: (): Promise<void> => (inTauri ? invoke("clear_net_log") : mock.clearNetLog()),
+  checkUpdate: (): Promise<UpdateInfo | null> => (inTauri ? invoke("check_update") : mock.checkUpdate()),
   readAttachment: (path: string): Promise<Attachment> => (inTauri ? invoke("read_attachment", { path }) : mock.readAttachment(path)),
   async pickFiles(): Promise<string[]> {
     if (!inTauri) return mock.pickFiles();

@@ -62,6 +62,7 @@ pub fn pick_windows_assets(assets: &[Asset], backend: Backend) -> Option<(Asset,
 }
 
 pub fn latest_release() -> Result<(String, Vec<Asset>), String> {
+    crate::netlog::record("Engine update check", "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest");
     let v: serde_json::Value = crate::http()
         .get("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest")
         .set("Accept", "application/vnd.github+json")
@@ -79,6 +80,7 @@ pub fn latest_release() -> Result<(String, Vec<Asset>), String> {
 }
 
 pub fn download_to(url: &str, dest: &Path, cancel: &AtomicBool, on_progress: &mut dyn FnMut(u64, u64)) -> Result<(), String> {
+    crate::netlog::record("Engine download", url);
     let resp = crate::http().get(url).call().map_err(|e| format!("download failed: {e}"))?;
     let total: u64 = resp.header("Content-Length").and_then(|v| v.parse().ok()).unwrap_or(0);
     let mut out = fs::File::create(dest).map_err(|e| e.to_string())?;

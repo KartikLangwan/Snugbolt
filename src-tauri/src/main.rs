@@ -203,7 +203,7 @@ fn load_model(st: tauri::State<AppState>, path: String, ctx: u32, idle_minutes: 
     st.loading.store(false, Ordering::Relaxed);
     match r {
         Ok(e) => { let ms = e.load_ms as u64; *st.opts.lock().unwrap() = opts; *st.engine.lock().unwrap() = Some(e); Ok(ms) }
-        Err(e) => Err(e.to_string()),
+        Err(e) => { snugbolt_runtime::applog::error(&format!("model load failed: {e}")); Err(e.to_string()) }
     }
 }
 
@@ -371,10 +371,48 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
             let tps = if ms > 0 { out.tokens as f32 / (ms as f32 / 1000.0) } else { 0.0 };
             let _ = on_event.send(StreamEvent::Done { tokens: out.tokens, tps, ms });
         }
-        Err(e) => { let _ = on_event.send(StreamEvent::Error { message: snugbolt_runtime::llm::friendly(&e) }); }
+        Err(e) => { snugbolt_runtime::applog::error(&format!("chat failed: {e}")); let _ = on_event.send(StreamEvent::Error { message: snugbolt_runtime::llm::friendly(&e) }); }
     }
     Ok(())
 }
+
+// ---------- diagnostics ----------
+#[tauri::command]
+fn read_log(st: tauri::State<AppState>, kind: String, lines: Option<usize>) -> String {
+    let n = lines.unwrap_or(200).min(2000);
+    match kind.as_str() {
+        "engine" => snugbolt_runtime::applog::tail_of(&std::fs::read_to_string(st.data_dir.join("logs").join("llama-server.log")).unwrap_or_default(), n),
+        _ => snugbolt_runtime::applog::tail(n),
+    }
+}
+
+#[tauri::command]
+fn log_frontend(level: String, message: String) {
+    snugbolt_runtime::applog::log(if level == "error" { "UI-ERROR" } else { "UI" }, &message);
+}
+
+/// A text report to paste into a bug report. Contains versions, hardware and recent log lines, never chats.
+#[tauri::command(async)]
+fn diagnostics(st: tauri::State<AppState>) -> String {
+    let hw = st.hardware.lock().unwrap().get_or_insert_with(hardware::detect).clone();
+    let (running, model) = { let mut g = st.engine.lock().unwrap(); let r = g.as_mut().map(|e| e.is_running()).unwrap_or(false); (r, g.as_ref().and_then(|e| e.model.file_name().map(|n| n.to_string_lossy().into_owned()))) };
+    let engine_log = std::fs::read_to_string(st.data_dir.join("logs").join("llama-server.log")).unwrap_or_default();
+    format!(
+        "Snugbolt diagnostics\n====================\nVersion: {}\nSystem: {} {}\nInstall type: {}\nCPU: {} ({} threads)\nRAM: {} MB\nGPU: {} ({} MB VRAM)\nEngine installed: {} ({})\nEngine running: {}  Model: {}\n\n--- app log (last 40 lines) ---\n{}\n\n--- engine log (last 40 lines) ---\n{}\n",
+        env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH, if st.portable { "portable" } else { "installed" },
+        hw.cpu_name, hw.cpu_threads, hw.ram_mb, hw.gpu_name.clone().unwrap_or_else(|| "none detected".into()), hw.vram_mb,
+        st.find_binary().is_some(), st.engine_version().unwrap_or_else(|| "unknown version".into()), running, model.unwrap_or_else(|| "none".into()),
+        snugbolt_runtime::applog::tail(40), snugbolt_runtime::applog::tail_of(&engine_log, 40),
+    )
+}
+
+#[tauri::command]
+fn net_log() -> Vec<snugbolt_runtime::netlog::NetEvent> { snugbolt_runtime::netlog::recent() }
+#[tauri::command]
+fn clear_net_log() { snugbolt_runtime::netlog::clear(); }
+
+#[tauri::command(async)]
+fn check_update() -> Res<Option<snugbolt_runtime::update::UpdateInfo>> { snugbolt_runtime::update::check(env!("CARGO_PKG_VERSION")) }
 
 // ---------- documents + export ----------
 #[derive(Serialize)]
@@ -500,12 +538,16 @@ fn undo_edit(st: tauri::State<AppState>, chat_id: i64, card_id: String) -> Res<(
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_default();
             let os_dir = app.path().app_data_dir()?;
             let data_dir = paths::resolve_data_dir(&exe_dir, &os_dir);
             std::fs::create_dir_all(&data_dir)?;
-            snugbolt_runtime::engine::kill_stale(&data_dir.join("logs")); // an engine left behind by a crash
+            snugbolt_runtime::applog::init(&data_dir.join("logs"));
+            snugbolt_runtime::applog::install_panic_hook();
+            snugbolt_runtime::applog::info(&format!("Snugbolt {} started ({} {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH));
+            if snugbolt_runtime::engine::kill_stale(&data_dir.join("logs")) { snugbolt_runtime::applog::info("stopped an engine left over from a previous run"); }
             let store = Store::open(&data_dir.join("chats.db"))?;
             app.manage(AppState::new(store, data_dir, paths::is_portable(&exe_dir)));
             Ok(())
@@ -523,7 +565,7 @@ fn main() {
             hardware_info, engine_status, engine_install, cancel_install,
             recommend_models, benchmark_model, list_models, import_model, delete_model, hf_search, hf_files, download_model, cancel_download, load_model, unload_model,
             list_workspaces, add_workspace, remove_workspace, workspace_dir,
-            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, read_attachment, save_text
+            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, read_attachment, save_text, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Snugbolt");
