@@ -1,7 +1,7 @@
 // Browser-only stand-in for the Rust backend: lets the UI be built, previewed and screenshotted
 // without Tauri. Never used inside the desktop app. Behaviour is scripted, not a model.
 import type {
-  ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, StreamEvent, TermEvent, ToolCard,
+  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, StreamEvent, TermEvent, ToolCard,
 } from "./types";
 import type { AppInfo, Chat, Message } from "./backend";
 import type { Attachment } from "./attachments";
@@ -11,7 +11,10 @@ const nowS = () => Math.floor(Date.now() / 1000);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const db = { chats: [] as Chat[], messages: [] as Message[], nc: 1, nm: 1 };
-let models: LocalModel[] = [
+// `?fresh=1` starts like a brand-new install (no engine, no models) so the welcome flow can be tried.
+const fresh = typeof location !== "undefined" && new URLSearchParams(location.search).has("fresh");
+let engineInstalled = !fresh;
+let models: LocalModel[] = fresh ? [] : [
   { id: "Qwen3-4B-Instruct-Q4_K_M.gguf", path: "/models/Qwen3-4B-Instruct-Q4_K_M.gguf", size_bytes: 2.5 * GB, external: false },
   { id: "Llama-3.2-3B-Instruct-Q4_K_M.gguf", path: "/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf", size_bytes: 2.0 * GB, external: false },
 ];
@@ -38,8 +41,8 @@ export const mock = {
   async listMessages(id: number): Promise<Message[]> { return db.messages.filter((m) => m.chat_id === id); },
   async clearAll() { db.chats = []; db.messages = []; },
   async hardware(): Promise<Hardware> { return { cpu_name: "Demo CPU", cpu_threads: 12, ram_mb: 16384, gpu_name: "Demo GPU 6 GB", vram_mb: 6144 }; },
-  async engineStatus(): Promise<EngineStatus> { return { installed: true, version: "b-demo (Cuda)", running: loaded !== null, model: loaded, loading: false, load_ms: 640 }; },
-  async engineInstall(on: (e: InstallEvent) => void) { for (let i = 0; i <= 10; i++) { on({ stage: "engine", done: i * 10, total: 100 }); await sleep(40); } on({ stage: "done", done: 1, total: 1 }); return "b-demo"; },
+  async engineStatus(): Promise<EngineStatus> { return { installed: engineInstalled, version: "b-demo (Cuda)", running: loaded !== null, model: loaded, loading: false, load_ms: 640 }; },
+  async engineInstall(on: (e: InstallEvent) => void) { for (let i = 0; i <= 10; i++) { on({ stage: "engine", done: i * 10, total: 100 }); await sleep(40); } engineInstalled = true; on({ stage: "done", done: 1, total: 1 }); return "b-demo"; },
   async listModels(): Promise<LocalModel[]> { return models; },
   async importModel(path: string) { models = [...models, { id: path.split("/").pop() || path, path, size_bytes: 1 * GB, external: true }]; },
   async deleteModel(path: string) { models = models.filter((m) => m.path !== path); if (loaded && path.endsWith(loaded)) loaded = null; },
@@ -53,10 +56,10 @@ export const mock = {
     return q.trim() ? base.filter((m) => m.id.toLowerCase().includes(q.toLowerCase().split(" ")[0])) || base : base;
   },
   async hfFiles(_repo: string): Promise<HfFile[]> { return [{ name: "model-Q4_K_M.gguf", size_bytes: 2.5 * GB }, { name: "model-Q5_K_M.gguf", size_bytes: 2.9 * GB }, { name: "model-Q8_0.gguf", size_bytes: 4.3 * GB }]; },
-  async downloadModel(repo: string, file: string, on: (e: DownloadEvent) => void) {
-    const id = `${repo}/${file}`;
+  async downloadModel(repo: string, file: string, on: (e: DownloadEvent) => void, saveAs?: string) {
+    const id = `${repo}/${saveAs ?? file}`;
     for (let i = 0; i <= 10; i++) { on({ id, done: i * 250_000_000, total: 2_500_000_000, state: "running" }); await sleep(60); }
-    models = [...models, { id: file, path: `/models/${file}`, size_bytes: 2.5 * GB, external: false }];
+    if (!(saveAs ?? file).toLowerCase().endsWith(".mmproj.gguf")) models = [...models, { id: file, path: `/models/${file}`, size_bytes: 2.5 * GB, external: false }];
     on({ id, done: 1, total: 1, state: "done" });
     return `/models/${file}`;
   },
@@ -75,6 +78,22 @@ export const mock = {
     };
     return tree[rel === "." ? "" : rel] ?? [];
   },
+  async recommendModels(): Promise<RecommendResult> {
+    await sleep(300);
+    const g = 1_000_000_000;
+    return {
+      hardware: await mock.hardware(), default_repo: "Qwen/Qwen3-4B-GGUF",
+      picks: [
+        { repo: "Qwen/Qwen2.5-1.5B-Instruct-GGUF", label: "Qwen2.5 1.5B", note: "Very fast, good for simple chat", role: "fast", file: "qwen2.5-1.5b-instruct-q4_k_m.gguf", size_bytes: 1.1 * g, mmproj: null, fit: "gpu" },
+        { repo: "Qwen/Qwen3-4B-GGUF", label: "Qwen3 4B", note: "Smart, uses tools well, can think", role: "general", file: "Qwen3-4B-Q4_K_M.gguf", size_bytes: 2.5 * g, mmproj: null, fit: "gpu" },
+        { repo: "bartowski/Llama-3.2-3B-Instruct-GGUF", label: "Llama 3.2 3B", note: "Balanced and friendly", role: "general", file: "Llama-3.2-3B-Instruct-Q4_K_M.gguf", size_bytes: 2.0 * g, mmproj: null, fit: "gpu" },
+        { repo: "Qwen/Qwen3-8B-GGUF", label: "Qwen3 8B", note: "Best answers; needs more memory", role: "quality", file: "Qwen3-8B-Q4_K_M.gguf", size_bytes: 5.0 * g, mmproj: null, fit: "tight" },
+        { repo: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF", label: "Qwen2.5 Coder 7B", note: "Made for programming", role: "code", file: "qwen2.5-coder-7b-instruct-q4_k_m.gguf", size_bytes: 4.7 * g, mmproj: null, fit: "tight" },
+        { repo: "ggml-org/gemma-3-4b-it-GGUF", label: "Gemma 3 4B (images)", note: "Understands pictures", role: "vision", file: "gemma-3-4b-it-Q4_K_M.gguf", size_bytes: 2.5 * g, mmproj: { name: "mmproj-model-f16.gguf", size: 0.85 * g }, fit: "gpu" },
+      ],
+    };
+  },
+  async benchmark(): Promise<Bench> { await sleep(600); return { gen_tps: 42.5, prompt_tps: 310.2, gen_tokens: 80 }; },
   async pickFiles(): Promise<string[]> { return ["/home/you/docs/notes.md"]; },
   async readAttachment(path: string): Promise<Attachment> {
     const name = path.split("/").pop() || "file.txt";

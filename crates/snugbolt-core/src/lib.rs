@@ -6,6 +6,7 @@ pub mod fit;
 pub mod paths;
 pub mod permissions;
 pub mod prompt;
+pub mod recommend;
 pub mod search;
 pub mod store;
 pub mod tools;

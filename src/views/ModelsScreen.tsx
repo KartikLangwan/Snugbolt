@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { FIT_UI, fmtBytes } from "../components/ModelPicker";
+import { Recommended } from "../components/Recommended";
 import { backend, type Fit } from "../lib/backend";
 import { Icon } from "../lib/icons";
 import { useSettings } from "../lib/settings";
@@ -16,6 +17,7 @@ interface Props {
   onUnload: () => Promise<void> | void;
   onBack: () => void;
   refresh: () => Promise<void>;
+  onLoadByName: (fileName: string) => Promise<void>;
 }
 
 export function ModelsScreen(p: Props) {
@@ -32,6 +34,7 @@ export function ModelsScreen(p: Props) {
   const [files, setFiles] = useState<HfFile[]>([]);
   const [dl, setDl] = useState<Record<string, DownloadEvent>>({});
   const [fits, setFits] = useState<Record<string, Fit>>({});
+  const [bench, setBench] = useState<{ gen: string; prompt: string } | "running" | null>(null);
 
   const vram = (p.hw?.vram_mb ?? 0) * 1024 * 1024;
   const ram = (p.hw?.ram_mb ?? 8192) * 1024 * 1024;
@@ -69,6 +72,12 @@ export function ModelsScreen(p: Props) {
   };
   const importFile = async () => { const f = await backend.pickGguf(); if (f) { try { await backend.importModel(f); await p.refresh(); } catch (e) { setSearchErr(String(e)); } } };
 
+  const runBench = async () => {
+    setBench("running");
+    try { const b = await backend.benchmark(); setBench({ gen: b.gen_tps.toFixed(1), prompt: b.prompt_tps.toFixed(0) }); }
+    catch (e) { setBench(null); toast.error(String(e)); }
+  };
+
   const pct = (e?: DownloadEvent) => (e && e.total > 1 ? Math.min(100, Math.round((e.done / e.total) * 100)) : 0);
   const stageLabel = install ? `${t("models.installing")} ${install.total > 1 ? Math.round((install.done / install.total) * 100) + "%" : ""}` : "";
 
@@ -98,6 +107,11 @@ export function ModelsScreen(p: Props) {
         </section>
 
         <section>
+          <div className="sec-head"><h3>{t("welcome.recommended")}</h3></div>
+          <Recommended compact engineInstalled={p.engine.installed} onLoadModel={p.onLoadByName} onFinished={() => void p.refresh()} />
+        </section>
+
+        <section>
           <div className="sec-head"><h3>{t("models.installed")}</h3><button className="btn sm" onClick={() => void importFile()}><Icon name="plus" size={14} />{t("models.import")}</button></div>
           {p.models.length === 0 && <div className="empty-note">{t("models.noneInstalled")}</div>}
           {p.models.map((m) => {
@@ -109,6 +123,8 @@ export function ModelsScreen(p: Props) {
                   {active ? <button className="btn sm" onClick={p.onUnload}>{t("models.unload")}</button>
                     : <button className="btn-primary sm" disabled={!p.engine.installed || p.loadingId !== null} onClick={() => p.onLoad(m)}>{p.loadingId === m.id ? t("picker.loading") : t("models.load")}</button>}
                   {active && <span className="pill ok">{t("models.loaded")}</span>}
+                  {active && <button className="btn sm" disabled={bench === "running"} onClick={() => void runBench()}><Icon name="bolt" size={13} />{bench === "running" ? t("bench.running") : t("bench.run")}</button>}
+                  {active && bench && bench !== "running" && <span className="pill blue" title={t("bench.result", bench)}>{bench.gen} tok/s</span>}
                   <button className="icon-btn" onClick={() => void remove(m)} aria-label={m.external ? t("models.remove") : t("models.delete")} title={m.external ? t("models.remove") : t("models.delete")}><Icon name="trash" size={16} /></button>
                 </div>
               </div>

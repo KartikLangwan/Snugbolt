@@ -25,7 +25,7 @@ pub struct HfFile {
 }
 
 fn get_json(url: &str, token: Option<&str>) -> Result<Value, String> {
-    let mut req = crate::http().get(url);
+    let mut req = crate::http().get(url).timeout(Duration::from_secs(25));
     if let Some(t) = token.filter(|t| !t.is_empty()) {
         req = req.set("Authorization", &format!("Bearer {t}"));
     }
@@ -49,6 +49,33 @@ pub fn files(repo: &str, token: Option<&str>) -> Result<Vec<HfFile>, String> {
     }
     let url = format!("https://huggingface.co/api/models/{repo}/tree/main");
     Ok(parse_files(&get_json(&url, token)?))
+}
+
+/// Every `.gguf` in the repo, including vision projectors and split shards (for the recommender).
+pub fn files_all(repo: &str, token: Option<&str>) -> Result<Vec<HfFile>, String> {
+    if !valid_repo(repo) {
+        return Err("invalid model name".into());
+    }
+    let v = get_json(&format!("https://huggingface.co/api/models/{repo}/tree/main"), token)?;
+    Ok(parse_files_all(&v))
+}
+
+pub fn parse_files_all(v: &Value) -> Vec<HfFile> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|e| e.get("type").and_then(Value::as_str) == Some("file"))
+                .filter_map(|e| {
+                    let name = e.get("path")?.as_str()?.to_string();
+                    if !name.to_lowercase().ends_with(".gguf") {
+                        return None;
+                    }
+                    let size = e.pointer("/lfs/size").and_then(Value::as_u64).or_else(|| e.get("size").and_then(Value::as_u64)).unwrap_or(0);
+                    Some(HfFile { name, size_bytes: size })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn parse_search(v: &Value) -> Vec<HfModel> {
@@ -120,18 +147,19 @@ pub struct Progress {
 
 /// Download `repo/file` into `dir`, resuming from a `.part` file. Calls `on_progress` about 4x/second.
 /// Returns the final path. Honors `cancel` (keeps the `.part` file so it can be resumed later).
-pub fn download(repo: &str, file: &str, dir: &Path, token: Option<&str>, cancel: &AtomicBool, on_progress: &mut dyn FnMut(Progress)) -> Result<PathBuf, String> {
-    if !valid_repo(repo) || !safe_file_name(file) {
+pub fn download(repo: &str, file: &str, save_as: Option<&str>, dir: &Path, token: Option<&str>, cancel: &AtomicBool, on_progress: &mut dyn FnMut(Progress)) -> Result<PathBuf, String> {
+    let local = save_as.unwrap_or(file);
+    if !valid_repo(repo) || !safe_file_name(file) || !safe_file_name(local) {
         return Err("invalid model or file name".into());
     }
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let final_path = dir.join(file);
+    let final_path = dir.join(local);
     if final_path.exists() {
         let n = final_path.metadata().map(|m| m.len()).unwrap_or(0);
         on_progress(Progress { done: n, total: n });
         return Ok(final_path);
     }
-    let part = dir.join(format!("{file}.part"));
+    let part = dir.join(format!("{local}.part"));
     let have = part.metadata().map(|m| m.len()).unwrap_or(0);
     let url = format!("https://huggingface.co/{repo}/resolve/main/{}", url_encode(file));
     let mut req = crate::http().get(&url);
@@ -212,6 +240,13 @@ mod tests {
         ]);
         let f = parse_files(&v);
         assert_eq!(f.iter().map(|x| (x.name.as_str(), x.size_bytes)).collect::<Vec<_>>(), vec![("m-q4_k_m.gguf", 400), ("m-q8_0.gguf", 800)]);
+    }
+
+    #[test]
+    fn files_all_keeps_projectors_and_shards() {
+        let v = json!([{"type":"file","path":"mmproj-f16.gguf","size":1,"lfs":{"size":100}},{"type":"file","path":"m-00001-of-00002.gguf","size":1,"lfs":{"size":900}},{"type":"file","path":"README.md","size":3}]);
+        let f = parse_files_all(&v);
+        assert_eq!(f.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), vec!["mmproj-f16.gguf", "m-00001-of-00002.gguf"]);
     }
 
     #[test]

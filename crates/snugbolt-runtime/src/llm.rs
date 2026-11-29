@@ -23,6 +23,39 @@ impl ChatClient {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+pub struct Bench {
+    /// Tokens per second while writing the answer.
+    pub gen_tps: f32,
+    /// Tokens per second while reading the prompt.
+    pub prompt_tps: f32,
+    pub gen_tokens: u32,
+}
+
+/// Measure the loaded model with a fixed short prompt, using the engine's own timings.
+pub fn benchmark(base_url: &str) -> Result<Bench, String> {
+    let body = json!({
+        "model": "local", "stream": false, "temperature": 0, "max_tokens": 80,
+        "messages": [{"role": "user", "content": "Write one paragraph about why the ocean is salty."}]
+    });
+    let resp = crate::http_local()
+        .post(&format!("{base_url}/v1/chat/completions"))
+        .timeout(std::time::Duration::from_secs(180))
+        .send_json(body)
+        .map_err(|e| friendly(&format!("could not reach the engine: {e}")))?;
+    parse_bench(&resp.into_json::<Value>().map_err(|e| e.to_string())?)
+}
+
+pub fn parse_bench(v: &Value) -> Result<Bench, String> {
+    let t = v.get("timings").ok_or("the engine did not report timings")?;
+    let f = |k: &str| t.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+    let b = Bench { gen_tps: f("predicted_per_second"), prompt_tps: f("prompt_per_second"), gen_tokens: t.get("predicted_n").and_then(Value::as_u64).unwrap_or(0) as u32 };
+    if b.gen_tps <= 0.0 {
+        return Err("the engine reported no speed".into());
+    }
+    Ok(b)
+}
+
 /// Turn raw engine errors into something a person can act on.
 pub fn friendly(msg: &str) -> String {
     let m = msg.to_lowercase();
@@ -205,6 +238,14 @@ mod tests {
         let mut said = String::new();
         let r = parse_sse(Cursor::new(sse.to_string()), &mut |d| match d { Delta::Think(t) => think.push_str(t), Delta::Text(t) => said.push_str(t) }, &AtomicBool::new(false)).unwrap();
         assert_eq!((think.as_str(), said.as_str(), r.content.as_str()), ("hmm", "ok", "ok"), "reasoning never leaks into the stored answer");
+    }
+
+    #[test]
+    fn benchmark_reads_the_engines_own_timings() {
+        let v = json!({"timings": {"prompt_per_second": 210.5, "predicted_per_second": 38.25, "predicted_n": 80}});
+        assert_eq!(parse_bench(&v).unwrap(), Bench { gen_tps: 38.25, prompt_tps: 210.5, gen_tokens: 80 });
+        assert!(parse_bench(&json!({})).is_err());
+        assert!(parse_bench(&json!({"timings": {"predicted_per_second": 0}})).is_err());
     }
 
     #[test]

@@ -4,7 +4,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { mock } from "./mock";
 import type { Attachment } from "./attachments";
 import type {
-  ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, StreamEvent, TermEvent,
+  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, StreamEvent, TermEvent,
 } from "./types";
 
 export interface Chat { id: number; title: string; mode: string; updated_at: number }
@@ -46,8 +46,10 @@ export const backend = {
   deleteModel: (path: string): Promise<void> => (inTauri ? invoke("delete_model", { path }) : mock.deleteModel(path)),
   hfSearch: (query: string, token?: string): Promise<HfModel[]> => (inTauri ? invoke("hf_search", { query, token: token || null }) : mock.hfSearch(query)),
   hfFiles: (repo: string, token?: string): Promise<HfFile[]> => (inTauri ? invoke("hf_files", { repo, token: token || null }) : mock.hfFiles(repo)),
-  downloadModel: (repo: string, file: string, token: string | undefined, on: (e: DownloadEvent) => void): Promise<string> =>
-    inTauri ? invoke("download_model", { repo, file, token: token || null, onEvent: chan(on) }) : mock.downloadModel(repo, file, on),
+  downloadModel: (repo: string, file: string, token: string | undefined, on: (e: DownloadEvent) => void, saveAs?: string): Promise<string> =>
+    inTauri ? invoke("download_model", { repo, file, saveAs: saveAs ?? null, token: token || null, onEvent: chan(on) }) : mock.downloadModel(repo, file, on, saveAs),
+  recommendModels: (token?: string): Promise<RecommendResult> => (inTauri ? invoke("recommend_models", { token: token || null }) : mock.recommendModels()),
+  benchmark: (): Promise<Bench> => (inTauri ? invoke("benchmark_model") : mock.benchmark()),
   cancelDownload: (id: string): Promise<void> => (inTauri ? invoke("cancel_download", { id }) : mock.cancelDownload(id)),
   loadModel: (path: string, o: LoadOpts): Promise<number> =>
     inTauri ? invoke("load_model", { path, ctx: o.ctx, idleMinutes: o.idleMinutes, threads: o.threads, flashAttn: o.flashAttn }) : mock.loadModel(path),

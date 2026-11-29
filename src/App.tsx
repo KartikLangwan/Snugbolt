@@ -8,10 +8,11 @@ import { getSettings, setSetting, useSettings } from "./lib/settings";
 import type { EngineStatus, Hardware, LocalModel, Mode } from "./lib/types";
 import { useT } from "./lib/useT";
 import { ChatScreen } from "./views/ChatScreen";
+import { Welcome } from "./views/Welcome";
 import { ModelsScreen } from "./views/ModelsScreen";
 import { SettingsScreen } from "./views/SettingsScreen";
 
-type Screen = "main" | "models" | "settings";
+type Screen = "main" | "models" | "settings" | "welcome";
 const EMPTY_ENGINE: EngineStatus = { installed: false, version: null, running: false, model: null, loading: false, load_ms: 0 };
 
 export default function App() {
@@ -32,7 +33,8 @@ export default function App() {
   const loadingRef = useRef(false); // a model load is in flight (state updates are async, a ref is not)
 
   const refreshChats = useCallback(async () => setChats(await backend.listChats()), []);
-  const refreshEngine = useCallback(async () => { setEngine(await backend.engineStatus()); setModels(await backend.listModels()); }, []);
+  const [dataReady, setDataReady] = useState(false);
+  const refreshEngine = useCallback(async () => { setEngine(await backend.engineStatus()); setModels(await backend.listModels()); setDataReady(true); }, []);
 
   useEffect(() => {
     void backend.appInfo().then(setInfo);
@@ -82,6 +84,27 @@ export default function App() {
     const id = setInterval(() => void refreshEngine(), 8000);
     return () => clearInterval(id);
   }, [engine.running, refreshEngine]);
+
+  // First run: nothing is set up yet, so open the welcome screen once.
+  const welcomeChecked = useRef(false);
+  useEffect(() => {
+    if (!dataReady || welcomeChecked.current) return;
+    welcomeChecked.current = true;
+    if (!settings.welcomeDone && (!engine.installed || models.length === 0)) setScreen("welcome");
+  }, [dataReady, engine.installed, models.length, settings.welcomeDone]);
+
+  /** After a download: refresh the lists and start the model with this file name. */
+  const loadByName = useCallback(async (fileName: string) => {
+    const ms = await backend.listModels();
+    setModels(ms);
+    setEngine(await backend.engineStatus());
+    const m = ms.find((x) => x.id === fileName);
+    if (!m) throw new Error("The downloaded model was not found.");
+    await loadModel(m);
+  }, [loadModel]);
+
+  /** "Manage models": the welcome flow if nothing is installed yet, otherwise the Models screen. */
+  const manage = useCallback(() => setScreen(!engine.installed || models.length === 0 ? "welcome" : "models"), [engine.installed, models.length]);
 
   const addFolder = useCallback(async () => {
     try {
@@ -134,12 +157,13 @@ export default function App() {
             onChatCreated={async (id) => { setActive((a) => ({ ...a, [mode]: id })); await refreshChats(); }}
             onChanged={refreshChats}
             engine={engine} models={models} hw={hw} loadingId={loadingId}
-            onLoad={(m) => void loadModel(m)} onUnload={() => void unload()} onManage={() => setScreen("models")} refreshEngine={refreshEngine} onNewChat={newChat}
+            onLoad={(m) => void loadModel(m)} onUnload={() => void unload()} onManage={manage} refreshEngine={refreshEngine} onNewChat={newChat}
             workspaces={workspaces} onAddFolder={() => void addFolder()}
             onRemoveFolder={async (p) => { try { setWorkspaces(await backend.removeWorkspace(p)); } catch (e) { toast.error(String(e)); } }}
           />
         )}
-        {screen === "models" && <ModelsScreen engine={engine} models={models} hw={hw} loadingId={loadingId} onLoad={(m) => void loadModel(m)} onUnload={() => void unload()} onBack={() => setScreen("main")} refresh={refreshEngine} />}
+        {screen === "welcome" && <Welcome hw={hw} engine={engine} onLoadModel={loadByName} onDone={() => setScreen("main")} onImported={refreshEngine} />}
+        {screen === "models" && <ModelsScreen engine={engine} models={models} hw={hw} loadingId={loadingId} onLoad={(m) => void loadModel(m)} onUnload={() => void unload()} onBack={() => setScreen("main")} refresh={refreshEngine} onLoadByName={loadByName} />}
         {screen === "settings" && <SettingsScreen info={info} hw={hw} onBack={() => setScreen("main")} onCleared={async () => { setActive({ chat: null, code: null }); setFresh((f) => ({ chat: f.chat + 1, code: f.code + 1 })); await refreshChats(); }} />}
       </main>
       <Toasts />

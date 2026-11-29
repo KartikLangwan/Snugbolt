@@ -121,7 +121,11 @@ ok((await p.inputValue("textarea[aria-label='Custom instructions']")) === "Answe
 await p.waitForSelector(".sb-foot .dot.on", { timeout: 8000 }); // the last model auto-loads again after a reload
 ok(true, "the last model loads again automatically after a restart");
 await p.keyboard.press("Control+1"); await p.waitForSelector(".modeswitch");
-await p.click(".sb-foot .icon-btn[aria-label='Models']"); await p.keyboard.press("Control+1");
+await p.click(".sb-foot .icon-btn[aria-label='Models']"); await p.waitForSelector(".rec-card");
+ok((await p.locator(".page").innerText()).includes("Recommended for your PC"), "Models screen shows recommendations for this PC");
+await p.click(".model-row:has(.pill.ok) button:has-text('Test speed')"); await p.waitForSelector(".pill.blue:has-text('tok/s')");
+ok(true, "the speed test reports tokens per second");
+await p.keyboard.press("Control+1");
 
 // Code mode: leaving while an approval is pending must not hang the next session
 await p.click(".modeswitch button:has-text('Code')"); await p.waitForSelector(".empty-hero");

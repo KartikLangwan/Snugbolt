@@ -32,6 +32,7 @@ export interface Settings {
   interpreter: boolean;
   thinking: string;
   customInstructions: string;
+  welcomeDone: boolean;
   [k: string]: string | number | boolean;
 }
 
@@ -64,6 +65,7 @@ export const DEFAULTS: Settings = {
   interpreter: true,
   thinking: "auto",
   customInstructions: "",
+  welcomeDone: false,
 };
 
 const KEY = "snugbolt.settings.v1";

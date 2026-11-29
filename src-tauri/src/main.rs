@@ -123,8 +123,10 @@ fn list_models(st: tauri::State<AppState>) -> Vec<LocalModel> {
     if let Ok(rd) = std::fs::read_dir(st.models_dir()) {
         for e in rd.flatten() {
             let p = e.path();
+            let fname = e.file_name().to_string_lossy().into_owned();
+            if fname.to_lowercase().ends_with(".mmproj.gguf") { continue; } // vision projector, shown with its model
             if p.extension().map(|x| x.eq_ignore_ascii_case("gguf")).unwrap_or(false) {
-                out.push(LocalModel { id: e.file_name().to_string_lossy().into_owned(), path: p.display().to_string(), size_bytes: std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0), external: false });
+                out.push(LocalModel { id: fname, path: p.display().to_string(), size_bytes: std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0), external: false });
             }
         }
     }
@@ -165,8 +167,8 @@ fn hf_search(query: String, token: Option<String>) -> Res<Vec<hf::HfModel>> { hf
 fn hf_files(repo: String, token: Option<String>) -> Res<Vec<hf::HfFile>> { hf::files(&repo, token.as_deref()) }
 
 #[tauri::command(async)]
-fn download_model(st: tauri::State<AppState>, repo: String, file: String, token: Option<String>, on_event: Channel<DownloadEvent>) -> Res<String> {
-    let id = format!("{repo}/{file}");
+fn download_model(st: tauri::State<AppState>, repo: String, file: String, save_as: Option<String>, token: Option<String>, on_event: Channel<DownloadEvent>) -> Res<String> {
+    let id = format!("{repo}/{}", save_as.as_deref().unwrap_or(&file));
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
         let mut d = st.downloads.lock().unwrap();
@@ -175,7 +177,7 @@ fn download_model(st: tauri::State<AppState>, repo: String, file: String, token:
     }
     let send = |state: &str, done: u64, total: u64, error: Option<String>| { let _ = on_event.send(DownloadEvent { id: id.clone(), done, total, state: state.into(), error }); };
     send("running", 0, 0, None);
-    let r = hf::download(&repo, &file, &st.models_dir(), token.as_deref(), &cancel, &mut |p| send("running", p.done, p.total, None));
+    let r = hf::download(&repo, &file, save_as.as_deref(), &st.models_dir(), token.as_deref(), &cancel, &mut |p| send("running", p.done, p.total, None));
     st.downloads.lock().unwrap().remove(&id);
     match r {
         Ok(p) => { send("done", 1, 1, None); Ok(p.display().to_string()) }
@@ -210,6 +212,40 @@ fn unload_model(st: tauri::State<AppState>) -> Res<()> {
     if st.busy.load(Ordering::SeqCst) { return Err("An answer is being written. Press Stop first, then unload the model.".into()); }
     if let Some(mut e) = st.engine.lock().unwrap().take() { e.stop(); }
     Ok(())
+}
+
+#[derive(Serialize)]
+struct RecommendResult { picks: Vec<snugbolt_core::recommend::Pick>, default_repo: Option<String>, hardware: Hardware }
+
+/// Look up the curated models on Hugging Face (in parallel) and pick what fits this PC.
+#[tauri::command(async)]
+fn recommend_models(st: tauri::State<AppState>, token: Option<String>) -> Res<RecommendResult> {
+    use snugbolt_core::recommend::{recommend, File, CANDIDATES};
+    let hw = st.hardware.lock().unwrap().get_or_insert_with(hardware::detect).clone();
+    let handles: Vec<_> = CANDIDATES.iter().map(|c| {
+        let (repo, tok) = (c.repo, token.clone());
+        std::thread::spawn(move || hf::files_all(repo, tok.as_deref()))
+    }).collect();
+    let mut items = Vec::new();
+    let mut first_err = None;
+    for (c, h) in CANDIDATES.iter().zip(handles) {
+        match h.join() {
+            Ok(Ok(files)) => items.push((*c, files.into_iter().map(|f| File { name: f.name, size: f.size_bytes }).collect())),
+            Ok(Err(e)) => { first_err.get_or_insert(e); }
+            Err(_) => {}
+        }
+    }
+    if items.is_empty() { return Err(first_err.unwrap_or_else(|| "Could not look up models.".into())); }
+    let r = recommend(items, hw.vram_mb * 1024 * 1024, hw.ram_mb * 1024 * 1024);
+    Ok(RecommendResult { picks: r.picks, default_repo: r.default_repo, hardware: hw })
+}
+
+#[tauri::command(async)]
+fn benchmark_model(st: tauri::State<AppState>) -> Res<snugbolt_runtime::llm::Bench> {
+    if st.busy.swap(true, Ordering::SeqCst) { return Err("An answer is being written. Try again when it finishes.".into()); }
+    let _g = FlagGuard(&st.busy);
+    let base = st.engine.lock().unwrap().as_mut().and_then(|e| if e.is_running() { Some(e.base_url()) } else { None }).ok_or("Load a model first.")?;
+    snugbolt_runtime::llm::benchmark(&base)
 }
 
 // ---------- workspaces (Code mode) ----------
@@ -485,7 +521,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             app_info, list_chats, create_chat, rename_chat, delete_chat, list_messages, clear_all_data, system_prompt, model_fit,
             hardware_info, engine_status, engine_install, cancel_install,
-            list_models, import_model, delete_model, hf_search, hf_files, download_model, cancel_download, load_model, unload_model,
+            recommend_models, benchmark_model, list_models, import_model, delete_model, hf_search, hf_files, download_model, cancel_download, load_model, unload_model,
             list_workspaces, add_workspace, remove_workspace, workspace_dir,
             approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, read_attachment, save_text
         ])

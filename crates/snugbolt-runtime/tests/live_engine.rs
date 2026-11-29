@@ -111,3 +111,13 @@ fn real_model_uses_the_code_sandbox_for_math() {
     eprintln!("CARDS: {:?}", host.cards.iter().map(|c| (c.name.clone(), c.status, c.output.clone())).collect::<Vec<_>>());
     eprintln!("FINAL: {:?}", out.final_text);
 }
+
+#[test]
+fn real_engine_benchmark_reports_speed() {
+    let Some((bin, model)) = env() else { return };
+    let logs = tempfile::tempdir().unwrap();
+    let eng = Engine::start(&bin, &model, &EngineOpts { ctx: 4096, ..Default::default() }, logs.path(), 120).expect("engine starts");
+    let b = snugbolt_runtime::llm::benchmark(&eng.base_url()).expect("benchmark works");
+    eprintln!("BENCH: generate {:.1} tok/s, prompt {:.1} tok/s, {} tokens", b.gen_tps, b.prompt_tps, b.gen_tokens);
+    assert!(b.gen_tps > 0.0 && b.gen_tokens > 0);
+}

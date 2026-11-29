@@ -63,3 +63,11 @@ export interface ChatSendArgs {
   interpreter?: boolean;
   customInstructions?: string;
 }
+
+export interface RecFile { name: string; size: number }
+export interface RecPick {
+  repo: string; label: string; note: string; role: "fast" | "general" | "quality" | "code" | "vision";
+  file: string; size_bytes: number; mmproj: RecFile | null; fit: "gpu" | "tight" | "partial" | "too_big";
+}
+export interface RecommendResult { picks: RecPick[]; default_repo: string | null; hardware: Hardware }
+export interface Bench { gen_tps: number; prompt_tps: number; gen_tokens: number }
