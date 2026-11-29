@@ -64,6 +64,65 @@ ok(true, "deleting the open chat mid-answer returns to a clean new chat");
 await send("fresh chat works"); await p.waitForSelector(".msg-actions", { timeout: 15000 }); await idle();
 ok(true, "a new chat works after that");
 
+// ---- Chat extras: tools menu, documents, thinking, code interpreter, export
+await p.click("text=New chat");
+await p.click(".composer .icon-btn[aria-haspopup='menu']"); await p.waitForSelector(".menu[role='menu']");
+const menuText = await p.locator(".menu[role='menu']").innerText();
+ok(menuText.includes("Attach documents") && menuText.includes("Web search") && menuText.includes("Code interpreter") && menuText.includes("Thinking"), "tools menu lists attach, web search, code interpreter and thinking");
+await p.click(".seg-mini button:has-text('On')");
+ok((await p.locator(".chip:has-text('Thinking on')").count()) === 1, "thinking mode shows a chip when changed");
+await p.click(".seg-mini button:has-text('Auto')"); await p.keyboard.press("Escape");
+
+// attach a document, remove it, attach again and send
+await p.click(".composer .icon-btn[aria-haspopup='menu']"); await p.click(".menu-item:has-text('Attach documents')");
+await p.waitForSelector(".attach-row .file-chip:has-text('notes.md')");
+await p.click(".attach-row .chip-x"); ok((await p.locator(".attach-row").count()) === 0, "an attached document can be removed");
+await p.click(".composer .icon-btn[aria-haspopup='menu']"); await p.click(".menu-item:has-text('Attach documents')");
+await p.waitForSelector(".attach-row .file-chip:has-text('notes.md')");
+await send("Summarize this document"); await p.waitForSelector(".msg-actions", { timeout: 15000 }); await idle();
+ok((await p.locator(".msg-user .file-chip:has-text('notes.md')").count()) === 1, "the sent message shows the document as a chip");
+ok(!(await p.locator(".msg-user").last().innerText()).includes("Project notes"), "the document text is not dumped into the bubble");
+ok((await p.locator(".thread").innerText()).includes("I read notes.md"), "the model received the document");
+ok((await p.locator(".attach-row").count()) === 0, "attachments are cleared after sending");
+
+// attachments only (no typed text) still sends
+await p.click(".composer .icon-btn[aria-haspopup='menu']"); await p.click(".menu-item:has-text('Attach documents')");
+await p.waitForSelector(".attach-row .file-chip");
+ok(await p.locator(".composer .send").isEnabled(), "send is enabled with only a document attached");
+await p.keyboard.press("Escape"); await p.click("textarea"); await p.keyboard.press("Enter"); await p.waitForSelector(".msg-actions:nth-last-child(1)", { timeout: 15000 }).catch(() => {}); await idle();
+
+// thinking block
+await send("please think about the answer"); await p.waitForSelector(".think", { timeout: 8000 }); await p.waitForSelector(".msg-actions", { timeout: 15000 }); await idle();
+ok((await p.locator(".think-head").last().innerText()).includes("Thought process"), "finished thinking is collapsed under 'Thought process'");
+await p.locator(".think-head").last().click();
+ok((await p.locator(".think-body").last().innerText()).includes("reason it through"), "the thought process can be opened");
+
+// code interpreter
+await send("Please calculate the sum of 1 to 100"); await p.waitForSelector(".toolcard:has-text('Run code')", { timeout: 15000 }); await p.waitForSelector(".msg-actions", { timeout: 15000 }); await idle();
+await p.locator(".toolcard:has-text('Run code') .tc-head").last().click();
+ok((await p.locator(".toolcard:has-text('Run code')").last().innerText()).includes("5050"), "code interpreter card shows the code output");
+await p.click(".composer .icon-btn[aria-haspopup='menu']"); await p.click(".menu-item:has-text('Code interpreter')"); await p.keyboard.press("Escape");
+const toolsBefore = await p.locator(".toolcard:has-text('Run code')").count();
+await send("Please calculate the sum of 1 to 100 again"); await p.waitForSelector(".msg-actions:nth-of-type(n)", { timeout: 15000 }).catch(() => {}); await idle(); await p.waitForTimeout(500);
+ok((await p.locator(".toolcard:has-text('Run code')").count()) === toolsBefore, "switching the interpreter off stops code runs");
+await p.click(".composer .icon-btn[aria-haspopup='menu']"); await p.click(".menu-item:has-text('Code interpreter')"); await p.keyboard.press("Escape");
+
+// export
+const [download] = await Promise.all([p.waitForEvent("download"), p.click("button[aria-label='Export chat']")]);
+ok(download.suggestedFilename().endsWith(".md"), "export downloads a Markdown file");
+const exported = await (await import("node:fs/promises")).readFile(await download.path(), "utf8");
+ok(exported.includes("**You:**") && exported.includes("Attached: notes.md"), "the exported chat has the conversation and attachment names");
+
+// custom instructions persist
+await p.keyboard.press("Control+4"); await p.waitForSelector(".settings");
+await p.click(".nav-item:has-text('Chat')"); await p.fill("textarea[aria-label='Custom instructions']", "Answer briefly.");
+await p.reload(); await p.waitForSelector(".modeswitch"); await p.keyboard.press("Control+4"); await p.waitForSelector(".settings"); await p.click(".nav-item:has-text('Chat')");
+ok((await p.inputValue("textarea[aria-label='Custom instructions']")) === "Answer briefly.", "custom instructions are remembered");
+await p.waitForSelector(".sb-foot .dot.on", { timeout: 8000 }); // the last model auto-loads again after a reload
+ok(true, "the last model loads again automatically after a restart");
+await p.keyboard.press("Control+1"); await p.waitForSelector(".modeswitch");
+await p.click(".sb-foot .icon-btn[aria-label='Models']"); await p.keyboard.press("Control+1");
+
 // Code mode: leaving while an approval is pending must not hang the next session
 await p.click(".modeswitch button:has-text('Code')"); await p.waitForSelector(".empty-hero");
 await send("Fix the bug where parse() creates empty tokens");

@@ -3,7 +3,7 @@
 //! it back. No network and no process code here: those come in through the `Llm` and `Host` traits.
 
 use crate::permissions::{decide, Decision, Posture};
-use crate::tools::{openai_tools, validate_named, Mode, ToolKind, ValidCall, MAX_TOOL_CALLS_PER_MESSAGE};
+use crate::tools::{openai_tools_for, validate_named, Mode, ToolError, ToolFlags, ToolKind, ValidCall, MAX_TOOL_CALLS_PER_MESSAGE};
 use crate::workspace::{DiffKind, DiffLine, Workspace, WritePlan};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -51,9 +51,17 @@ pub struct LlmReply {
     pub tokens: u32,
 }
 
+/// Streamed pieces of a model reply.
+pub enum Delta<'a> {
+    /// Part of the answer.
+    Text(&'a str),
+    /// Part of the model's reasoning ("thinking"), shown separately.
+    Think(&'a str),
+}
+
 pub trait Llm {
     /// `tools` is `None` when the model must answer in plain text.
-    fn complete(&mut self, msgs: &[ChatMsg], tools: Option<&Value>, on_token: &mut dyn FnMut(&str)) -> Result<LlmReply, String>;
+    fn complete(&mut self, msgs: &[ChatMsg], tools: Option<&Value>, on_delta: &mut dyn FnMut(Delta)) -> Result<LlmReply, String>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +100,8 @@ pub struct Source {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamEvent {
     Token { text: String },
+    /// Reasoning text from a thinking model.
+    Think { text: String },
     /// The current assistant text segment ended (a tool call follows).
     Break,
     /// Web sources for the UI to show as chips. The model never sees URLs.
@@ -109,6 +119,10 @@ pub trait Host {
     /// Called after a file change was written, so the app can keep what is needed to undo it.
     fn on_applied(&mut self, _card: &ToolCard, _plan: &WritePlan) {}
     fn run_command(&mut self, command: &str) -> Result<String, String>;
+    /// Run JavaScript in the sandbox. Hosts without a sandbox may leave the default.
+    fn run_code(&mut self, _code: &str) -> Result<String, String> {
+        Err("the code interpreter is not available".into())
+    }
     fn web_search(&mut self, query: &str) -> Result<String, String>;
     fn fetch_page(&mut self, url: &str) -> Result<String, String>;
 }
@@ -149,16 +163,22 @@ fn summary_for(call: &ValidCall) -> String {
         "web_search" => format!("Search the web: {a0}"),
         "fetch_page" => format!("Read page {a0}"),
         "calculator" => format!("Calculate {a0}"),
+        "run_code" => "Run code".to_string(),
         other => other.to_string(),
     }
 }
 
 pub fn run_agent(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mode: Mode, posture: Posture, max_steps: usize, msgs: &mut Vec<ChatMsg>) -> Result<Outcome, String> {
+    run_agent_with(llm, host, ws, mode, posture, max_steps, ToolFlags::default(), msgs)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mode: Mode, posture: Posture, max_steps: usize, flags: ToolFlags, msgs: &mut Vec<ChatMsg>) -> Result<Outcome, String> {
     let mut out = Outcome::default();
     let max_steps = max_steps.max(1);
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut invalid_streak = 0usize;
-    let tools = openai_tools(mode);
+    let tools = openai_tools_for(mode, flags);
     let mut steps = 0usize;
 
     loop {
@@ -168,8 +188,11 @@ pub fn run_agent(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mode: M
         }
         let force_text = steps >= max_steps || invalid_streak >= 2;
         let reply = {
-            let mut on_token = |t: &str| host.emit(&StreamEvent::Token { text: t.to_string() });
-            llm.complete(msgs, if force_text { None } else { Some(&tools) }, &mut on_token)?
+            let mut on_delta = |d: Delta| match d {
+                Delta::Text(t) => host.emit(&StreamEvent::Token { text: t.to_string() }),
+                Delta::Think(t) => host.emit(&StreamEvent::Think { text: t.to_string() }),
+            };
+            llm.complete(msgs, if force_text { None } else { Some(&tools) }, &mut on_delta)?
         };
         out.tokens += reply.tokens;
         msgs.push(ChatMsg { role: "assistant".into(), content: reply.content.clone(), tool_calls: reply.tool_calls.clone(), tool_call_id: None });
@@ -191,7 +214,8 @@ pub fn run_agent(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mode: M
             } else {
                 out.tool_calls += 1;
                 let card_id = unique_card_id(&req.id);
-                match validate_named(mode, &req.name, &req.args) {
+                let checked = if flags.allows(&req.name) { validate_named(mode, &req.name, &req.args) } else { Err(ToolError::WrongMode(req.name.clone())) };
+                match checked {
                     Err(e) => {
                         invalid_streak += 1;
                         let mut card = ToolCard { id: card_id.clone(), name: req.name.clone(), args: BTreeMap::new(), status: CardStatus::Error, summary: Some(format!("Invalid call to {}", req.name)), output: Some(e.to_string()), diff: None };
@@ -273,6 +297,7 @@ fn execute_call(host: &mut dyn Host, ws: &Workspace, posture: Posture, id: &str,
             }
         }
         "run_command" => host.run_command(&call.args[0]),
+        "run_code" => host.run_code(&call.args[0]),
         "web_search" => host.web_search(&call.args[0]),
         "fetch_page" => host.fetch_page(&call.args[0]),
         "calculator" => eval_expr(&call.args[0]).map(|v| v.to_string()),
@@ -356,12 +381,12 @@ mod tests {
 
     struct Script(VecDeque<LlmReply>, usize);
     impl Llm for Script {
-        fn complete(&mut self, _m: &[ChatMsg], tools: Option<&Value>, on_token: &mut dyn FnMut(&str)) -> Result<LlmReply, String> {
+        fn complete(&mut self, _m: &[ChatMsg], tools: Option<&Value>, on_delta: &mut dyn FnMut(Delta)) -> Result<LlmReply, String> {
             self.1 += 1;
             // When tools are withheld, always answer in plain text.
             let mut r = if tools.is_none() { LlmReply { content: "final".into(), ..Default::default() } } else { self.0.pop_front().ok_or("script ended")? };
             if tools.is_none() { r.tool_calls.clear(); }
-            on_token(&r.content);
+            on_delta(Delta::Text(&r.content));
             Ok(r)
         }
     }
@@ -551,6 +576,56 @@ mod tests {
         run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, 20, &mut msgs()).unwrap();
         let ids: std::collections::BTreeSet<String> = host.events.iter().filter_map(|e| match e { StreamEvent::Tool { card } => Some(card.id.clone()), _ => None }).collect();
         assert_eq!(ids.len(), 2, "two different cards, not one overwritten: {ids:?}");
+    }
+
+    #[test]
+    fn code_interpreter_is_called_through_the_host_and_can_be_switched_off() {
+        struct CodeHost(TestHost, Vec<String>);
+        impl Host for CodeHost {
+            fn emit(&mut self, ev: &StreamEvent) { self.0.emit(ev) }
+            fn approve(&mut self, c: &ToolCard) -> bool { self.0.approve(c) }
+            fn cancelled(&self) -> bool { false }
+            fn run_code(&mut self, code: &str) -> Result<String, String> { self.1.push(code.into()); Ok("=> 42".into()) }
+            fn run_command(&mut self, _c: &str) -> Result<String, String> { Err("no".into()) }
+            fn web_search(&mut self, _q: &str) -> Result<String, String> { Err("no".into()) }
+            fn fetch_page(&mut self, _u: &str) -> Result<String, String> { Err("no".into()) }
+        }
+        let (_d, ws) = setup();
+        let mut llm = Script(VecDeque::from([call("1", "run_code", json!({"code": "6*7"})), say("42")]), 0);
+        let mut host = CodeHost(TestHost::new(true), vec![]);
+        let mut m = msgs();
+        let o = run_agent(&mut llm, &mut host, &ws, Mode::Chat, Posture::Ask, 3, &mut m).unwrap();
+        assert_eq!(host.1, vec!["6*7"]);
+        assert_eq!(o.final_text, "42");
+        assert!(last_tool(&m).contains("42"));
+
+        // switched off: the model's call is refused and never reaches the host
+        let mut llm = Script(VecDeque::from([call("1", "run_code", json!({"code": "6*7"})), say("ok")]), 0);
+        let mut host = CodeHost(TestHost::new(true), vec![]);
+        let mut m = msgs();
+        run_agent_with(&mut llm, &mut host, &ws, Mode::Chat, Posture::Ask, 3, ToolFlags { web: true, interpreter: false }, &mut m).unwrap();
+        assert!(host.1.is_empty());
+        assert!(last_tool(&m).contains("not available in this mode"));
+    }
+
+    #[test]
+    fn thinking_text_is_streamed_as_its_own_event() {
+        struct Thinker;
+        impl Llm for Thinker {
+            fn complete(&mut self, _m: &[ChatMsg], _t: Option<&Value>, on: &mut dyn FnMut(Delta)) -> Result<LlmReply, String> {
+                on(Delta::Think("let me see... "));
+                on(Delta::Think("2+2 is 4"));
+                on(Delta::Text("4"));
+                Ok(LlmReply { content: "4".into(), tool_calls: vec![], tokens: 3 })
+            }
+        }
+        let (_d, ws) = setup();
+        let mut host = TestHost::new(true);
+        run_agent(&mut Thinker, &mut host, &ws, Mode::Chat, Posture::Ask, 3, &mut msgs()).unwrap();
+        let think: String = host.events.iter().filter_map(|e| match e { StreamEvent::Think { text } => Some(text.as_str()), _ => None }).collect();
+        let said: String = host.events.iter().filter_map(|e| match e { StreamEvent::Token { text } => Some(text.as_str()), _ => None }).collect();
+        assert_eq!(think, "let me see... 2+2 is 4");
+        assert_eq!(said, "4");
     }
 
     #[test]

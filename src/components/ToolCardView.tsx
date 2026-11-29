@@ -5,7 +5,7 @@ import { useT } from "../lib/useT";
 
 const ICON: Record<string, IconName> = {
   read_file: "file", list_dir: "folder", glob: "search", grep: "search", edit_file: "edit", write_file: "edit",
-  run_command: "terminal", web_search: "globe", fetch_page: "globe", calculator: "bolt",
+  run_command: "terminal", run_code: "code", web_search: "globe", fetch_page: "globe", calculator: "bolt",
 };
 
 export function ToolCardView({ card, onDecide, onUndo }: { card: ToolCard; onDecide: (id: string, allow: boolean) => void; onUndo?: (id: string) => void }) {
@@ -14,7 +14,8 @@ export function ToolCardView({ card, onDecide, onUndo }: { card: ToolCard; onDec
   const [open, setOpen] = useState(pending);
   const hasDiff = !!card.diff?.length;
   const isCmd = card.name === "run_command";
-  const detail = hasDiff || !!card.output || isCmd;
+  const isCode = card.name === "run_code";
+  const detail = hasDiff || !!card.output || isCmd || isCode;
   const changed = card.diff ? card.diff.filter((l) => l.kind !== "ctx").length : 0;
   const show = open || pending;
 
@@ -38,6 +39,7 @@ export function ToolCardView({ card, onDecide, onUndo }: { card: ToolCard; onDec
       </button>
       {show && detail && (
         <div className="tc-body">
+          {isCode && <pre className="cmd code">{card.args.code}</pre>}
           {isCmd && <pre className="cmd"><span className="prompt">$</span> {card.args.command}</pre>}
           {hasDiff && <div className="diff" role="table">{card.diff!.map((l, i) => <div key={i} className={"dl " + l.kind}><span className="sign">{l.kind === "add" ? "+" : l.kind === "del" ? "−" : " "}</span><span className="tx">{l.text || " "}</span></div>)}</div>}
           {!hasDiff && card.output && <pre className="out">{card.output}</pre>}

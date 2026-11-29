@@ -10,6 +10,7 @@ export function itemsFromMessages(msgs: Message[]): Item[] {
   for (const m of msgs) {
     if (m.role === "user") out.push({ kind: "user", key: `m${m.id}`, text: m.content });
     else if (m.role === "assistant") out.push({ kind: "ai", key: `m${m.id}`, text: m.content });
+    else if (m.role === "think") out.push({ kind: "think", key: `m${m.id}`, text: m.content });
     else if (m.role === "tool") {
       try {
         const card = JSON.parse(m.content) as ToolCard;
@@ -27,11 +28,20 @@ export function itemsFromMessages(msgs: Message[]): Item[] {
 export function applyEvent(items: Item[], ev: StreamEvent): Item[] {
   const last = items[items.length - 1];
   switch (ev.type) {
-    case "token":
-      if (last && last.kind === "ai" && last.live) return [...items.slice(0, -1), { ...last, text: last.text + ev.text }];
-      return [...items, { kind: "ai", key: nextKey("a"), text: ev.text, live: true }];
+    case "think":
+      if (last && last.kind === "think" && last.live) return [...items.slice(0, -1), { ...last, text: last.text + ev.text }];
+      return [...items, { kind: "think", key: nextKey("k"), text: ev.text, live: true }];
+    case "token": {
+      // The first answer token means the thinking phase is over.
+      let base = items;
+      const l0 = base[base.length - 1];
+      if (l0 && l0.kind === "think" && l0.live) base = [...base.slice(0, -1), { ...l0, live: false }];
+      const l = base[base.length - 1];
+      if (l && l.kind === "ai" && l.live) return [...base.slice(0, -1), { ...l, text: l.text + ev.text }];
+      return [...base, { kind: "ai", key: nextKey("a"), text: ev.text, live: true }];
+    }
     case "break":
-      return last && last.kind === "ai" && last.live ? [...items.slice(0, -1), { ...last, live: false }] : items;
+      return last && (last.kind === "ai" || last.kind === "think") && last.live ? [...items.slice(0, -1), { ...last, live: false }] : items;
     case "tool": {
       const i = items.findIndex((x) => x.kind === "tool" && x.card.id === ev.card.id);
       if (i >= 0) return items.map((x, j) => (j === i ? { kind: "tool", key: x.key, card: ev.card } : x));
@@ -41,10 +51,10 @@ export function applyEvent(items: Item[], ev: StreamEvent): Item[] {
       return [...items, { kind: "sources", key: nextKey("s"), items: ev.items }];
     case "done": {
       const idx = items.map((x) => x.kind === "ai").lastIndexOf(true);
-      return items.map((x, j) => (j === idx && x.kind === "ai" ? { ...x, live: false, stats: { tps: ev.tps, tokens: ev.tokens } } : x.kind === "ai" ? { ...x, live: false } : x));
+      return items.map((x, j) => (j === idx && x.kind === "ai" ? { ...x, live: false, stats: { tps: ev.tps, tokens: ev.tokens } } : x.kind === "ai" || x.kind === "think" ? { ...x, live: false } : x));
     }
     case "error":
-      return [...items.map((x) => (x.kind === "ai" ? { ...x, live: false } : x)), { kind: "error", key: nextKey("e"), text: ev.message }];
+      return [...items.map((x) => (x.kind === "ai" || x.kind === "think" ? { ...x, live: false } : x)), { kind: "error", key: nextKey("e"), text: ev.message }];
   }
 }
 

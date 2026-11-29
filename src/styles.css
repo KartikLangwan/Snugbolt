@@ -316,3 +316,26 @@ select:disabled, input:disabled { opacity: 0.55; }
 .term-input .prompt { color: var(--blue); font-weight: 700; }
 .term-input input { flex: 1; border: 0; outline: 0; background: transparent; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12.5px; min-width: 0; }
 .toolcard.undone { opacity: 0.75; }
+
+/* ---------- chat extras: tools menu, files, thinking ---------- */
+.icon-btn.active { background: var(--hover); color: var(--text); }
+.menu-item.static { cursor: default; }
+.menu-item.static:hover { background: transparent; }
+.switch { flex: none; width: 34px; height: 20px; border-radius: 999px; background: var(--line); position: relative; transition: background 0.15s; }
+.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform 0.15s; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3); }
+.switch.on { background: var(--blue); } .switch.on::after { transform: translateX(14px); }
+.seg-mini { display: inline-flex; background: var(--hover); border-radius: 9px; padding: 2px; gap: 2px; }
+.seg-mini button { border: 0; background: transparent; padding: 3px 9px; border-radius: 7px; font-size: 12.5px; color: var(--muted); font-weight: 600; }
+.seg-mini button.on { background: var(--panel); color: var(--text); box-shadow: var(--shadow); }
+.file-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.attach-row { margin: 0 0 4px; }
+.file-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px 3px 9px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); font-size: 12.5px; max-width: 260px; }
+.msg-user .file-chip { background: rgba(255, 255, 255, 0.55); border-color: transparent; padding-right: 9px; }
+:root[data-theme="dark"] .msg-user .file-chip { background: rgba(255, 255, 255, 0.08); }
+.think { margin-left: 40px; border-left: 2px solid var(--line); padding-left: 12px; }
+.think-head { display: inline-flex; align-items: center; gap: 7px; border: 0; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 600; padding: 2px 0; }
+.think-body { color: var(--muted); font-size: 13.5px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 280px; overflow: auto; padding: 4px 0 2px; font-style: italic; }
+.think.live .think-body { max-height: 140px; }
+.cmd.code { color: var(--text); }
+.setting.col { flex-direction: column; align-items: stretch; gap: 8px; }
+.setting textarea { width: 100%; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); resize: vertical; }

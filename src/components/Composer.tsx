@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Key } from "../i18n";
 import { Icon } from "../lib/icons";
+import type { Attachment } from "../lib/attachments";
 import { useSettings } from "../lib/settings";
+import { Popover } from "./Popover";
 import { useT } from "../lib/useT";
 
 interface Props {
@@ -17,6 +19,13 @@ interface Props {
   right?: ReactNode;
   disabledReason?: string;
   sendDisabled?: boolean;
+  interpreterOn: boolean;
+  onToggleInterpreter: () => void;
+  thinking: string;
+  onThinking: (m: "auto" | "on" | "off") => void;
+  attachments: Attachment[];
+  onAttach: () => void;
+  onRemoveAttachment: (i: number) => void;
   /** Code mode: slash commands like /plan or /clear. */
   onSlash?: (id: string) => void;
   /** Code mode: `@` file mentions. */
@@ -113,13 +122,36 @@ export function Composer(p: Props) {
         </div>
       )}
       <div className="composer-box">
+        {p.attachments.length > 0 && (
+          <div className="file-chips attach-row">
+            {p.attachments.map((a, i) => (
+              <span key={a.name + i} className="file-chip"><Icon name="file" size={13} />{a.name}<span className="muted">{Math.max(1, Math.round(a.text.length / 1000))}k{a.truncated ? ` · ${t("attach.cut")}` : ""}</span>
+                <button className="chip-x" aria-label={t("attach.remove")} title={t("attach.remove")} onClick={() => p.onRemoveAttachment(i)}><Icon name="x" size={12} /></button></span>
+            ))}
+          </div>
+        )}
         <textarea ref={ta} rows={1} value={p.value} placeholder={p.placeholder} aria-label={p.placeholder} onChange={(e) => p.onChange(e.target.value)} onKeyDown={onKey} />
         <div className="composer-row">
           <div className="cr-left">
-            <button className="icon-btn" disabled title={t("chat.attach")} aria-label={t("chat.attach")}><Icon name="plus" /></button>
-            <button className={"chip toggle-chip" + (p.webOn ? " on" : "")} onClick={p.onToggleWeb} aria-pressed={p.webOn} title={p.webOn ? t("chat.webOn") : t("chat.webOff")}>
-              <Icon name="globe" size={14} /><span className="chip-t">{p.webOn ? t("chat.webOn") : t("chat.webOff")}</span>
-            </button>
+            <Popover up width={310} trigger={({ open, toggle }) => (
+              <button className={"icon-btn" + (open ? " active" : "")} onClick={toggle} title={t("chat.attach")} aria-label={t("chat.attach")} aria-haspopup="menu"><Icon name="plus" /></button>
+            )}>
+              {(close) => (
+                <div className="menu" role="menu">
+                  <button className="menu-item" onClick={() => { close(); p.onAttach(); }}><Icon name="paperclip" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.attach")}</div><div className="mi-sub">{t("tools.attach.help")}</div></div></button>
+                  <div className="menu-sep" />
+                  <button className="menu-item" role="menuitemcheckbox" aria-checked={p.webOn} onClick={p.onToggleWeb}><Icon name="globe" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.web")}</div></div><span className={"switch" + (p.webOn ? " on" : "")} /></button>
+                  <button className="menu-item" role="menuitemcheckbox" aria-checked={p.interpreterOn} onClick={p.onToggleInterpreter}><Icon name="code" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.interpreter")}</div><div className="mi-sub">{t("tools.interpreter.help")}</div></div><span className={"switch" + (p.interpreterOn ? " on" : "")} /></button>
+                  <div className="menu-item static"><Icon name="bolt" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.thinking")}</div></div>
+                    <div className="seg-mini" role="group" aria-label={t("tools.thinking")}>
+                      {(["auto", "on", "off"] as const).map((m) => <button key={m} className={p.thinking === m ? "on" : ""} onClick={() => p.onThinking(m)}>{t(`tools.thinking.${m}` as Key)}</button>)}
+                    </div></div>
+                </div>
+              )}
+            </Popover>
+            {p.webOn && <button className="chip toggle-chip on" onClick={p.onToggleWeb} aria-pressed title={t("chat.webOn")}><Icon name="globe" size={14} /><span className="chip-t">{t("chat.webOn")}</span></button>}
+            {p.interpreterOn && <button className="chip toggle-chip on" onClick={p.onToggleInterpreter} aria-pressed title={t("tools.interpreter")}><Icon name="code" size={14} /><span className="chip-t">{t("chip.interpreter")}</span></button>}
+            {p.thinking !== "auto" && <button className="chip toggle-chip on" onClick={() => p.onThinking("auto")} title={t("tools.thinking")}><Icon name="bolt" size={14} /><span className="chip-t">{p.thinking === "on" ? t("chip.think.on") : t("chip.think.off")}</span></button>}
             {p.left}
           </div>
           <div className="cr-right">
@@ -127,7 +159,7 @@ export function Composer(p: Props) {
             {p.busy ? (
               <button className="send stop" onClick={p.onStop} aria-label={t("chat.stop")} title={t("chat.stop")}><Icon name="stop" size={14} /></button>
             ) : (
-              <button className="send" onClick={p.onSend} disabled={!p.value.trim() || p.sendDisabled} aria-label={t("chat.send")} title={t("chat.send")}><Icon name="send" size={16} strokeWidth={2.4} /></button>
+              <button className="send" onClick={p.onSend} disabled={(!p.value.trim() && p.attachments.length === 0) || p.sendDisabled} aria-label={t("chat.send")} title={t("chat.send")}><Icon name="send" size={16} strokeWidth={2.4} /></button>
             )}
           </div>
         </div>

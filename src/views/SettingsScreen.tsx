@@ -11,7 +11,8 @@ type Field =
   | { kind: "toggle"; setting: keyof Settings; label: Key; phase?: number }
   | { kind: "select"; setting: keyof Settings; label: Key; help?: Key; options: Opt[]; phase?: number }
   | { kind: "number"; setting: keyof Settings; label: Key; help?: Key; step?: number; min?: number; max?: number; phase?: number }
-  | { kind: "text" | "password"; setting: string; label: Key; help?: Key; phase?: number };
+  | { kind: "text" | "password"; setting: string; label: Key; help?: Key; phase?: number }
+  | { kind: "textarea"; setting: string; label: Key; help?: Key; max?: number; phase?: undefined };
 
 interface Section { id: string; title: Key; fields?: Field[]; special?: "privacy" | "shortcuts" | "advanced" | "hardware" }
 
@@ -34,6 +35,9 @@ const SECTIONS: Section[] = [
     { kind: "toggle", setting: "autoTitle", label: "set.autoTitle" },
     { kind: "toggle", setting: "enterSends", label: "set.enterSends" },
     { kind: "toggle", setting: "showTps", label: "set.showTps" },
+    { kind: "toggle", setting: "interpreter", label: "set.interpreter" },
+    { kind: "select", setting: "thinking", label: "set.thinking", options: [{ value: "auto", label: "tools.thinking.auto", tr: true }, { value: "on", label: "tools.thinking.on", tr: true }, { value: "off", label: "tools.thinking.off", tr: true }] },
+    { kind: "textarea", setting: "customInstructions", label: "set.customInstructions", help: "set.customInstructions.help", max: 1000 },
   ] },
   { id: "search", title: "settings.webSearch", fields: [
     { kind: "toggle", setting: "webSearch", label: "set.searchEnabled" },
@@ -89,6 +93,13 @@ export function SettingsScreen({ info, hw, onBack, onCleared }: { info: AppInfo 
         if (e.target.value === "" || Number.isNaN(n)) return; // never store a broken number
         setSetting(f.setting as string, Math.min(f.max ?? Infinity, Math.max(f.min ?? -Infinity, n)));
       }} />;
+    } else if (f.kind === "textarea") {
+      return (
+        <div className="setting col" key={String(f.setting)}>
+          <div><div className="label">{t(f.label)}</div>{f.help && <div className="help">{t(f.help)}</div>}</div>
+          <textarea rows={4} maxLength={f.max} aria-label={t(f.label)} value={String(val ?? "")} onChange={(e) => setSetting(f.setting, e.target.value)} />
+        </div>
+      );
     } else {
       control = <input type={f.kind} aria-label={t(f.label)} disabled={disabled} value={String(val ?? "")} onChange={(e) => setSetting(f.setting, e.target.value)} />;
     }

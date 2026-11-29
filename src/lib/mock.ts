@@ -4,6 +4,7 @@ import type {
   ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, StreamEvent, TermEvent, ToolCard,
 } from "./types";
 import type { AppInfo, Chat, Message } from "./backend";
+import type { Attachment } from "./attachments";
 
 const GB = 1024 ** 3;
 const nowS = () => Math.floor(Date.now() / 1000);
@@ -74,6 +75,12 @@ export const mock = {
     };
     return tree[rel === "." ? "" : rel] ?? [];
   },
+  async pickFiles(): Promise<string[]> { return ["/home/you/docs/notes.md"]; },
+  async readAttachment(path: string): Promise<Attachment> {
+    const name = path.split("/").pop() || "file.txt";
+    const text = "# Project notes\n- Parser must ignore empty tokens\n- Prefer split_whitespace";
+    return { name, text, truncated: false, chars: text.length };
+  },
   async termRun(_root: string, command: string, on: (e: TermEvent) => void): Promise<void> {
     termCancelled = false;
     const out = async (t: string, kind: "out" | "err" = "out") => { if (!termCancelled) { on({ kind, text: t }); await sleep(120); } };
@@ -119,7 +126,16 @@ export const mock = {
     };
 
     let text = "";
-    if (a.mode === "code") {
+    if (a.think !== "off" && /\bthink\b/i.test(a.text)) {
+      for (const w of "The user wants a careful answer. Let me reason it through step by step before replying. ".split(/(\s+)/)) { if (cancelled) return; on({ type: "think", text: w }); await sleep(10); }
+    }
+    if (a.mode !== "code" && a.interpreter !== false && /\b(calculate|compute|sum of)\b/i.test(a.text)) {
+      await tool({ id: "r1", name: "run_code", args: { code: "let t = 0; for (let i = 1; i <= 100; i++) t += i; t" }, status: "running", summary: "Run code", output: "=> 5050" }, false);
+      text = "The sum of the numbers from 1 to 100 is **5050**. I checked it by running the code in the sandbox.";
+    } else if (a.text.includes("[[file:")) {
+      const name = /\[\[file: ([^\]]+)\]\]/.exec(a.text)?.[1] ?? "your file";
+      text = `I read **${name}**. It says the parser must ignore empty tokens and prefer \`split_whitespace\`.`;
+    } else if (a.mode === "code") {
       await say("I'll start by looking at how the parser handles empty input.");
       on({ type: "break" });
       await tool({ id: "c1", name: "read_file", args: { path: "src/parser.rs" }, status: "running", summary: "Read src/parser.rs", output: "pub fn parse(input: &str) -> Vec<Token> {\n    input.split(' ').map(Token::from).collect()\n}" }, false);

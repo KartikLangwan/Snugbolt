@@ -12,6 +12,7 @@ serde_json = "1"
 thiserror = "2"
 ureq = { version = "2", features = ["json", "native-certs"] }
 sysinfo = { version = "0.32", default-features = false, features = ["system"] }
+boa_engine = "0.20"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]

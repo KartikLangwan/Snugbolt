@@ -2,6 +2,7 @@
 // screenshots) it falls back to a mock so the whole UI can be developed and tested anywhere.
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { mock } from "./mock";
+import type { Attachment } from "./attachments";
 import type {
   ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, StreamEvent, TermEvent,
 } from "./types";
@@ -61,7 +62,7 @@ export const backend = {
   cancelChat: (): Promise<void> => (inTauri ? invoke("cancel_chat") : mock.cancelChat()),
   chatSend(a: ChatSendArgs, on: (e: StreamEvent) => void): Promise<void> {
     if (!inTauri) return mock.chatSend(a, on);
-    return invoke("chat_send", { opts: { chatId: a.chatId, mode: a.mode, text: a.text, posture: a.posture, date: a.date, temperature: a.temperature, web: a.web, searchEngine: a.searchEngine, regenerate: !!a.regenerate, maxSteps: a.maxSteps, cmdTimeoutSecs: a.cmdTimeoutSecs, projectInstructions: !!a.projectInstructions }, onEvent: chan(on) });
+    return invoke("chat_send", { opts: { chatId: a.chatId, mode: a.mode, text: a.text, posture: a.posture, date: a.date, temperature: a.temperature, web: a.web, searchEngine: a.searchEngine, regenerate: !!a.regenerate, maxSteps: a.maxSteps, cmdTimeoutSecs: a.cmdTimeoutSecs, projectInstructions: !!a.projectInstructions, think: a.think ?? "auto", interpreter: a.interpreter !== false, customInstructions: a.customInstructions ?? "" }, onEvent: chan(on) });
   },
 
   termRun: (root: string, command: string, timeoutSecs: number, on: (e: TermEvent) => void): Promise<void> =>
@@ -72,6 +73,28 @@ export const backend = {
   gitDiff: (root: string, path: string, untracked: boolean): Promise<DiffLine[]> => (inTauri ? invoke("git_diff", { root, path, untracked }) : mock.gitDiff(path)),
   workspaceFiles: (root: string, query: string): Promise<string[]> => (inTauri ? invoke("workspace_files", { root, query }) : mock.workspaceFiles(query)),
   undoEdit: (chatId: number, cardId: string): Promise<void> => (inTauri ? invoke("undo_edit", { chatId, cardId }) : mock.undoEdit(cardId)),
+
+  readAttachment: (path: string): Promise<Attachment> => (inTauri ? invoke("read_attachment", { path }) : mock.readAttachment(path)),
+  async pickFiles(): Promise<string[]> {
+    if (!inTauri) return mock.pickFiles();
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const r = await open({ multiple: true, filters: [{ name: "Documents", extensions: ["txt", "md", "markdown", "csv", "tsv", "json", "jsonl", "log", "xml", "yaml", "yml", "toml", "ini", "html", "css", "js", "ts", "tsx", "jsx", "py", "rs", "go", "java", "c", "cpp", "h", "cs", "rb", "php", "sh", "ps1", "sql"] }, { name: "All files", extensions: ["*"] }] });
+    return Array.isArray(r) ? r : typeof r === "string" ? [r] : [];
+  },
+  async saveText(defaultName: string, content: string): Promise<boolean> {
+    if (!inTauri) {
+      const url = URL.createObjectURL(new Blob([content], { type: "text/markdown" }));
+      const a = document.createElement("a");
+      a.href = url; a.download = defaultName; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return true;
+    }
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const path = await save({ defaultPath: defaultName, filters: [{ name: "Markdown", extensions: ["md"] }, { name: "Text", extensions: ["txt"] }] });
+    if (!path) return false;
+    await invoke("save_text", { path, content });
+    return true;
+  },
 
   async pickFolder(): Promise<string | null> {
     if (!inTauri) return mock.pickFolder();

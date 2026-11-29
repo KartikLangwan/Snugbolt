@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Composer } from "../components/Composer";
-import { AiMsg, ErrorRow, SourcesRow, UserMsg } from "../components/Messages";
+import { AiMsg, ErrorRow, SourcesRow, ThinkBlock, UserMsg } from "../components/Messages";
 import { ModelPicker } from "../components/ModelPicker";
 import { PosturePicker } from "../components/PosturePicker";
 import { RightPanel, type PanelTab } from "../components/RightPanel";
 import type { AgentRun } from "../components/Terminal";
 import { ToolCardView } from "../components/ToolCardView";
-import { backend } from "../lib/backend";
+import { MAX_FILES, MAX_TOTAL_CHARS, attachmentTokens, totalChars, withAttachments, type Attachment } from "../lib/attachments";
+import { backend, inTauri } from "../lib/backend";
+import { chatToMarkdown, safeFileName } from "../lib/exportChat";
 import { cleanError, toast } from "../lib/toast";
 import { Icon } from "../lib/icons";
 import { setSetting, useSettings } from "../lib/settings";
@@ -44,6 +46,7 @@ export function ChatScreen(p: Props) {
   const runRef = useRef(0); // identifies the current answer; events from older answers are ignored
   const busyRef = useRef(false);
   const [panelTab, setPanelTab] = useState<PanelTab>("files");
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const posture = (["plan", "ask", "accept_edits", "full"].includes(s.posture) ? s.posture : "ask") as Posture;
@@ -73,10 +76,47 @@ export function ChatScreen(p: Props) {
     if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   };
 
+  const addPaths = useCallback(async (paths: string[]) => {
+    const added: Attachment[] = [];
+    for (const path of paths) {
+      try { added.push(await backend.readAttachment(path)); } catch (e) { toast.error(cleanError(e)); }
+    }
+    if (!added.length) return;
+    setAttachments((cur) => {
+      const merged = [...cur, ...added];
+      if (merged.length > MAX_FILES) { toast.info(t("attach.tooMany", { n: MAX_FILES })); return cur; }
+      if (totalChars(merged) > MAX_TOTAL_CHARS) { toast.info(t("attach.tooBig")); return cur; }
+      if (attachmentTokens(merged) > Number(s.context) * 0.5) toast.info(t("attach.large"));
+      return merged;
+    });
+  }, [t, s.context]);
+
+  const attach = useCallback(async () => {
+    try { const paths = await backend.pickFiles(); if (paths.length) await addPaths(paths); } catch (e) { toast.error(cleanError(e)); }
+  }, [addPaths]);
+
+  // Drag documents onto the window (desktop app only).
+  useEffect(() => {
+    if (!inTauri) return;
+    let un: (() => void) | undefined;
+    let dead = false;
+    void import("@tauri-apps/api/webview").then(({ getCurrentWebview }) => getCurrentWebview().onDragDropEvent((e) => {
+      if (e.payload.type === "drop") void addPaths(e.payload.paths);
+    })).then((f) => { if (dead) f(); else un = f; }).catch(() => {});
+    return () => { dead = true; un?.(); };
+  }, [addPaths]);
+
+  const exportChat = useCallback(async () => {
+    try {
+      if (await backend.saveText(safeFileName(p.title), chatToMarkdown(p.title, items))) toast.ok(t("chat.exported"));
+    } catch (e) { toast.error(cleanError(e)); }
+  }, [p.title, items, t]);
+
   const send = useCallback(async (regenerate = false) => {
-    const text = input.trim();
+    const typed = input.trim();
     if (busyRef.current || p.loadingId !== null) return;
-    if (!regenerate && !text) return;
+    if (!regenerate && !typed && attachments.length === 0) return;
+    const text = regenerate ? typed : withAttachments(typed || t("attach.default"), attachments);
     const lastUser = [...items].reverse().find((i) => i.kind === "user");
     const sendText = regenerate ? (lastUser?.kind === "user" ? lastUser.text : "") : text;
     if (regenerate && !sendText) return;
@@ -92,8 +132,9 @@ export function ChatScreen(p: Props) {
         setItems((x) => { const i = x.map((y) => y.kind === "user").lastIndexOf(true); return i >= 0 ? x.slice(0, i + 1) : x; });
       } else {
         setInput("");
+        setAttachments([]);
         if (cid === null) {
-          const c = await backend.createChat(s.autoTitle ? text.slice(0, 40) : t("chat.untitled"), p.mode);
+          const c = await backend.createChat(s.autoTitle ? (typed || attachments[0]?.name || t("chat.untitled")).slice(0, 40) : t("chat.untitled"), p.mode);
           cid = c.id;
           idRef.current = c.id;
           await p.onChatCreated(c.id);
@@ -102,7 +143,7 @@ export function ChatScreen(p: Props) {
       }
       if (cid === null) return;
       await backend.chatSend(
-        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: Number(s.temperature) || 0.7, web: s.webSearch, searchEngine: String(s.searchEngine), regenerate, maxSteps: Number(s.maxSteps) || 20, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions },
+        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: Number(s.temperature) || 0.7, web: s.webSearch, searchEngine: String(s.searchEngine), regenerate, maxSteps: Number(s.maxSteps) || 20, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, think: (["auto", "on", "off"].includes(s.thinking) ? s.thinking : "auto") as "auto" | "on" | "off", interpreter: !!s.interpreter, customInstructions: String(s.customInstructions || "") },
         (ev) => live(() => setItems((x) => applyEvent(x, ev))),
       );
     } catch (e) {
@@ -112,7 +153,7 @@ export function ChatScreen(p: Props) {
       await p.onChanged();
       await p.refreshEngine(); // the engine may have stopped; keep the model indicator honest
     }
-  }, [input, items, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, posture, p, t]);
+  }, [input, items, attachments, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, s.thinking, s.interpreter, s.customInstructions, posture, p, t]);
 
   const agentRuns = useMemo<AgentRun[]>(() => items.flatMap((i) => (i.kind === "tool" && i.card.name === "run_command" && (i.card.status === "done" || i.card.status === "error") ? [{ id: i.card.id, command: i.card.args.command ?? "", output: i.card.output ?? "", ok: i.card.status === "done" }] : [])), [items]);
 
@@ -143,6 +184,9 @@ export function ChatScreen(p: Props) {
       value={input} onChange={setInput} onSend={() => void send(false)} onStop={() => void backend.cancelChat()} busy={busy}
       placeholder={isCode ? t("chat.placeholderCode") : t("chat.placeholder")}
       webOn={s.webSearch} onToggleWeb={() => setSetting("webSearch", !s.webSearch)}
+      interpreterOn={!!s.interpreter} onToggleInterpreter={() => setSetting("interpreter", !s.interpreter)}
+      thinking={String(s.thinking)} onThinking={(m) => setSetting("thinking", m)}
+      attachments={attachments} onAttach={() => void attach()} onRemoveAttachment={(i) => setAttachments((a) => a.filter((_, j) => j !== i))}
       left={isCode ? <PosturePicker value={posture} onChange={(v) => setSetting("posture", v)} /> : undefined}
       right={<ModelPicker engine={p.engine} models={p.models} hw={p.hw} loadingId={p.loadingId} onLoad={p.onLoad} onUnload={p.onUnload} onManage={p.onManage} />}
       disabledReason={p.loadingId !== null ? t("picker.loading") : noFolder ? t("code.needFolder") : undefined}
@@ -157,8 +201,10 @@ export function ChatScreen(p: Props) {
       <div className="chat-main">
         <div className="main-top">
           <div className="mt-title">{p.title}</div>
+          {!isCode && items.length > 0 && <div className="mt-right"><button className="icon-btn" onClick={() => void exportChat()} title={t("chat.export")} aria-label={t("chat.export")}><Icon name="download" /></button></div>}
           {isCode && (
             <div className="mt-right">
+              {items.length > 0 && <button className="icon-btn" onClick={() => void exportChat()} title={t("chat.export")} aria-label={t("chat.export")}><Icon name="download" /></button>}
               {p.workspaces.map((w) => (
                 <span key={w} className="chip folder-chip" title={w}><Icon name="folder" size={14} /><span className="chip-t">{w.split(/[\\/]/).pop()}</span>
                   <button className="chip-x" aria-label={t("code.removeFolder")} title={t("code.removeFolder")} onClick={() => p.onRemoveFolder(w)}><Icon name="x" size={12} /></button></span>
@@ -197,6 +243,7 @@ export function ChatScreen(p: Props) {
                   switch (it.kind) {
                     case "user": return <UserMsg key={it.key} text={it.text} />;
                     case "ai": return <AiMsg key={it.key} text={it.text} live={it.live} stats={it.stats} onRetry={i === lastAiIdx && !busy ? () => void send(true) : undefined} />;
+                    case "think": return <ThinkBlock key={it.key} text={it.text} live={it.live} />;
                     case "tool": return <ToolCardView key={it.key} card={it.card} onDecide={(id, allow) => void backend.approveTool(id, allow)} onUndo={isCode ? (id) => void undo(id) : undefined} />;
                     case "sources": return <SourcesRow key={it.key} items={it.items} />;
                     case "error": return <ErrorRow key={it.key} text={it.text} />;

@@ -2,7 +2,7 @@
 //! (default) and, later, to a cloud provider when the user adds their own API key.
 
 use serde_json::{json, Value};
-use snugbolt_core::agent::{ChatMsg, Llm, LlmReply, ToolCallReq};
+use snugbolt_core::agent::{ChatMsg, Delta, Llm, LlmReply, ToolCallReq};
 use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -13,11 +13,13 @@ pub struct ChatClient {
     pub model: String,
     pub temperature: f32,
     pub cancel: Arc<AtomicBool>,
+    /// `Some(false)` asks reasoning models not to think; `Some(true)` asks them to; `None` = model default.
+    pub thinking: Option<bool>,
 }
 
 impl ChatClient {
     pub fn local(base_url: String, cancel: Arc<AtomicBool>) -> Self {
-        Self { base_url, api_key: None, model: "local".into(), temperature: 0.7, cancel }
+        Self { base_url, api_key: None, model: "local".into(), temperature: 0.7, cancel, thinking: None }
     }
 }
 
@@ -55,7 +57,7 @@ pub fn messages_to_json(msgs: &[ChatMsg]) -> Vec<Value> {
 }
 
 impl Llm for ChatClient {
-    fn complete(&mut self, msgs: &[ChatMsg], tools: Option<&Value>, on_token: &mut dyn FnMut(&str)) -> Result<LlmReply, String> {
+    fn complete(&mut self, msgs: &[ChatMsg], tools: Option<&Value>, on_delta: &mut dyn FnMut(Delta)) -> Result<LlmReply, String> {
         let mut body = json!({
             "model": self.model,
             "messages": messages_to_json(msgs),
@@ -65,6 +67,10 @@ impl Llm for ChatClient {
         });
         if let Some(t) = tools {
             body["tools"] = t.clone();
+        }
+        if let Some(on) = self.thinking {
+            // Chat templates of reasoning models (Qwen3 and others) read this switch; others ignore it.
+            body["chat_template_kwargs"] = json!({ "enable_thinking": on });
         }
         // The local engine must never be reached through a proxy; cloud providers may be.
         let agent = if crate::is_local_url(&self.base_url) { crate::http_local() } else { crate::http() };
@@ -81,12 +87,12 @@ impl Llm for ChatClient {
             }
             Err(e) => return Err(format!("could not reach the engine: {e}")),
         };
-        parse_sse(BufReader::new(resp.into_reader()), on_token, &self.cancel)
+        parse_sse(BufReader::new(resp.into_reader()), on_delta, &self.cancel)
     }
 }
 
-/// Parse an OpenAI-style SSE stream into a reply. Thinking tokens (`reasoning_content`) are not shown.
-pub fn parse_sse<R: BufRead>(reader: R, on_token: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Result<LlmReply, String> {
+/// Parse an OpenAI-style SSE stream into a reply. Reasoning (`reasoning_content`) is passed on as `Delta::Think`.
+pub fn parse_sse<R: BufRead>(reader: R, on_delta: &mut dyn FnMut(Delta), cancel: &AtomicBool) -> Result<LlmReply, String> {
     let mut content = String::new();
     let mut calls: Vec<(String, String, String)> = Vec::new(); // id, name, args
     let mut tokens = 0u32;
@@ -111,7 +117,12 @@ pub fn parse_sse<R: BufRead>(reader: R, on_token: &mut dyn FnMut(&str), cancel: 
         if let Some(t) = delta.get("content").and_then(Value::as_str) {
             if !t.is_empty() {
                 content.push_str(t);
-                on_token(t);
+                on_delta(Delta::Text(t));
+            }
+        }
+        if let Some(t) = delta.get("reasoning_content").and_then(Value::as_str) {
+            if !t.is_empty() {
+                on_delta(Delta::Think(t));
             }
         }
         if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
@@ -152,7 +163,7 @@ mod tests {
 
     fn run(s: &str) -> (LlmReply, String) {
         let mut shown = String::new();
-        let r = parse_sse(Cursor::new(s.to_string()), &mut |t| shown.push_str(t), &AtomicBool::new(false)).unwrap();
+        let r = parse_sse(Cursor::new(s.to_string()), &mut |d| if let Delta::Text(t) = d { shown.push_str(t) }, &AtomicBool::new(false)).unwrap();
         (r, shown)
     }
 
@@ -188,10 +199,12 @@ mod tests {
     }
 
     #[test]
-    fn thinking_tokens_are_not_shown() {
+    fn reasoning_is_streamed_separately_from_the_answer() {
         let sse = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hmm\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
-        let (r, shown) = run(sse);
-        assert_eq!((r.content.as_str(), shown.as_str()), ("ok", "ok"));
+        let mut think = String::new();
+        let mut said = String::new();
+        let r = parse_sse(Cursor::new(sse.to_string()), &mut |d| match d { Delta::Think(t) => think.push_str(t), Delta::Text(t) => said.push_str(t) }, &AtomicBool::new(false)).unwrap();
+        assert_eq!((think.as_str(), said.as_str(), r.content.as_str()), ("hmm", "ok", "ok"), "reasoning never leaks into the stored answer");
     }
 
     #[test]

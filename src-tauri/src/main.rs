@@ -5,16 +5,17 @@ mod host;
 use host::{AppState, DownloadEvent, FlagGuard, InstallEvent};
 use serde::Serialize;
 use snugbolt_core::{
-    agent::{run_agent, ChatMsg, StreamEvent},
+    agent::{run_agent_with, ChatMsg, StreamEvent},
     fit::{estimate_fit, Fit},
     paths,
     permissions::Posture,
-    prompt::{build_system_prompt, estimate_tokens},
+    prompt::{build_system_prompt, build_system_prompt_for, estimate_tokens},
     store::{Chat, Message, Store},
-    tools::Mode,
+    tools::{Mode, ToolFlags},
     workspace::{Entry, Workspace},
 };
 use snugbolt_runtime::{engine::{Engine, EngineOpts}, hardware::{self, Hardware}, hf, install, llm::ChatClient};
+use std::io::Read as _;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -264,7 +265,16 @@ struct SendOpts {
     cmd_timeout_secs: Option<u64>,
     #[serde(default)]
     project_instructions: bool,
+    /// "auto" | "on" | "off" for reasoning models.
+    #[serde(default)]
+    think: Option<String>,
+    #[serde(default = "yes")]
+    interpreter: bool,
+    #[serde(default)]
+    custom_instructions: Option<String>,
 }
+
+fn yes() -> bool { true }
 
 #[tauri::command(async)]
 fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> Res<()> {
@@ -294,7 +304,11 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     let ctx = st.opts.lock().unwrap().ctx as usize;
     let history = st.store.lock().unwrap().messages(opts.chat_id).map_err(err)?;
     let mut msgs: Vec<ChatMsg> = history.iter().filter(|h| h.role == "user" || h.role == "assistant").map(|h| ChatMsg::new(&h.role, &h.content)).collect();
-    let mut sys = build_system_prompt(&opts.date, m);
+    let flags = ToolFlags { web: opts.web, interpreter: opts.interpreter };
+    let mut sys = build_system_prompt_for(&opts.date, m, flags);
+    if let Some(ci) = opts.custom_instructions.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        sys.push_str(&format!("\nThe user's own instructions:\n{}", ci.chars().take(1000).collect::<String>()));
+    }
     if m == Mode::Code && opts.project_instructions {
         let ws0 = Workspace::new(st.workspaces().into_iter().map(PathBuf::from).collect());
         if let Some((name, text)) = ws0.project_instructions(1500) { sys.push_str(&format!("\nProject notes from {name} (follow them):\n{text}")); }
@@ -309,10 +323,11 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     let ws = if m == Mode::Code { Workspace::new(st.workspaces().into_iter().map(PathBuf::from).collect()) } else { Workspace::default() };
     let mut client = ChatClient::local(base, st.cancel.clone());
     client.temperature = opts.temperature.clamp(0.0, 2.0);
+    client.thinking = match opts.think.as_deref() { Some("on") => Some(true), Some("off") => Some(false), _ => None };
     let mut host = host::TauriHost::new(app.clone(), opts.chat_id, on_event.clone(), ws.roots().first().cloned(), opts.web, opts.search_engine.clone(), std::time::Duration::from_secs(opts.cmd_timeout_secs.unwrap_or(120).clamp(5, 1800)));
 
     let t0 = std::time::Instant::now();
-    let result = run_agent(&mut client, &mut host, &ws, m, posture, opts.max_steps.unwrap_or(m.max_steps()), &mut convo);
+    let result = run_agent_with(&mut client, &mut host, &ws, m, posture, opts.max_steps.unwrap_or(m.max_steps()), flags, &mut convo);
     host.flush_segment();
     match result {
         Ok(out) => {
@@ -323,6 +338,45 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
         Err(e) => { let _ = on_event.send(StreamEvent::Error { message: snugbolt_runtime::llm::friendly(&e) }); }
     }
     Ok(())
+}
+
+// ---------- documents + export ----------
+#[derive(Serialize)]
+struct Attachment { name: String, text: String, truncated: bool, chars: usize }
+
+const ATTACH_MAX_CHARS: usize = 24_000;
+
+/// Read a text-like document so it can be attached to a message.
+#[tauri::command(async)]
+fn read_attachment(path: String) -> Res<Attachment> {
+    let p = PathBuf::from(&path);
+    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if matches!(ext.as_str(), "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx") {
+        return Err(format!("{name}: PDF and Office files are not supported yet. Copy the text into a .txt or .md file and attach that."));
+    }
+    if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "zip" | "exe" | "dll" | "gguf" | "mp3" | "mp4") {
+        return Err(format!("{name}: only text documents can be attached."));
+    }
+    let mut f = std::fs::File::open(&p).map_err(|_| format!("Cannot open {name}."))?;
+    let mut buf = Vec::new();
+    std::io::Read::take(&mut f, 400_000).read_to_end(&mut buf).map_err(err)?;
+    if buf.is_empty() { return Err(format!("{name} is empty.")); }
+    if buf[..buf.len().min(8192)].contains(&0) { return Err(format!("{name} looks like a binary file, not text.")); }
+    let all = String::from_utf8_lossy(&buf).into_owned();
+    let truncated = all.chars().count() > ATTACH_MAX_CHARS;
+    let text: String = all.chars().take(ATTACH_MAX_CHARS).collect();
+    Ok(Attachment { name, chars: text.chars().count(), text, truncated })
+}
+
+/// Save text chosen through the native Save dialog (chat export). Only plain text formats.
+#[tauri::command]
+fn save_text(path: String, content: String) -> Res<()> {
+    let p = PathBuf::from(&path);
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !matches!(ext.as_str(), "md" | "txt" | "json") { return Err("Choose a .md, .txt or .json file name.".into()); }
+    if p.parent().map(|d| !d.is_dir()).unwrap_or(true) { return Err("That folder does not exist.".into()); }
+    std::fs::write(&p, content).map_err(err)
 }
 
 // ---------- Code mode: terminal, git, undo, file search ----------
@@ -433,7 +487,7 @@ fn main() {
             hardware_info, engine_status, engine_install, cancel_install,
             list_models, import_model, delete_model, hf_search, hf_files, download_model, cancel_download, load_model, unload_model,
             list_workspaces, add_workspace, remove_workspace, workspace_dir,
-            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit
+            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, read_attachment, save_text
         ])
         .run(tauri::generate_context!())
         .expect("error while running Snugbolt");

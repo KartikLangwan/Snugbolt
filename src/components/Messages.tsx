@@ -1,12 +1,35 @@
 import { memo, useState } from "react";
 import { Icon } from "../lib/icons";
+import { splitAttachments } from "../lib/attachments";
 import { renderMarkdown } from "../lib/markdown";
 import { useSettings } from "../lib/settings";
 import type { Source } from "../lib/types";
 import { useT } from "../lib/useT";
 
 export function UserMsg({ text }: { text: string }) {
-  return <div className="msg-user">{text}</div>;
+  const { text: body, files } = splitAttachments(text);
+  return (
+    <div className="msg-user">
+      {files.length > 0 && <div className="file-chips">{files.map((f, i) => <span key={i} className="file-chip"><Icon name="file" size={13} />{f.name}<span className="muted">{Math.max(1, Math.round(f.chars / 1000))}k</span></span>)}</div>}
+      {body && <div>{body}</div>}
+    </div>
+  );
+}
+
+/** The model's reasoning, collapsed once it is done. */
+export function ThinkBlock({ text, live }: { text: string; live?: boolean }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const show = live || open;
+  return (
+    <div className={"think" + (live ? " live" : "")}>
+      <button className="think-head" onClick={() => !live && setOpen((o) => !o)} aria-expanded={show}>
+        {live ? <span className="spin" /> : <Icon name={show ? "chevronDown" : "chevronRight"} size={13} />}
+        <span>{live ? t("think.live") : t("think.done")}</span>
+      </button>
+      {show && <div className="think-body">{text}</div>}
+    </div>
+  );
 }
 
 /** Assistant text rendered as markdown. Copy buttons inside code blocks are handled by delegation. */

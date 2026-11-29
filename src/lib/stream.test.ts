@@ -64,3 +64,63 @@ describe("groupByDay", () => {
     expect(g.map((x) => x.key)).toEqual(["today", "yesterday", "earlier"]);
   });
 });
+
+import { attachmentTokens, splitAttachments, withAttachments } from "./attachments";
+import { chatToMarkdown, safeFileName } from "./exportChat";
+
+describe("thinking", () => {
+  it("streams reasoning into its own item, closes it at the first answer token, and stores it", () => {
+    let items: Item[] = [];
+    items = applyEvent(items, { type: "think", text: "hmm " });
+    items = applyEvent(items, { type: "think", text: "ok" });
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ kind: "think", text: "hmm ok", live: true });
+    items = applyEvent(items, { type: "token", text: "Answer" });
+    expect(items.map((i) => i.kind)).toEqual(["think", "ai"]);
+    expect(items[0]).toMatchObject({ live: false });
+    expect(items[1]).toMatchObject({ text: "Answer", live: true });
+    const stored = itemsFromMessages([{ id: 1, chat_id: 1, role: "think", content: "hmm ok", origin: "local", created_at: 1 }]);
+    expect(stored[0]).toMatchObject({ kind: "think", text: "hmm ok" });
+  });
+});
+
+describe("attachments", () => {
+  const f = (name: string, text: string, truncated = false) => ({ name, text, truncated, chars: text.length });
+  it("round-trips documents through the message text", () => {
+    const msg = withAttachments("Summarize these", [f("notes.md", "# Hi\nline"), f("data.csv", "a,b\n1,2")]);
+    const { text, files } = splitAttachments(msg);
+    expect(text).toBe("Summarize these");
+    expect(files.map((x) => x.name)).toEqual(["notes.md", "data.csv"]);
+    expect(msg).toContain("# Hi\nline");
+  });
+  it("works with no text, odd names and truncated files", () => {
+    const msg = withAttachments("", [f("we]ird\nname.txt", "x", true)]);
+    const { text, files } = splitAttachments(msg);
+    expect(text).toBe("");
+    expect(files).toHaveLength(1);
+    expect(msg).toContain("[file cut here]");
+    expect(splitAttachments("plain message")).toEqual({ text: "plain message", files: [] });
+  });
+  it("estimates tokens", () => {
+    expect(attachmentTokens([f("a", "x".repeat(400))])).toBe(100);
+  });
+});
+
+describe("export", () => {
+  it("writes a readable markdown transcript without dumping attachment contents", () => {
+    const md = chatToMarkdown("Rust help", [
+      { kind: "user", key: "1", text: withAttachments("Look at this", [{ name: "a.rs", text: "SECRET BODY", truncated: false, chars: 11 }]) },
+      { kind: "ai", key: "2", text: "Sure, here is **help**." },
+      { kind: "sources", key: "3", items: [{ title: "Rust", url: "https://rust-lang.org" }] },
+    ]);
+    expect(md).toContain("# Rust help");
+    expect(md).toContain("**You:** Look at this");
+    expect(md).toContain("> Attached: a.rs");
+    expect(md).not.toContain("SECRET BODY");
+    expect(md).toContain("[Rust](https://rust-lang.org)");
+  });
+  it("makes safe file names", () => {
+    expect(safeFileName('a/b:c*"d"')).toBe("a b c d .md".replace(" .md", ".md"));
+    expect(safeFileName("   ")).toBe("chat.md");
+  });
+});

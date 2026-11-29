@@ -29,6 +29,9 @@ export interface Settings {
   cmdTimeout: number;
   maxSteps: number;
   projectInstructions: boolean;
+  interpreter: boolean;
+  thinking: string;
+  customInstructions: string;
   [k: string]: string | number | boolean;
 }
 
@@ -58,6 +61,9 @@ export const DEFAULTS: Settings = {
   cmdTimeout: 120,
   maxSteps: 20,
   projectInstructions: true,
+  interpreter: true,
+  thinking: "auto",
+  customInstructions: "",
 };
 
 const KEY = "snugbolt.settings.v1";

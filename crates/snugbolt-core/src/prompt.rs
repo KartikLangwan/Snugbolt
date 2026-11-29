@@ -1,19 +1,23 @@
 //! Tiny system prompt. Goal: small context, fewer hallucinations.
 //! Only the tools of the active mode are listed, never all tools at once.
 
-use crate::tools::{tools_for_mode, Mode};
+use crate::tools::{tools_for, Mode, ToolFlags};
 use crate::{APP_AUTHOR, APP_NAME};
 
 /// Hard budget for the startup prompt (rough tokens, chars / 4).
 pub const PROMPT_TOKEN_BUDGET: usize = 180;
 
 pub fn build_system_prompt(date: &str, mode: Mode) -> String {
+    build_system_prompt_for(date, mode, ToolFlags::default())
+}
+
+pub fn build_system_prompt_for(date: &str, mode: Mode, flags: ToolFlags) -> String {
     let mut p = String::new();
     p.push_str(&format!(
         "You are {APP_NAME}, a local AI assistant app made by {APP_AUTHOR}. Today is {date}.\n"
     ));
     // Names and parameters only: full descriptions travel in the native tool schema.
-    let tools: Vec<String> = tools_for_mode(mode).map(|t| format!("{}({})", t.name, t.params.join(", "))).collect();
+    let tools: Vec<String> = tools_for(mode, flags).map(|t| format!("{}({})", t.name, t.params.join(", "))).collect();
     p.push_str(&format!("Mode: {}. Tools: {}.\n", mode.as_str(), tools.join(", ")));
     p.push_str(
         "Rules: Use a tool only when needed. For current or unknown facts, search first.\n\

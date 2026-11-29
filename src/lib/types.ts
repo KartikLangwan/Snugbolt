@@ -30,6 +30,7 @@ export interface ToolCard {
 
 export type StreamEvent =
   | { type: "token"; text: string }
+  | { type: "think"; text: string }
   | { type: "break" }
   | { type: "sources"; items: Source[] }
   | { type: "tool"; card: ToolCard }
@@ -40,6 +41,7 @@ export type StreamEvent =
 export type Item =
   | { kind: "user"; key: string; text: string }
   | { kind: "ai"; key: string; text: string; live?: boolean; stats?: { tps: number; tokens: number } }
+  | { kind: "think"; key: string; text: string; live?: boolean }
   | { kind: "tool"; key: string; card: ToolCard }
   | { kind: "sources"; key: string; items: Source[] }
   | { kind: "error"; key: string; text: string };
@@ -57,4 +59,7 @@ export interface ChatSendArgs {
   maxSteps?: number;
   cmdTimeoutSecs?: number;
   projectInstructions?: boolean;
+  think?: "auto" | "on" | "off";
+  interpreter?: boolean;
+  customInstructions?: string;
 }

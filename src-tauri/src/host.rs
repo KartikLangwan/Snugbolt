@@ -90,20 +90,27 @@ pub struct TauriHost {
     engine: String,
     cmd_timeout: Duration,
     seg: String,
+    think_seg: String,
     card_msgs: HashMap<String, i64>,
 }
 
 impl TauriHost {
     pub fn new(app: AppHandle, chat_id: i64, channel: Channel<StreamEvent>, root: Option<PathBuf>, web: bool, engine: String, cmd_timeout: Duration) -> Self {
-        Self { app, chat_id, channel, root, web, engine, cmd_timeout, seg: String::new(), card_msgs: HashMap::new() }
+        Self { app, chat_id, channel, root, web, engine, cmd_timeout, seg: String::new(), think_seg: String::new(), card_msgs: HashMap::new() }
     }
     fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) }
 
     /// Persist the assistant text written so far as one message.
     pub fn flush_segment(&mut self) {
-        if self.seg.trim().is_empty() { self.seg.clear(); return; }
         let st = self.app.state::<AppState>();
-        let _ = st.store.lock().unwrap().add_message(self.chat_id, "assistant", &self.seg, "local", Self::now());
+        // The model's reasoning is stored first, so history reads in the same order as it streamed.
+        if !self.think_seg.trim().is_empty() {
+            let _ = st.store.lock().unwrap().add_message(self.chat_id, "think", &self.think_seg, "local", Self::now());
+        }
+        self.think_seg.clear();
+        if !self.seg.trim().is_empty() {
+            let _ = st.store.lock().unwrap().add_message(self.chat_id, "assistant", &self.seg, "local", Self::now());
+        }
         self.seg.clear();
     }
 
@@ -124,6 +131,7 @@ impl Host for TauriHost {
     fn emit(&mut self, ev: &StreamEvent) {
         match ev {
             StreamEvent::Token { text } => self.seg.push_str(text),
+            StreamEvent::Think { text } => self.think_seg.push_str(text),
             StreamEvent::Break => self.flush_segment(),
             StreamEvent::Tool { card } => self.persist_card(card),
             StreamEvent::Sources { items } => {
@@ -166,6 +174,10 @@ impl Host for TauriHost {
     fn run_command(&mut self, command: &str) -> Result<String, String> {
         let cwd = self.root.clone().ok_or("No workspace folder is open. Add a folder first.")?;
         process::run_shell(command, &cwd, self.cmd_timeout)
+    }
+
+    fn run_code(&mut self, code: &str) -> Result<String, String> {
+        snugbolt_runtime::sandbox::run_js(code, Duration::from_secs(10))
     }
 
     fn web_search(&mut self, query: &str) -> Result<String, String> {

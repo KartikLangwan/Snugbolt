@@ -8,6 +8,7 @@ pub mod hf;
 pub mod install;
 pub mod llm;
 pub mod process;
+pub mod sandbox;
 pub mod web;
 
 /// One shared HTTP agent policy: short connect timeout, no global read timeout (streams are long).

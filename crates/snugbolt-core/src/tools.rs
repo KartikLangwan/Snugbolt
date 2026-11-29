@@ -63,6 +63,7 @@ const CHAT: &[Mode] = &[Mode::Chat];
 pub const TOOLS: &[ToolSpec] = &[
     ToolSpec { name: "web_search", params: &["query"], help: "find current info on the web", kind: ToolKind::Net, modes: BOTH },
     ToolSpec { name: "fetch_page", params: &["url"], help: "read one web page", kind: ToolKind::Net, modes: BOTH },
+    ToolSpec { name: "run_code", params: &["code"], help: "run JavaScript in a safe sandbox for math and data work; print with console.log", kind: ToolKind::Pure, modes: BOTH },
     ToolSpec { name: "calculator", params: &["expr"], help: "do math", kind: ToolKind::Pure, modes: CHAT },
     ToolSpec { name: "read_file", params: &["path"], help: "read a file", kind: ToolKind::Read, modes: CODE },
     ToolSpec { name: "list_dir", params: &["path"], help: "list a folder", kind: ToolKind::Read, modes: CODE },
@@ -73,8 +74,36 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec { name: "run_command", params: &["command"], help: "run a shell command in the workspace", kind: ToolKind::Exec, modes: CODE },
 ];
 
+/// Per-request switches from the composer menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolFlags {
+    pub web: bool,
+    pub interpreter: bool,
+}
+
+impl Default for ToolFlags {
+    fn default() -> Self {
+        Self { web: true, interpreter: true }
+    }
+}
+
+impl ToolFlags {
+    pub fn allows(&self, tool: &str) -> bool {
+        match tool {
+            "web_search" | "fetch_page" => self.web,
+            "run_code" => self.interpreter,
+            _ => true,
+        }
+    }
+}
+
 pub fn tools_for_mode(mode: Mode) -> impl Iterator<Item = &'static ToolSpec> {
     TOOLS.iter().filter(move |t| t.modes.contains(&mode))
+}
+
+/// Tools of this mode that are switched on.
+pub fn tools_for(mode: Mode, flags: ToolFlags) -> impl Iterator<Item = &'static ToolSpec> {
+    tools_for_mode(mode).filter(move |t| flags.allows(t.name))
 }
 
 pub fn spec(name: &str) -> Option<&'static ToolSpec> {
@@ -84,8 +113,12 @@ pub fn spec(name: &str) -> Option<&'static ToolSpec> {
 /// OpenAI-style `tools` array for llama-server's native tool calling (`--jinja`).
 /// Only the active mode's tools are sent, and every parameter is a plain string.
 pub fn openai_tools(mode: Mode) -> Value {
+    openai_tools_for(mode, ToolFlags::default())
+}
+
+pub fn openai_tools_for(mode: Mode, flags: ToolFlags) -> Value {
     Value::Array(
-        tools_for_mode(mode)
+        tools_for(mode, flags)
             .map(|t| {
                 let props: serde_json::Map<String, Value> = t.params.iter().map(|p| ((*p).to_string(), json!({"type": "string"}))).collect();
                 json!({"type": "function", "function": {
@@ -211,6 +244,17 @@ mod tests {
     fn call_budget_is_three() {
         assert!(check_call_budget(2).is_ok());
         assert_eq!(check_call_budget(3).unwrap_err(), ToolError::TooMany);
+    }
+
+    #[test]
+    fn switched_off_tools_are_not_offered() {
+        let off = ToolFlags { web: false, interpreter: false };
+        let s = openai_tools_for(Mode::Chat, off).to_string();
+        assert!(!s.contains("web_search") && !s.contains("fetch_page") && !s.contains("run_code") && s.contains("calculator"));
+        let on = openai_tools_for(Mode::Chat, ToolFlags::default()).to_string();
+        assert!(on.contains("web_search") && on.contains("run_code"));
+        assert!(validate_named(Mode::Chat, "run_code", &json!({"code": "1+1"})).is_ok());
+        assert!(!ToolFlags { web: true, interpreter: false }.allows("run_code"));
     }
 
     #[test]
