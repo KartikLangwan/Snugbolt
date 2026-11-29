@@ -1,0 +1,75 @@
+// Pure helpers that turn stored messages and live stream events into what the chat screen renders.
+import type { Message } from "./backend";
+import type { Item, StreamEvent, ToolCard, Source } from "./types";
+
+let counter = 0;
+export const nextKey = (p: string) => `${p}${++counter}`;
+
+export function itemsFromMessages(msgs: Message[]): Item[] {
+  const out: Item[] = [];
+  for (const m of msgs) {
+    if (m.role === "user") out.push({ kind: "user", key: `m${m.id}`, text: m.content });
+    else if (m.role === "assistant") out.push({ kind: "ai", key: `m${m.id}`, text: m.content });
+    else if (m.role === "tool") {
+      try {
+        const card = JSON.parse(m.content) as ToolCard;
+        // A card left "running" or "pending" in storage means the app closed mid-task.
+        if (card.status === "running" || card.status === "pending_approval") card.status = "error", card.output = card.output ?? "Interrupted.";
+        out.push({ kind: "tool", key: `m${m.id}`, card });
+      } catch { /* ignore a corrupt row */ }
+    } else if (m.role === "sources") {
+      try { out.push({ kind: "sources", key: `m${m.id}`, items: JSON.parse(m.content) as Source[] }); } catch { /* ignore */ }
+    }
+  }
+  return out;
+}
+
+export function applyEvent(items: Item[], ev: StreamEvent): Item[] {
+  const last = items[items.length - 1];
+  switch (ev.type) {
+    case "token":
+      if (last && last.kind === "ai" && last.live) return [...items.slice(0, -1), { ...last, text: last.text + ev.text }];
+      return [...items, { kind: "ai", key: nextKey("a"), text: ev.text, live: true }];
+    case "break":
+      return last && last.kind === "ai" && last.live ? [...items.slice(0, -1), { ...last, live: false }] : items;
+    case "tool": {
+      const i = items.findIndex((x) => x.kind === "tool" && x.card.id === ev.card.id);
+      if (i >= 0) return items.map((x, j) => (j === i ? { kind: "tool", key: x.key, card: ev.card } : x));
+      return [...items, { kind: "tool", key: nextKey("t"), card: ev.card }];
+    }
+    case "sources":
+      return [...items, { kind: "sources", key: nextKey("s"), items: ev.items }];
+    case "done": {
+      const idx = items.map((x) => x.kind === "ai").lastIndexOf(true);
+      return items.map((x, j) => (j === idx && x.kind === "ai" ? { ...x, live: false, stats: { tps: ev.tps, tokens: ev.tokens } } : x.kind === "ai" ? { ...x, live: false } : x));
+    }
+    case "error":
+      return [...items.map((x) => (x.kind === "ai" ? { ...x, live: false } : x)), { kind: "error", key: nextKey("e"), text: ev.message }];
+  }
+}
+
+export interface FileChange { path: string; added: number; removed: number }
+
+/** Files changed by finished edit/write calls, newest state per path. */
+export function changesFromItems(items: Item[]): FileChange[] {
+  const map = new Map<string, FileChange>();
+  for (const it of items) {
+    if (it.kind !== "tool" || it.card.status !== "done" || !(it.card.name === "edit_file" || it.card.name === "write_file")) continue;
+    const path = it.card.args.path ?? "";
+    const d = it.card.diff ?? [];
+    const prev = map.get(path) ?? { path, added: 0, removed: 0 };
+    map.set(path, { path, added: prev.added + d.filter((l) => l.kind === "add").length, removed: prev.removed + d.filter((l) => l.kind === "del").length });
+  }
+  return [...map.values()];
+}
+
+export function groupByDay<T extends { updated_at: number }>(rows: T[], now = Date.now()): { key: "today" | "yesterday" | "earlier"; rows: T[] }[] {
+  const startToday = new Date(now).setHours(0, 0, 0, 0);
+  const day = 86_400_000;
+  const g = { today: [] as T[], yesterday: [] as T[], earlier: [] as T[] };
+  for (const r of rows) {
+    const t = r.updated_at * 1000;
+    (t >= startToday ? g.today : t >= startToday - day ? g.yesterday : g.earlier).push(r);
+  }
+  return (["today", "yesterday", "earlier"] as const).filter((k) => g[k].length).map((k) => ({ key: k, rows: g[k] }));
+}

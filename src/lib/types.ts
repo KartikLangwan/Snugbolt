@@ -1,53 +1,52 @@
-// Shared UI types. The event protocol mirrors snugbolt-runtime (Rust).
+// Shared UI types. The event protocol mirrors snugbolt-core / src-tauri (Rust).
 
 export type Mode = "chat" | "code";
 export type Posture = "plan" | "ask" | "accept_edits" | "full";
 
-export interface Hardware {
-  cpu_name: string;
-  cpu_threads: number;
-  ram_mb: number;
-  gpu_name: string | null;
-  vram_mb: number;
-}
-
-export interface EngineStatus {
-  installed: boolean;
-  version: string | null;
-  backend: string | null;
-  running: boolean;
-  model: string | null;
-  loading: boolean;
-}
-
-export interface LocalModel {
-  id: string; // file name
-  path: string;
-  size_bytes: number;
-}
-
+export interface Hardware { cpu_name: string; cpu_threads: number; ram_mb: number; gpu_name: string | null; vram_mb: number }
+export interface EngineStatus { installed: boolean; version: string | null; running: boolean; model: string | null; loading: boolean; load_ms: number }
+export interface LocalModel { id: string; path: string; size_bytes: number; external: boolean }
 export interface HfModel { id: string; downloads: number; likes: number; updated: string }
 export interface HfFile { name: string; size_bytes: number }
+export interface DownloadEvent { id: string; done: number; total: number; state: "running" | "done" | "error" | "cancelled"; error?: string | null }
+export interface InstallEvent { stage: string; done: number; total: number }
+export interface Entry { name: string; path: string; is_dir: boolean }
+export interface Source { title: string; url: string }
 
-export interface DownloadProgress { id: string; file: string; done: number; total: number; state: "running" | "done" | "error" | "cancelled"; error?: string }
-
-export interface WorkspaceEntry { name: string; path: string; is_dir: boolean }
-
+export interface DiffLine { kind: "add" | "del" | "ctx"; text: string }
+export type CardStatus = "pending_approval" | "running" | "done" | "rejected" | "error";
 export interface ToolCard {
   id: string;
   name: string;
   args: Record<string, string>;
-  /** pending_approval | running | done | rejected | error */
-  status: "pending_approval" | "running" | "done" | "rejected" | "error";
-  summary?: string;
-  output?: string;
-  diff?: DiffLine[];
+  status: CardStatus;
+  summary?: string | null;
+  output?: string | null;
+  diff?: DiffLine[] | null;
 }
-
-export interface DiffLine { kind: "add" | "del" | "ctx"; text: string }
 
 export type StreamEvent =
   | { type: "token"; text: string }
+  | { type: "break" }
+  | { type: "sources"; items: Source[] }
   | { type: "tool"; card: ToolCard }
   | { type: "done"; tokens: number; tps: number; ms: number }
   | { type: "error"; message: string };
+
+/** What the chat screen renders. Built from stored messages and live events. */
+export type Item =
+  | { kind: "user"; key: string; text: string }
+  | { kind: "ai"; key: string; text: string; live?: boolean; stats?: { tps: number; tokens: number } }
+  | { kind: "tool"; key: string; card: ToolCard }
+  | { kind: "sources"; key: string; items: Source[] }
+  | { kind: "error"; key: string; text: string };
+
+export interface ChatSendArgs {
+  chatId: number;
+  mode: Mode;
+  text: string;
+  posture: Posture;
+  date: string;
+  temperature: number;
+  web: boolean;
+}

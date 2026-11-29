@@ -1,29 +1,43 @@
-import { useCallback, useEffect, useState } from "react";
-import { backend, type AppInfo, type Chat } from "./lib/backend";
-import { useSettings } from "./lib/settings";
-import { useT } from "./lib/useT";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Sidebar } from "./components/Sidebar";
-import { ChatView } from "./views/ChatView";
-import { CodeView } from "./views/CodeView";
-import { ModelsView } from "./views/ModelsView";
-import { SettingsView } from "./views/SettingsView";
+import { backend, type AppInfo, type Chat } from "./lib/backend";
+import { Icon } from "./lib/icons";
+import { getSettings, setSetting, useSettings } from "./lib/settings";
+import type { EngineStatus, Hardware, LocalModel, Mode } from "./lib/types";
+import { useT } from "./lib/useT";
+import { ChatScreen } from "./views/ChatScreen";
+import { ModelsScreen } from "./views/ModelsScreen";
+import { SettingsScreen } from "./views/SettingsScreen";
 
-export type View = "chat" | "code" | "models" | "settings";
+type Screen = "main" | "models" | "settings";
+const EMPTY_ENGINE: EngineStatus = { installed: false, version: null, running: false, model: null, loading: false, load_ms: 0 };
 
 export default function App() {
   const t = useT();
   const settings = useSettings();
-  const [view, setView] = useState<View>("chat");
+  const [mode, setMode] = useState<Mode>("chat");
+  const [screen, setScreen] = useState<Screen>("main");
   const [chats, setChats] = useState<Chat[]>([]);
-  const [activeId, setActiveId] = useState<number | null>(null);
+  const [active, setActive] = useState<Record<Mode, number | null>>({ chat: null, code: null });
   const [info, setInfo] = useState<AppInfo | null>(null);
+  const [engine, setEngine] = useState<EngineStatus>(EMPTY_ENGINE);
+  const [models, setModels] = useState<LocalModel[]>([]);
+  const [hw, setHw] = useState<Hardware | null>(null);
+  const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [workspaces, setWorkspaces] = useState<string[]>([]);
+  const [fresh, setFresh] = useState<Record<Mode, number>>({ chat: 0, code: 0 }); // bump to reset a screen
+  const autoloaded = useRef(false);
 
-  const refresh = useCallback(async () => setChats(await backend.listChats()), []);
+  const refreshChats = useCallback(async () => setChats(await backend.listChats()), []);
+  const refreshEngine = useCallback(async () => { setEngine(await backend.engineStatus()); setModels(await backend.listModels()); }, []);
 
   useEffect(() => {
     void backend.appInfo().then(setInfo);
-    void refresh();
-  }, [refresh]);
+    void backend.hardware().then(setHw);
+    void backend.listWorkspaces().then(setWorkspaces);
+    void refreshChats();
+    void refreshEngine();
+  }, [refreshChats, refreshEngine]);
 
   // Theme + language on <html>
   useEffect(() => {
@@ -33,59 +47,92 @@ export default function App() {
     root.lang = settings.lang;
   }, [settings.theme, settings.lang]);
 
-  const newChat = useCallback(() => {
-    setActiveId(null);
-    setView("chat");
+  const loadModel = useCallback(async (m: LocalModel) => {
+    setLoadingId(m.id);
+    try {
+      const s = getSettings();
+      await backend.loadModel(m.path, { ctx: Number(s.context) || 8192, idleMinutes: Number(s.idleUnload) || 0, threads: Number(s.threads) || 0, flashAttn: !!s.flash });
+      setSetting("lastModel", m.id);
+    } catch (e) {
+      window.alert(String(e));
+    }
+    setLoadingId(null);
+    await refreshEngine();
+  }, [refreshEngine]);
+
+  const unload = useCallback(async () => { await backend.unloadModel(); await refreshEngine(); }, [refreshEngine]);
+
+  // Load the last model once, in the background, so the first message is fast.
+  useEffect(() => {
+    if (autoloaded.current || !settings.autoload || !settings.lastModel || !engine.installed || engine.running || models.length === 0) return;
+    const m = models.find((x) => x.id === settings.lastModel);
+    if (m) { autoloaded.current = true; void loadModel(m); }
+  }, [settings.autoload, settings.lastModel, engine.installed, engine.running, models, loadModel]);
+
+  // Notice if the engine process died.
+  useEffect(() => {
+    if (!engine.running) return;
+    const id = setInterval(() => void refreshEngine(), 8000);
+    return () => clearInterval(id);
+  }, [engine.running, refreshEngine]);
+
+  const addFolder = useCallback(async () => {
+    const p = await backend.pickFolder();
+    if (p) setWorkspaces(await backend.addWorkspace(p));
   }, []);
 
-  // Keyboard shortcuts: Ctrl+1..4 views, Ctrl+N new chat
+  const goMode = useCallback((m: Mode) => { setMode(m); setScreen("main"); }, []);
+  const newChat = useCallback(() => { setActive((a) => ({ ...a, [mode]: null })); setFresh((f) => ({ ...f, [mode]: f[mode] + 1 })); setScreen("main"); }, [mode]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey)) return;
-      const map: Record<string, View> = { "1": "chat", "2": "code", "3": "models", "4": "settings" };
-      if (map[e.key]) { e.preventDefault(); setView(map[e.key]); }
-      else if (e.key.toLowerCase() === "n") { e.preventDefault(); newChat(); }
+      const k = e.key.toLowerCase();
+      if (k === "1") { e.preventDefault(); goMode("chat"); }
+      else if (k === "2") { e.preventDefault(); goMode("code"); }
+      else if (k === "3") { e.preventDefault(); setScreen("models"); }
+      else if (k === "4") { e.preventDefault(); setScreen("settings"); }
+      else if (k === "n") { e.preventDefault(); newChat(); }
+      else if (k === "b") { e.preventDefault(); setSetting("sidebarOpen", !getSettings().sidebarOpen); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [newChat]);
+  }, [goMode, newChat]);
 
-  const mode = view === "code" ? "code" : "chat";
-  const titles: Record<View, string> = { chat: t("nav.chat"), code: t("nav.code"), models: t("nav.models"), settings: t("nav.settings") };
+  const activeId = active[mode];
+  const activeChat = chats.find((c) => c.id === activeId);
+  const title = activeChat?.title ?? "";
 
   return (
-    <div className="app">
-      <Sidebar
-        chats={chats} activeId={activeId} view={view}
-        onNew={newChat} onView={setView}
-        onOpen={(id) => { setActiveId(id); setView("chat"); }}
-        onDelete={async (id) => { await backend.deleteChat(id); if (id === activeId) setActiveId(null); await refresh(); }}
-      />
-      <div className="main">
-        <header className="topbar">
-          <div className="group">
-            {view === "chat" || view === "code" ? (
-              <div className="seg" role="tablist" aria-label="Mode">
-                <button role="tab" aria-selected={mode === "chat"} className={mode === "chat" ? "on" : ""} onClick={() => setView("chat")}>{t("nav.chat")}</button>
-                <button role="tab" aria-selected={mode === "code"} className={mode === "code" ? "on" : ""} onClick={() => setView("code")}>{t("nav.code")}</button>
-              </div>
-            ) : (
-              <span className="page-title">{titles[view]}</span>
-            )}
-          </div>
-          <div className="group">
-            <span className="pill plain">{t("top.noModel")}</span>
-            <span className="pill ok">● {t("badge.local")}</span>
-            <span className="pill plain">{settings.webSearch ? t("top.webSearchOn") : t("top.webSearchOff")}</span>
-          </div>
-        </header>
-        <div className="content">
-          {view === "chat" && <ChatView chatId={activeId} onChatCreated={async (id) => { setActiveId(id); await refresh(); }} onChanged={refresh} />}
-          {view === "code" && <CodeView />}
-          {view === "models" && <ModelsView />}
-          {view === "settings" && <SettingsView info={info} onCleared={async () => { setActiveId(null); await refresh(); }} />}
-        </div>
-      </div>
+    <div className={"app" + (settings.sidebarOpen ? "" : " no-sidebar")}>
+      {settings.sidebarOpen && (
+        <Sidebar
+          mode={mode} chats={chats} activeId={screen === "main" ? activeId : null}
+          engineRunning={engine.running} engineModel={engine.model}
+          onMode={goMode} onNew={newChat}
+          onOpen={(id) => { setActive((a) => ({ ...a, [mode]: id })); setScreen("main"); }}
+          onDelete={async (id) => { await backend.deleteChat(id); if (id === activeId) { setActive((a) => ({ ...a, [mode]: null })); setFresh((f) => ({ ...f, [mode]: f[mode] + 1 })); } await refreshChats(); }}
+          onRename={async (id, ti) => { await backend.renameChat(id, ti); await refreshChats(); }}
+          onSettings={() => setScreen("settings")} onModels={() => setScreen("models")}
+          onCollapse={() => setSetting("sidebarOpen", false)}
+        />
+      )}
+      <main className="main">
+        {!settings.sidebarOpen && <button className="icon-btn floating" onClick={() => setSetting("sidebarOpen", true)} aria-label={t("nav.expand")} title={t("nav.expand")}><Icon name="sidebar" /></button>}
+        {screen === "main" && (
+          <ChatScreen
+            key={mode + fresh[mode]} mode={mode} chatId={activeId} title={title}
+            onChatCreated={async (id) => { setActive((a) => ({ ...a, [mode]: id })); await refreshChats(); }}
+            onChanged={refreshChats}
+            engine={engine} models={models} hw={hw} loadingId={loadingId}
+            onLoad={(m) => void loadModel(m)} onUnload={() => void unload()} onManage={() => setScreen("models")}
+            workspaces={workspaces} onAddFolder={() => void addFolder()}
+            onRemoveFolder={async (p) => setWorkspaces(await backend.removeWorkspace(p))}
+          />
+        )}
+        {screen === "models" && <ModelsScreen engine={engine} models={models} hw={hw} loadingId={loadingId} onLoad={(m) => void loadModel(m)} onUnload={() => void unload()} onBack={() => setScreen("main")} refresh={refreshEngine} />}
+        {screen === "settings" && <SettingsScreen info={info} hw={hw} onBack={() => setScreen("main")} onCleared={async () => { setActive({ chat: null, code: null }); setFresh((f) => ({ chat: f.chat + 1, code: f.code + 1 })); await refreshChats(); }} />}
+      </main>
     </div>
   );
 }

@@ -1,0 +1,159 @@
+import { useEffect, useState } from "react";
+import { FIT_UI, fmtBytes } from "../components/ModelPicker";
+import { backend, type Fit } from "../lib/backend";
+import { Icon } from "../lib/icons";
+import { useSettings } from "../lib/settings";
+import type { DownloadEvent, EngineStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel } from "../lib/types";
+import { useT } from "../lib/useT";
+
+interface Props {
+  engine: EngineStatus;
+  models: LocalModel[];
+  hw: Hardware | null;
+  loadingId: string | null;
+  onLoad: (m: LocalModel) => void;
+  onUnload: () => void;
+  onBack: () => void;
+  refresh: () => Promise<void>;
+}
+
+export function ModelsScreen(p: Props) {
+  const t = useT();
+  const s = useSettings();
+  const [backendChoice, setBackendChoice] = useState("auto");
+  const [install, setInstall] = useState<InstallEvent | null>(null);
+  const [installErr, setInstallErr] = useState("");
+  const [q, setQ] = useState("");
+  const [results, setResults] = useState<HfModel[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [searchErr, setSearchErr] = useState("");
+  const [openRepo, setOpenRepo] = useState<string | null>(null);
+  const [files, setFiles] = useState<HfFile[]>([]);
+  const [dl, setDl] = useState<Record<string, DownloadEvent>>({});
+  const [fits, setFits] = useState<Record<string, Fit>>({});
+
+  const vram = (p.hw?.vram_mb ?? 0) * 1024 * 1024;
+  const ram = (p.hw?.ram_mb ?? 8192) * 1024 * 1024;
+  useEffect(() => { void Promise.all(files.map(async (f) => [f.name, await backend.modelFit(f.size_bytes, vram, ram)] as const)).then((r) => setFits((x) => ({ ...x, ...Object.fromEntries(r) }))); }, [files, vram, ram]);
+
+  const doInstall = async () => {
+    setInstallErr("");
+    setInstall({ stage: "check", done: 0, total: 0 });
+    try { await backend.engineInstall(backendChoice, setInstall); await p.refresh(); } catch (e) { setInstallErr(String(e)); }
+    setInstall(null);
+  };
+  const search = async () => {
+    setSearching(true); setSearchErr(""); setOpenRepo(null);
+    try { setResults(await backend.hfSearch(q, s.hfToken)); } catch (e) { setSearchErr(String(e)); }
+    setSearching(false);
+  };
+  useEffect(() => { void search(); /* initial popular list */ // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const openFiles = async (repo: string) => {
+    if (openRepo === repo) { setOpenRepo(null); return; }
+    setOpenRepo(repo); setFiles([]);
+    try { setFiles(await backend.hfFiles(repo, s.hfToken)); } catch (e) { setSearchErr(String(e)); }
+  };
+  const download = async (repo: string, file: string) => {
+    const id = `${repo}/${file}`;
+    try { await backend.downloadModel(repo, file, s.hfToken, (e) => setDl((x) => ({ ...x, [id]: e }))); await p.refresh(); } catch { /* state already shows the error */ }
+  };
+  const remove = async (m: LocalModel) => {
+    if (!m.external && !window.confirm(t("models.confirmDelete"))) return;
+    if (p.engine.model === m.id) p.onUnload();
+    await backend.deleteModel(m.path);
+    await p.refresh();
+  };
+  const importFile = async () => { const f = await backend.pickGguf(); if (f) { try { await backend.importModel(f); await p.refresh(); } catch (e) { setSearchErr(String(e)); } } };
+
+  const pct = (e?: DownloadEvent) => (e && e.total > 1 ? Math.min(100, Math.round((e.done / e.total) * 100)) : 0);
+  const stageLabel = install ? `${t("models.installing")} ${install.total > 1 ? Math.round((install.done / install.total) * 100) + "%" : ""}` : "";
+
+  return (
+    <div className="page-screen">
+      <div className="page-top"><button className="icon-btn" onClick={p.onBack} aria-label={t("nav.back")} title={t("nav.back")}><Icon name="back" /></button><h1>{t("models.title")}</h1></div>
+      <div className="page-scroll"><div className="page">
+        <section className="card">
+          <div className="row">
+            <div><div className="card-title">{t("models.engine")}</div>
+              <div className="muted">{p.engine.installed ? t("models.engine.ready", { v: p.engine.version ?? "" }) : t("models.engine.missing")}</div></div>
+            <div className="row gap">
+              {!p.engine.installed && (
+                <select value={backendChoice} onChange={(e) => setBackendChoice(e.target.value)} aria-label={t("models.engine.backend")} disabled={!!install}>
+                  <option value="auto">{t("models.engine.auto")}</option><option value="cuda">CUDA (NVIDIA)</option><option value="vulkan">Vulkan</option><option value="cpu">CPU</option>
+                </select>
+              )}
+              {!p.engine.installed && <button className="btn-primary" disabled={!!install} onClick={() => void doInstall()}><Icon name="download" size={16} />{install ? stageLabel : t("setup.install")}</button>}
+              {p.engine.installed && <span className="pill ok"><Icon name="check" size={13} />{t("setup.done")}</span>}
+            </div>
+          </div>
+          {install && <div className="bar"><i style={{ width: install.total > 1 ? `${Math.round((install.done / install.total) * 100)}%` : "8%" }} /></div>}
+          {installErr && <div className="err-inline">{installErr}</div>}
+          {p.hw && (
+            <div className="hw-line muted"><Icon name="cpu" size={14} />{t("models.hardware")}: {p.hw.cpu_name || "CPU"} · {Math.round(p.hw.ram_mb / 1024)} GB RAM · {p.hw.gpu_name ? `${p.hw.gpu_name} (${Math.round(p.hw.vram_mb / 1024)} GB)` : t("models.noGpu")}</div>
+          )}
+        </section>
+
+        <section>
+          <div className="sec-head"><h3>{t("models.installed")}</h3><button className="btn sm" onClick={() => void importFile()}><Icon name="plus" size={14} />{t("models.import")}</button></div>
+          {p.models.length === 0 && <div className="empty-note">{t("models.noneInstalled")}</div>}
+          {p.models.map((m) => {
+            const active = p.engine.running && p.engine.model === m.id;
+            return (
+              <div key={m.path} className="card row model-row">
+                <div className="mi-main"><div className="mi-title">{m.id.replace(/\.gguf$/i, "")}</div><div className="muted">{fmtBytes(m.size_bytes)}{m.external ? " · imported" : ""}</div></div>
+                <div className="row gap">
+                  {active ? <button className="btn sm" onClick={p.onUnload}>{t("models.unload")}</button>
+                    : <button className="btn-primary sm" disabled={!p.engine.installed || p.loadingId !== null} onClick={() => p.onLoad(m)}>{p.loadingId === m.id ? t("picker.loading") : t("models.load")}</button>}
+                  {active && <span className="pill ok">{t("models.loaded")}</span>}
+                  <button className="icon-btn" onClick={() => void remove(m)} aria-label={m.external ? t("models.remove") : t("models.delete")} title={m.external ? t("models.remove") : t("models.delete")}><Icon name="trash" size={16} /></button>
+                </div>
+              </div>
+            );
+          })}
+        </section>
+
+        <section>
+          <div className="sec-head"><h3>{t("models.discover")}</h3></div>
+          <form className="searchrow" onSubmit={(e) => { e.preventDefault(); void search(); }}>
+            <label className="searchbox big"><Icon name="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("models.search")} aria-label={t("models.search")} /></label>
+            <button className="btn-primary" type="submit" disabled={searching}>{t("models.searchBtn")}</button>
+          </form>
+          <div className="muted hint">{t("models.hint")}</div>
+          {searchErr && <div className="err-inline">{searchErr}</div>}
+          {results?.map((r) => (
+            <div key={r.id} className="card hf">
+              <button className="hf-head" onClick={() => void openFiles(r.id)}>
+                <div className="mi-main"><div className="mi-title">{r.id}</div><div className="muted">{t("models.downloads", { n: r.downloads.toLocaleString() })} · ♥ {r.likes} · {r.updated}</div></div>
+                <Icon name={openRepo === r.id ? "chevronDown" : "chevronRight"} size={16} />
+              </button>
+              {openRepo === r.id && (
+                <div className="hf-files">
+                  <div className="muted">{t("models.files")}</div>
+                  {files.map((f) => {
+                    const id = `${r.id}/${f.name}`;
+                    const e = dl[id];
+                    const running = e?.state === "running";
+                    const have = p.models.some((m) => m.id === f.name);
+                    const fit = fits[f.name] ? FIT_UI[fits[f.name]] : null;
+                    return (
+                      <div key={f.name} className="file-row">
+                        <div className="mi-main"><div className="mi-title">{f.name}</div><div className="muted">{fmtBytes(f.size_bytes)}</div></div>
+                        {fit && <span className={"pill " + fit.cls}>{t(fit.key)}</span>}
+                        {running ? <button className="btn sm" onClick={() => void backend.cancelDownload(id)}>{t("models.cancel")} {pct(e)}%</button>
+                          : have || e?.state === "done" ? <span className="pill ok"><Icon name="check" size={13} />{t("models.installed")}</span>
+                          : <button className="btn-primary sm" onClick={() => void download(r.id, f.name)}><Icon name="download" size={14} />{t("models.download")}</button>}
+                        {running && <div className="bar full"><i style={{ width: pct(e) + "%" }} /></div>}
+                        {e?.state === "error" && <div className="err-inline full">{e.error}</div>}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ))}
+        </section>
+      </div></div>
+    </div>
+  );
+}

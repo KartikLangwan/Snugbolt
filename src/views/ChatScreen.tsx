@@ -1,0 +1,171 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Composer } from "../components/Composer";
+import { AiMsg, ErrorRow, SourcesRow, UserMsg } from "../components/Messages";
+import { ModelPicker } from "../components/ModelPicker";
+import { PosturePicker } from "../components/PosturePicker";
+import { RightPanel } from "../components/RightPanel";
+import { ToolCardView } from "../components/ToolCardView";
+import { backend } from "../lib/backend";
+import { Icon } from "../lib/icons";
+import { setSetting, useSettings } from "../lib/settings";
+import { applyEvent, changesFromItems, itemsFromMessages } from "../lib/stream";
+import type { EngineStatus, Hardware, Item, LocalModel, Mode, Posture } from "../lib/types";
+import { useT } from "../lib/useT";
+
+interface Props {
+  mode: Mode;
+  chatId: number | null;
+  title: string;
+  onChatCreated: (id: number) => void | Promise<void>;
+  onChanged: () => void | Promise<void>;
+  engine: EngineStatus;
+  models: LocalModel[];
+  hw: Hardware | null;
+  loadingId: string | null;
+  onLoad: (m: LocalModel) => void;
+  onUnload: () => void;
+  onManage: () => void;
+  workspaces: string[];
+  onAddFolder: () => void;
+  onRemoveFolder: (p: string) => void;
+}
+
+export function ChatScreen(p: Props) {
+  const t = useT();
+  const s = useSettings();
+  const [items, setItems] = useState<Item[]>([]);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [lastPrompt, setLastPrompt] = useState("");
+  const idRef = useRef<number | null>(p.chatId);
+  const scroller = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const posture = (["plan", "ask", "accept_edits", "full"].includes(s.posture) ? s.posture : "ask") as Posture;
+  const isCode = p.mode === "code";
+
+  // First mount: load the open chat's history.
+  useEffect(() => {
+    if (p.chatId !== null) void backend.listMessages(p.chatId).then((m) => setItems(itemsFromMessages(m)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // The parent switched chats (not the one we just created ourselves).
+  useEffect(() => {
+    if (p.chatId === idRef.current) return;
+    idRef.current = p.chatId;
+    setBusy(false);
+    if (p.chatId === null) setItems([]);
+    else void backend.listMessages(p.chatId).then((m) => setItems(itemsFromMessages(m)));
+  }, [p.chatId]);
+
+  useEffect(() => { if (stick.current) scroller.current?.scrollTo({ top: scroller.current.scrollHeight }); }, [items]);
+  const onScroll = () => {
+    const el = scroller.current;
+    if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  };
+
+  const send = useCallback(async (override?: string) => {
+    const text = (override ?? input).trim();
+    if (!text || busy) return;
+    setInput("");
+    setLastPrompt(text);
+    stick.current = true;
+    let cid = idRef.current;
+    if (cid === null) {
+      const c = await backend.createChat(s.autoTitle ? text.slice(0, 40) : t("chat.untitled"), p.mode);
+      cid = c.id;
+      idRef.current = c.id;
+      await p.onChatCreated(c.id);
+    }
+    setItems((x) => [...x, { kind: "user", key: "u" + Date.now(), text }]);
+    setBusy(true);
+    try {
+      await backend.chatSend(
+        { chatId: cid, mode: p.mode, text, posture, date: new Date().toISOString().slice(0, 10), temperature: Number(s.temperature) || 0.7, web: s.webSearch },
+        (ev) => setItems((x) => applyEvent(x, ev)),
+      );
+    } catch (e) {
+      setItems((x) => applyEvent(x, { type: "error", message: String(e) }));
+    } finally {
+      setBusy(false);
+      await p.onChanged();
+    }
+  }, [input, busy, s.autoTitle, s.temperature, s.webSearch, posture, p, t]);
+
+  const lastAiIdx = useMemo(() => items.map((i) => i.kind === "ai").lastIndexOf(true), [items]);
+  const changes = useMemo(() => changesFromItems(items), [items]);
+  const noFolder = isCode && p.workspaces.length === 0;
+  const empty = items.length === 0;
+  const needsSetup = !p.engine.installed || p.models.length === 0;
+
+  const composer = (
+    <Composer
+      value={input} onChange={setInput} onSend={() => void send()} onStop={() => void backend.cancelChat()} busy={busy}
+      placeholder={isCode ? t("chat.placeholderCode") : t("chat.placeholder")}
+      webOn={s.webSearch} onToggleWeb={() => setSetting("webSearch", !s.webSearch)}
+      left={isCode ? <PosturePicker value={posture} onChange={(v) => setSetting("posture", v)} /> : undefined}
+      right={<ModelPicker engine={p.engine} models={p.models} hw={p.hw} loadingId={p.loadingId} onLoad={p.onLoad} onUnload={p.onUnload} onManage={p.onManage} />}
+      disabledReason={noFolder ? t("code.needFolder") : undefined}
+    />
+  );
+
+  return (
+    <div className="chat-layout">
+      <div className="chat-main">
+        <div className="main-top">
+          <div className="mt-title">{p.title}</div>
+          {isCode && (
+            <div className="mt-right">
+              {p.workspaces.map((w) => (
+                <span key={w} className="chip folder-chip" title={w}><Icon name="folder" size={14} /><span className="chip-t">{w.split(/[\\/]/).pop()}</span>
+                  <button className="chip-x" aria-label={t("code.removeFolder")} title={t("code.removeFolder")} onClick={() => p.onRemoveFolder(w)}><Icon name="x" size={12} /></button></span>
+              ))}
+              <button className="chip" onClick={p.onAddFolder}><Icon name="plus" size={14} /><span className="chip-t">{t("code.addFolder")}</span></button>
+              <button className="icon-btn" aria-label={s.rightPanel ? t("code.hidePanel") : t("code.showPanel")} title={s.rightPanel ? t("code.hidePanel") : t("code.showPanel")} onClick={() => setSetting("rightPanel", !s.rightPanel)}><Icon name="panelRight" /></button>
+            </div>
+          )}
+        </div>
+
+        {empty ? (
+          <div className="empty-wrap">
+            <div className="empty-hero">
+              <img src="/logo.png" alt="" />
+              <h2>{isCode ? t("chat.greetingCode") : t("chat.greeting")}</h2>
+              {needsSetup && (
+                <div className="setup">
+                  <div className="setup-title">{t("setup.title")}</div>
+                  <div className="muted">{t("setup.sub")}</div>
+                  <div className="setup-steps">
+                    <div className={"step" + (p.engine.installed ? " done" : "")}><span className="n">{p.engine.installed ? <Icon name="check" size={14} /> : "1"}</span><div><b>{t("setup.step1")}</b><div className="muted">{t("setup.step1.desc")}</div></div></div>
+                    <div className={"step" + (p.models.length > 0 ? " done" : "")}><span className="n">{p.models.length > 0 ? <Icon name="check" size={14} /> : "2"}</span><div><b>{t("setup.step2")}</b><div className="muted">{t("setup.step2.desc")}</div></div></div>
+                  </div>
+                  <button className="btn-primary" onClick={p.onManage}>{p.engine.installed ? t("setup.openModels") : t("setup.install")}</button>
+                </div>
+              )}
+              {noFolder && !needsSetup && <button className="btn-primary" onClick={p.onAddFolder}><Icon name="folder" size={16} />{t("code.addFolder")}</button>}
+            </div>
+            {composer}
+          </div>
+        ) : (
+          <>
+            <div className="scroll" ref={scroller} onScroll={onScroll}>
+              <div className="thread">
+                {items.map((it, i) => {
+                  switch (it.kind) {
+                    case "user": return <UserMsg key={it.key} text={it.text} />;
+                    case "ai": return <AiMsg key={it.key} text={it.text} live={it.live} stats={it.stats} onRetry={i === lastAiIdx && !busy && lastPrompt ? () => void send(lastPrompt) : undefined} />;
+                    case "tool": return <ToolCardView key={it.key} card={it.card} onDecide={(id, allow) => void backend.approveTool(id, allow)} />;
+                    case "sources": return <SourcesRow key={it.key} items={it.items} />;
+                    case "error": return <ErrorRow key={it.key} text={it.text} />;
+                  }
+                })}
+                {busy && items[items.length - 1]?.kind !== "ai" && items[items.length - 1]?.kind !== "tool" && <div className="thinking"><span /><span /><span /></div>}
+              </div>
+            </div>
+            {composer}
+          </>
+        )}
+      </div>
+      {isCode && s.rightPanel && <RightPanel roots={p.workspaces} changes={changes} refreshKey={items.length} />}
+    </div>
+  );
+}

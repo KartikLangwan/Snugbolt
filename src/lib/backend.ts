@@ -1,62 +1,80 @@
-// One API for the UI. Inside Tauri it calls Rust; in a plain browser (dev preview, screenshots)
-// it falls back to a small in-memory store so the UI can be developed and tested anywhere.
-import { invoke } from "@tauri-apps/api/core";
+// One API for the UI. Inside Tauri it calls Rust commands; in a plain browser (dev preview and
+// screenshots) it falls back to a mock so the whole UI can be developed and tested anywhere.
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { mock } from "./mock";
+import type {
+  ChatSendArgs, DownloadEvent, EngineStatus, Entry, Hardware, HfFile, HfModel, InstallEvent, LocalModel, StreamEvent,
+} from "./types";
 
 export interface Chat { id: number; title: string; mode: string; updated_at: number }
 export interface Message { id: number; chat_id: number; role: string; content: string; origin: string; created_at: number }
-export interface AppInfo { name: string; version: string; portable: boolean; tagline: string; runtime: "tauri" | "browser" }
+export interface AppInfo { name: string; version: string; portable: boolean; tagline: string; data_dir: string; runtime: "tauri" | "browser" }
 export type Fit = "gpu" | "tight" | "partial" | "too_big";
+export interface LoadOpts { ctx: number; idleMinutes: number; threads: number; flashAttn: boolean }
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-const mem = { chats: [] as Chat[], messages: [] as Message[], nextChat: 1, nextMsg: 1 };
-const nowS = () => Math.floor(Date.now() / 1000);
+function chan<T>(cb?: (e: T) => void): Channel<T> {
+  const c = new Channel<T>();
+  c.onmessage = (e) => cb?.(e);
+  return c;
+}
 
 export const backend = {
   async appInfo(): Promise<AppInfo> {
-    if (inTauri) return { ...(await invoke<Omit<AppInfo, "runtime">>("app_info")), runtime: "tauri" };
-    return { name: "Snugbolt", version: "0.1.0", portable: false, tagline: "Fast AI that stays home.", runtime: "browser" };
+    if (!inTauri) return mock.appInfo();
+    return { ...(await invoke<Omit<AppInfo, "runtime">>("app_info")), runtime: "tauri" };
   },
-  async listChats(): Promise<Chat[]> {
-    if (inTauri) return invoke("list_chats");
-    return [...mem.chats].sort((a, b) => b.updated_at - a.updated_at || b.id - a.id);
+  listChats: (): Promise<Chat[]> => (inTauri ? invoke("list_chats") : mock.listChats()),
+  createChat: (title: string, mode: string): Promise<Chat> => (inTauri ? invoke("create_chat", { title, mode }) : mock.createChat(title, mode)),
+  renameChat: (id: number, title: string): Promise<void> => (inTauri ? invoke("rename_chat", { id, title }) : mock.renameChat(id, title)),
+  deleteChat: (id: number): Promise<void> => (inTauri ? invoke("delete_chat", { id }) : mock.deleteChat(id)),
+  listMessages: (chatId: number): Promise<Message[]> => (inTauri ? invoke("list_messages", { chatId }) : mock.listMessages(chatId)),
+  clearAll: (): Promise<void> => (inTauri ? invoke("clear_all_data") : mock.clearAll()),
+  modelFit: (modelBytes: number, vramBytes: number, ramBytes: number): Promise<Fit> =>
+    inTauri ? invoke("model_fit", { modelBytes, vramBytes, ramBytes }) : Promise.resolve(estimateFitMirror(modelBytes, vramBytes, ramBytes)),
+
+  hardware: (): Promise<Hardware> => (inTauri ? invoke("hardware_info") : mock.hardware()),
+  engineStatus: (): Promise<EngineStatus> => (inTauri ? invoke("engine_status") : mock.engineStatus()),
+  engineInstall: (backendName: string, on: (e: InstallEvent) => void): Promise<string> =>
+    inTauri ? invoke("engine_install", { backend: backendName, onEvent: chan(on) }) : mock.engineInstall(on),
+  cancelInstall: (): Promise<void> => (inTauri ? invoke("cancel_install") : Promise.resolve()),
+
+  listModels: (): Promise<LocalModel[]> => (inTauri ? invoke("list_models") : mock.listModels()),
+  importModel: (path: string): Promise<void> => (inTauri ? invoke("import_model", { path }) : mock.importModel(path)),
+  deleteModel: (path: string): Promise<void> => (inTauri ? invoke("delete_model", { path }) : mock.deleteModel(path)),
+  hfSearch: (query: string, token?: string): Promise<HfModel[]> => (inTauri ? invoke("hf_search", { query, token: token || null }) : mock.hfSearch(query)),
+  hfFiles: (repo: string, token?: string): Promise<HfFile[]> => (inTauri ? invoke("hf_files", { repo, token: token || null }) : mock.hfFiles(repo)),
+  downloadModel: (repo: string, file: string, token: string | undefined, on: (e: DownloadEvent) => void): Promise<string> =>
+    inTauri ? invoke("download_model", { repo, file, token: token || null, onEvent: chan(on) }) : mock.downloadModel(repo, file, on),
+  cancelDownload: (id: string): Promise<void> => (inTauri ? invoke("cancel_download", { id }) : mock.cancelDownload(id)),
+  loadModel: (path: string, o: LoadOpts): Promise<number> =>
+    inTauri ? invoke("load_model", { path, ctx: o.ctx, idleMinutes: o.idleMinutes, threads: o.threads, flashAttn: o.flashAttn }) : mock.loadModel(path),
+  unloadModel: (): Promise<void> => (inTauri ? invoke("unload_model") : mock.unloadModel()),
+
+  listWorkspaces: (): Promise<string[]> => (inTauri ? invoke("list_workspaces") : mock.listWorkspaces()),
+  addWorkspace: (path: string): Promise<string[]> => (inTauri ? invoke("add_workspace", { path }) : mock.addWorkspace(path)),
+  removeWorkspace: (path: string): Promise<string[]> => (inTauri ? invoke("remove_workspace", { path }) : mock.removeWorkspace(path)),
+  workspaceDir: (root: string, rel: string): Promise<Entry[]> => (inTauri ? invoke("workspace_dir", { root, rel }) : mock.workspaceDir(rel)),
+
+  approveTool: (id: string, allow: boolean): Promise<void> => (inTauri ? invoke("approve_tool", { id, allow }) : mock.approveTool(id, allow)),
+  cancelChat: (): Promise<void> => (inTauri ? invoke("cancel_chat") : mock.cancelChat()),
+  chatSend(a: ChatSendArgs, on: (e: StreamEvent) => void): Promise<void> {
+    if (!inTauri) return mock.chatSend(a, on);
+    return invoke("chat_send", { chatId: a.chatId, mode: a.mode, text: a.text, posture: a.posture, date: a.date, temperature: a.temperature, web: a.web, onEvent: chan(on) });
   },
-  async createChat(title: string, mode: string): Promise<Chat> {
-    if (inTauri) return invoke("create_chat", { title, mode });
-    const c = { id: mem.nextChat++, title, mode, updated_at: nowS() };
-    mem.chats.push(c);
-    return c;
+
+  async pickFolder(): Promise<string | null> {
+    if (!inTauri) return mock.pickFolder();
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const r = await open({ directory: true, multiple: false });
+    return typeof r === "string" ? r : null;
   },
-  async renameChat(id: number, title: string): Promise<void> {
-    if (inTauri) return invoke("rename_chat", { id, title });
-    const c = mem.chats.find((x) => x.id === id);
-    if (c) c.title = title;
-  },
-  async deleteChat(id: number): Promise<void> {
-    if (inTauri) return invoke("delete_chat", { id });
-    mem.chats = mem.chats.filter((c) => c.id !== id);
-    mem.messages = mem.messages.filter((m) => m.chat_id !== id);
-  },
-  async listMessages(chatId: number): Promise<Message[]> {
-    if (inTauri) return invoke("list_messages", { chatId });
-    return mem.messages.filter((m) => m.chat_id === chatId);
-  },
-  async addMessage(chatId: number, role: string, content: string, origin = "local"): Promise<Message> {
-    if (inTauri) return invoke("add_message", { chatId, role, content, origin });
-    const m = { id: mem.nextMsg++, chat_id: chatId, role, content, origin, created_at: nowS() };
-    mem.messages.push(m);
-    const c = mem.chats.find((x) => x.id === chatId);
-    if (c) c.updated_at = nowS();
-    return m;
-  },
-  async clearAll(): Promise<void> {
-    if (inTauri) return invoke("clear_all_data");
-    mem.chats = [];
-    mem.messages = [];
-  },
-  async modelFit(modelBytes: number, vramBytes: number, ramBytes: number): Promise<Fit> {
-    if (inTauri) return invoke("model_fit", { modelBytes, vramBytes, ramBytes });
-    return estimateFitMirror(modelBytes, vramBytes, ramBytes);
+  async pickGguf(): Promise<string | null> {
+    if (!inTauri) return null;
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const r = await open({ multiple: false, filters: [{ name: "GGUF model", extensions: ["gguf"] }] });
+    return typeof r === "string" ? r : null;
   },
 };
 

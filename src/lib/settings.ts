@@ -21,6 +21,12 @@ export interface Settings {
   tray: boolean;
   flash: boolean;
   threads: number;
+  sidebarOpen: boolean;
+  rightPanel: boolean;
+  autoload: boolean;
+  lastModel: string;
+  hfToken: string;
+  posture: string;
   [k: string]: string | number | boolean;
 }
 
@@ -35,13 +41,19 @@ export const DEFAULTS: Settings = {
   autoTitle: true,
   cloudWarn: true,
   temperature: 0.7,
-  context: 4096,
+  context: 8192,
   idleUnload: 10,
   approvals: true,
   startup: false,
   tray: false,
   flash: true,
   threads: 0,
+  sidebarOpen: true,
+  rightPanel: true,
+  autoload: true,
+  lastModel: "",
+  hfToken: "",
+  posture: "ask",
 };
 
 const KEY = "snugbolt.settings.v1";

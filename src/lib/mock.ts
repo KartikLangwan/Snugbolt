@@ -1,0 +1,124 @@
+// Browser-only stand-in for the Rust backend: lets the UI be built, previewed and screenshotted
+// without Tauri. Never used inside the desktop app. Behaviour is scripted, not a model.
+import type {
+  ChatSendArgs, DownloadEvent, EngineStatus, Entry, Hardware, HfFile, HfModel, InstallEvent, LocalModel, StreamEvent, ToolCard,
+} from "./types";
+import type { AppInfo, Chat, Message } from "./backend";
+
+const GB = 1024 ** 3;
+const nowS = () => Math.floor(Date.now() / 1000);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const db = { chats: [] as Chat[], messages: [] as Message[], nc: 1, nm: 1 };
+let models: LocalModel[] = [
+  { id: "Qwen3-4B-Instruct-Q4_K_M.gguf", path: "/models/Qwen3-4B-Instruct-Q4_K_M.gguf", size_bytes: 2.5 * GB, external: false },
+  { id: "Llama-3.2-3B-Instruct-Q4_K_M.gguf", path: "/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf", size_bytes: 2.0 * GB, external: false },
+];
+let loaded: string | null = null;
+let workspaces: string[] = ["/home/you/projects/snugbolt-demo"];
+const approvals = new Map<string, (ok: boolean) => void>();
+let cancelled = false;
+
+const push = (chat_id: number, role: string, content: string): Message => {
+  const m = { id: db.nm++, chat_id, role, content, origin: "local", created_at: nowS() };
+  db.messages.push(m);
+  const c = db.chats.find((x) => x.id === chat_id);
+  if (c) c.updated_at = nowS();
+  return m;
+};
+
+export const mock = {
+  async appInfo(): Promise<AppInfo> { return { name: "Snugbolt", version: "0.2.0", portable: false, tagline: "Fast AI that stays home.", data_dir: "(browser preview)", runtime: "browser" }; },
+  async listChats(): Promise<Chat[]> { return [...db.chats].sort((a, b) => b.updated_at - a.updated_at || b.id - a.id); },
+  async createChat(title: string, mode: string): Promise<Chat> { const c = { id: db.nc++, title, mode, updated_at: nowS() }; db.chats.push(c); return c; },
+  async renameChat(id: number, title: string) { const c = db.chats.find((x) => x.id === id); if (c) c.title = title; },
+  async deleteChat(id: number) { db.chats = db.chats.filter((c) => c.id !== id); db.messages = db.messages.filter((m) => m.chat_id !== id); },
+  async listMessages(id: number): Promise<Message[]> { return db.messages.filter((m) => m.chat_id === id); },
+  async clearAll() { db.chats = []; db.messages = []; },
+  async hardware(): Promise<Hardware> { return { cpu_name: "Demo CPU", cpu_threads: 12, ram_mb: 16384, gpu_name: "Demo GPU 6 GB", vram_mb: 6144 }; },
+  async engineStatus(): Promise<EngineStatus> { return { installed: true, version: "b-demo (Cuda)", running: loaded !== null, model: loaded, loading: false, load_ms: 640 }; },
+  async engineInstall(on: (e: InstallEvent) => void) { for (let i = 0; i <= 10; i++) { on({ stage: "engine", done: i * 10, total: 100 }); await sleep(40); } on({ stage: "done", done: 1, total: 1 }); return "b-demo"; },
+  async listModels(): Promise<LocalModel[]> { return models; },
+  async importModel(path: string) { models = [...models, { id: path.split("/").pop() || path, path, size_bytes: 1 * GB, external: true }]; },
+  async deleteModel(path: string) { models = models.filter((m) => m.path !== path); if (loaded && path.endsWith(loaded)) loaded = null; },
+  async hfSearch(q: string): Promise<HfModel[]> {
+    await sleep(250);
+    const base: HfModel[] = [
+      { id: "Qwen/Qwen3-4B-GGUF", downloads: 812000, likes: 420, updated: "2026-10-02" },
+      { id: "unsloth/Llama-3.2-3B-Instruct-GGUF", downloads: 640000, likes: 310, updated: "2026-09-18" },
+      { id: "bartowski/gemma-3-4b-it-GGUF", downloads: 410000, likes: 188, updated: "2026-08-30" },
+    ];
+    return q.trim() ? base.filter((m) => m.id.toLowerCase().includes(q.toLowerCase().split(" ")[0])) || base : base;
+  },
+  async hfFiles(_repo: string): Promise<HfFile[]> { return [{ name: "model-Q4_K_M.gguf", size_bytes: 2.5 * GB }, { name: "model-Q5_K_M.gguf", size_bytes: 2.9 * GB }, { name: "model-Q8_0.gguf", size_bytes: 4.3 * GB }]; },
+  async downloadModel(repo: string, file: string, on: (e: DownloadEvent) => void) {
+    const id = `${repo}/${file}`;
+    for (let i = 0; i <= 10; i++) { on({ id, done: i * 250_000_000, total: 2_500_000_000, state: "running" }); await sleep(60); }
+    models = [...models, { id: file, path: `/models/${file}`, size_bytes: 2.5 * GB, external: false }];
+    on({ id, done: 1, total: 1, state: "done" });
+    return `/models/${file}`;
+  },
+  async cancelDownload(_id: string) {},
+  async loadModel(path: string) { await sleep(500); loaded = path.split("/").pop() || path; return 640; },
+  async unloadModel() { loaded = null; },
+  async listWorkspaces() { return workspaces; },
+  async addWorkspace(p: string) { if (!workspaces.includes(p)) workspaces = [...workspaces, p]; return workspaces; },
+  async removeWorkspace(p: string) { workspaces = workspaces.filter((x) => x !== p); return workspaces; },
+  async pickFolder() { return "/home/you/projects/another-project"; },
+  async workspaceDir(rel: string): Promise<Entry[]> {
+    const tree: Record<string, Entry[]> = {
+      "": [{ name: "src", path: "src", is_dir: true }, { name: "tests", path: "tests", is_dir: true }, { name: "Cargo.toml", path: "Cargo.toml", is_dir: false }, { name: "README.md", path: "README.md", is_dir: false }],
+      src: [{ name: "main.rs", path: "src/main.rs", is_dir: false }, { name: "parser.rs", path: "src/parser.rs", is_dir: false }],
+      tests: [{ name: "parser_test.rs", path: "tests/parser_test.rs", is_dir: false }],
+    };
+    return tree[rel === "." ? "" : rel] ?? [];
+  },
+  approveTool(id: string, allow: boolean) { approvals.get(id)?.(allow); return Promise.resolve(); },
+  cancelChat() { cancelled = true; return Promise.resolve(); },
+
+  async chatSend(a: ChatSendArgs, on: (e: StreamEvent) => void): Promise<void> {
+    cancelled = false;
+    push(a.chatId, "user", a.text);
+    if (!loaded) { on({ type: "error", message: "No model is loaded. Pick a model at the bottom of the chat (or open Models to download one)." }); return; }
+    const say = async (text: string) => { for (const w of text.split(/(\s+)/)) { if (cancelled) return; on({ type: "token", text: w }); await sleep(14); } };
+    const tool = async (card: ToolCard, needsApproval: boolean): Promise<boolean> => {
+      let ok = true;
+      if (needsApproval && a.posture !== "full" && !(a.posture === "accept_edits" && card.name !== "run_command")) {
+        on({ type: "tool", card: { ...card, status: "pending_approval" } });
+        ok = await new Promise<boolean>((res) => approvals.set(card.id, res));
+        approvals.delete(card.id);
+        if (!ok) { on({ type: "tool", card: { ...card, status: "rejected", output: "Rejected by you." } }); return false; }
+      }
+      on({ type: "tool", card: { ...card, status: "running" } });
+      await sleep(500);
+      on({ type: "tool", card: { ...card, status: "done" } });
+      return true;
+    };
+
+    let text = "";
+    if (a.mode === "code") {
+      await say("I'll start by looking at how the parser handles empty input.");
+      on({ type: "break" });
+      await tool({ id: "c1", name: "read_file", args: { path: "src/parser.rs" }, status: "running", summary: "Read src/parser.rs", output: "pub fn parse(input: &str) -> Vec<Token> {\n    input.split(' ').map(Token::from).collect()\n}" }, false);
+      await tool({ id: "c2", name: "grep", args: { pattern: "parse(" }, status: "running", summary: 'Search for "parse("', output: "src/main.rs:12: let t = parser::parse(&line);\ntests/parser_test.rs:5: parse(\"\")" }, false);
+      const ok = await tool({
+        id: "c3", name: "edit_file", args: { path: "src/parser.rs", old: "input.split(' ')", new: "input.split_whitespace()" }, status: "running", summary: "Edit src/parser.rs",
+        diff: [{ kind: "ctx", text: "pub fn parse(input: &str) -> Vec<Token> {" }, { kind: "del", text: "    input.split(' ').map(Token::from).collect()" }, { kind: "add", text: "    input.split_whitespace().map(Token::from).collect()" }, { kind: "ctx", text: "}" }],
+      }, true);
+      if (ok) {
+        const ran = await tool({ id: "c4", name: "run_command", args: { command: "cargo test parser" }, status: "running", summary: "Run cargo test parser", output: "running 3 tests\ntest parser::empty_input ... ok\ntest parser::spaces ... ok\ntest parser::tabs ... ok\n\ntest result: ok. 3 passed" }, true);
+        text = ran ? "Done. `parse` now splits on any whitespace, so empty input and repeated spaces no longer create empty tokens. All 3 parser tests pass." : "I changed the splitting logic but did not run the tests, as you asked.";
+      } else text = "Understood, I left the file unchanged. Tell me how you would like the parser to behave instead.";
+    } else if (a.web && /\b(latest|today|price|version|news|current)\b/i.test(a.text)) {
+      await tool({ id: "s1", name: "web_search", args: { query: a.text }, status: "running", summary: `Search the web: ${a.text}`, output: "3 results" }, false);
+      on({ type: "sources", items: [{ title: "Rust Programming Language", url: "https://www.rust-lang.org" }, { title: "Rust Blog", url: "https://blog.rust-lang.org" }] });
+      text = "Based on the search results, here is the answer, written only from the text they returned. If the sources don't say, I'll tell you I don't know.\n\n- **Source-backed:** every fact comes from a result\n- **No guessing:** missing facts are reported as unknown";
+    } else {
+      text = "Hello! I'm running **locally** on your PC, so this chat never leaves it. Here is a quick example:\n\n```rust\nfn main() {\n    println!(\"Hello from Snugbolt\");\n}\n```\n\nAsk me anything, or switch to **Code** mode to work on a folder.";
+    }
+    await say(text);
+    if (!cancelled) on({ type: "done", tokens: text.split(/\s+/).length, tps: 41.3, ms: 1800 });
+    // Persist the same shape the Rust side stores, so reopening a chat works in the preview.
+    push(a.chatId, "assistant", text);
+  },
+};
