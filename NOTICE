@@ -1,6 +1,15 @@
 Snugbolt
 Copyright (c) 2026 Kartik Langwan
 
-No third-party source code has been ported yet. When code from other projects
-(for example Jan, Apache-2.0, Copyright 2025 Menlo Research) is ported, its
-license text and copyright notice will be listed here.
+No third-party source code has been copied into this repository. These projects were read for ideas:
+
+- Jan (https://github.com/janhq/jan), Apache-2.0, Copyright 2025 Menlo Research:
+  overall product shape, and the idea of using Exa's keyless hosted search endpoint.
+  Snugbolt's implementation is its own.
+- Codewhale / DeepSeek Harness (https://github.com/codewhale-hq/Codewhale), MIT:
+  the permission-posture idea (Plan, Ask, Accept edits, Full access) and agent tool set.
+- llama.cpp (https://github.com/ggml-org/llama.cpp), MIT: the inference engine Snugbolt downloads and runs.
+
+Libraries are used under their own licenses (Tauri, React, Boa, SQLite, similar, ureq, sysinfo and others);
+see each crate/package for details. If code from any project is ported later, its license text and
+copyright notice will be listed here.

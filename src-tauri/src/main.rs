@@ -217,7 +217,7 @@ fn unload_model(st: tauri::State<AppState>) -> Res<()> {
 fn list_workspaces(st: tauri::State<AppState>) -> Vec<String> { st.workspaces() }
 #[tauri::command]
 fn add_workspace(st: tauri::State<AppState>, path: String) -> Res<Vec<String>> {
-    let p = std::fs::canonicalize(&path).map_err(|_| "That folder does not exist.".to_string())?;
+    let p = dunce::canonicalize(&path).map_err(|_| "That folder does not exist.".to_string())?;
     if !p.is_dir() { return Err("Choose a folder.".into()); }
     let mut v = st.workspaces();
     let s = p.display().to_string();
@@ -402,7 +402,7 @@ fn term_run(st: tauri::State<AppState>, root: String, command: String, timeout_s
     if cmd == "cd" || cmd.starts_with("cd ") {
         let target = cmd.strip_prefix("cd").unwrap_or("").trim().trim_matches('"');
         let next = if target.is_empty() { root_path.clone() } else { let t = PathBuf::from(target); if t.is_absolute() { t } else { cwd.join(t) } };
-        match std::fs::canonicalize(&next) {
+        match dunce::canonicalize(&next) {
             Ok(p) if p.is_dir() => { st.term_cwd.lock().unwrap().insert(root.clone(), p.clone()); send("cwd", &p.display().to_string(), None); send("exit", "", Some(0)); }
             _ => { send("err", &format!("cd: no such folder: {target}"), None); send("exit", "", Some(1)); }
         }

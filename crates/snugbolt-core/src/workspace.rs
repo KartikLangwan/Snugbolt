@@ -67,7 +67,7 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(roots: Vec<PathBuf>) -> Self {
-        let roots = roots.into_iter().filter_map(|r| fs::canonicalize(r).ok()).collect();
+        let roots = roots.into_iter().filter_map(|r| dunce::canonicalize(r).ok()).collect();
         Self { roots }
     }
 
@@ -102,7 +102,7 @@ impl Workspace {
                 None => break,
             }
         }
-        let mut real = fs::canonicalize(&existing).map_err(|_| WsError::NotFound(p.into()))?;
+        let mut real = dunce::canonicalize(&existing).map_err(|_| WsError::NotFound(p.into()))?;
         for t in tail.into_iter().rev() {
             real.push(t);
         }

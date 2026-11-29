@@ -11,6 +11,7 @@ serde_json = "1"
 thiserror = "2"
 rusqlite = { version = "0.32", features = ["bundled"] }
 similar = "2"
+dunce = "1"
 
 [dev-dependencies]
 tempfile = "3"

@@ -1,3 +1,8 @@
+> **Status update (29 Nov 2026):** Phases 0-4 are built and tested, plus the Code mode harness, terminal, git, undo,
+> documents, thinking mode and the code interpreter. See [BRIEF.md](BRIEF.md) for the current checklist and
+> [ARCHITECTURE.md](ARCHITECTURE.md) for how it works. Still planned: cloud API providers + keychain (Phase 5),
+> Windows installer measurements and signing (Phase 6), PDF/image support, full PTY terminal.
+
 # Snugbolt: Enhanced Build Plan (v2). Renamed from Zipyeti on 29 Nov 2026 to avoid the YETI trademark risk
 
 29 Nov 2026 · Owner: Kartik · Status: IDEA/PLAN ONLY, koi build shuru nahi hua.

@@ -1,11 +1,20 @@
 name: CI
 on: [push, pull_request]
 jobs:
-  core:
+  rust:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test -p snugbolt-core
+      - name: System libraries for the desktop shell
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev libssl-dev
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run build   # the shell embeds the built UI
+      - run: cargo test -p snugbolt-core -p snugbolt-runtime
+      - run: cargo check -p snugbolt
   web:
     runs-on: ubuntu-latest
     steps:
@@ -15,3 +24,10 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - name: Browser end-to-end tests (mock backend)
+        run: |
+          npm i --no-save playwright
+          npx playwright install --with-deps chromium
+          npx vite preview --port 4173 &
+          sleep 3
+          node e2e/ui.mjs
