@@ -143,7 +143,7 @@
 <header class="wrap">
   <div class="hero">
     <div>
-      <span class="eyebrow"><span class="dot"></span><b>Version 1.4</b> for Windows 10 and 11</span>
+      <span class="eyebrow"><span class="dot"></span><b data-version>Version 1.4</b> for Windows 10 and 11</span>
       <h1>Fast AI that<br><em>stays home.</em></h1>
       <p class="lede">A private AI chat and coding app that runs open models on your own PC. No account, no telemetry, no cloud unless you ask for it.</p>
       <div class="cta">
@@ -173,6 +173,9 @@
       <div class="cell"><span class="mono">04 / FILES</span><h3>Pictures and documents</h3><p>Attach PDF, Word, Excel, PowerPoint or code. Vision models see your pictures, shrunk on your PC first.</p></div>
       <div class="cell"><span class="mono">05 / NETWORK</span><h3>Ollama and friends</h3><p>Use models from Ollama, LM Studio or llama-server on this PC or another one at home. No key needed.</p></div>
       <div class="cell"><span class="mono">06 / BROWSER</span><h3>Open it in a browser</h3><p>Like Ollama's local server: chat from your phone on the same Wi-Fi. Off by default, token protected.</p></div>
+      <div class="cell"><span class="mono">07 / UPDATES</span><h3>Updates inside the app</h3><p>A new release shows up at start. Update now, later, or skip that version. Nothing installs without you.</p></div>
+      <div class="cell"><span class="mono">08 / STARTUP</span><h3>Ready when you are</h3><p>Starts quietly with Windows and loads no model until you chat. Turn it off in Settings.</p></div>
+      <div class="cell"><span class="mono">09 / LAYOUT</span><h3>Your space, your way</h3><p>Drag the sidebar and the Code panel to the width you like. Light and dark, accents, text size.</p></div>
     </div>
   </section>
 
@@ -228,9 +231,9 @@
 
   <section id="download" class="reveal">
     <div class="kicker">Download</div>
-    <h2>Get Snugbolt 1.4</h2>
+    <h2 data-version-title>Get Snugbolt 1.4</h2>
     <div class="download">
-      <a class="dl" href="https://github.com/KartikLangwan/snugbolt/releases/latest"><span class="mono">INSTALLER</span><h3>Setup for Windows</h3><p>Installs Snugbolt with a Start menu entry.</p><span class="go">Download .exe →</span></a>
+      <a class="dl" data-installer href="https://github.com/KartikLangwan/snugbolt/releases/latest"><span class="mono">INSTALLER</span><h3>Setup for Windows</h3><p>Installs Snugbolt with a Start menu entry.</p><span class="go">Download .exe →</span></a>
       <a class="dl" href="https://github.com/KartikLangwan/snugbolt/releases/latest/download/Snugbolt-portable.zip"><span class="mono">PORTABLE</span><h3>Portable zip</h3><p>No install. All data stays next to the app, ready for a USB stick.</p><span class="go">Download .zip →</span></a>
     </div>
     <ol class="steps">
@@ -263,6 +266,15 @@
   addEventListener("scroll", () => nav.classList.toggle("scrolled", scrollY > 8), { passive: true });
   const io = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); } }), { threshold: 0.12 });
   document.querySelectorAll(".reveal").forEach((el) => io.observe(el));
+  // The newest release, straight from GitHub: version number and a direct link to the installer.
+  fetch("https://api.github.com/repos/KartikLangwan/snugbolt/releases/latest").then((r) => r.ok ? r.json() : null).then((rel) => {
+    if (!rel || !rel.tag_name) return;
+    const v = rel.tag_name.replace(/^v/, "");
+    document.querySelectorAll("[data-version]").forEach((el) => el.textContent = "Version " + v);
+    document.querySelectorAll("[data-version-title]").forEach((el) => el.textContent = "Get Snugbolt " + v);
+    const exe = (rel.assets || []).find((a) => /-setup\.exe$/i.test(a.name));
+    if (exe) document.querySelectorAll("[data-installer]").forEach((el) => el.href = exe.browser_download_url);
+  }).catch(() => {});
 </script>
 </body>
 </html>

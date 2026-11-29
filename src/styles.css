@@ -611,3 +611,19 @@ body { transition: background-color 0.25s ease, color 0.25s ease; }
 .web-url { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
 .web-url .mono { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
 .modeswitch button[disabled] { opacity: 0.45; cursor: not-allowed; }
+/* drag handles for the sidebar and the right panel */
+.resizer { width: 6px; flex: none; cursor: col-resize; position: relative; z-index: 6; touch-action: none; }
+.resizer.left { position: fixed; top: 0; bottom: 0; }
+.resizer.right { margin-right: -3px; margin-left: -3px; }
+.resizer::after { content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px; border-radius: 2px; background: transparent; transition: background .15s; }
+.resizer:hover::after, .resizer:focus-visible::after, body.resizing .resizer::after { background: var(--blue); }
+body.resizing { cursor: col-resize; user-select: none; }
+.rp-wrap { flex: none; display: flex; min-height: 0; }
+.rp-wrap .rightpanel { width: 100%; }
+.update-modal { width: min(500px, calc(100vw - 32px)); }
+.um-head { display: flex; gap: 14px; align-items: center; margin-bottom: 14px; }
+.um-head img { width: 48px; height: 48px; }
+.um-head h2 { margin: 0; font-size: 19px; }
+.um-notes { white-space: pre-wrap; font-size: 13.5px; color: var(--muted); max-height: 220px; overflow: auto; padding: 12px 14px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 14px; line-height: 1.55; }
+.um-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.um-actions .link-btn { margin-left: auto; }

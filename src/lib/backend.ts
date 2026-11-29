@@ -24,7 +24,7 @@ export interface LoadOpts { ctx: number; idleMinutes: number; threads: number; f
 export interface WebStatus { running: boolean; port: number; lan: boolean; url: string; lan_url: string | null }
 export interface StorageItem { id: string; bytes: number; files: number; cleanable: boolean }
 export interface NetEvent { at: number; purpose: string; host: string }
-export interface UpdateInfo { current: string; latest: string; newer: boolean; url: string }
+export interface UpdateInfo { current: string; latest: string; newer: boolean; url: string; installer?: string | null; installer_size?: number; notes?: string }
 
 let mockHfToken = false;
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -180,6 +180,9 @@ export const backend = {
   diagnostics: (): Promise<string> => (live ? invoke("diagnostics") : mock.diagnostics()),
   netLog: (): Promise<NetEvent[]> => (live ? invoke("net_log") : mock.netLog()),
   clearNetLog: (): Promise<void> => (live ? invoke("clear_net_log") : mock.clearNetLog()),
+  updateInstall: (url: string, size: number): Promise<void> => invoke("update_install", { url, size }),
+  launchedAtLogin: (): Promise<boolean> => (inTauri ? invoke("launched_at_login") : Promise.resolve(false)),
+  autostartSet: (on: boolean): Promise<void> => (inTauri ? invoke("autostart_set", { on }) : Promise.resolve()),
   checkUpdate: (): Promise<UpdateInfo | null> => (live ? invoke("check_update") : mock.checkUpdate()),
   cloudList: (): Promise<ProviderInfo[]> => (live ? invoke("cloud_list") : mock.cloudList()),
   cloudSave: (providers: CloudProvider[]): Promise<ProviderInfo[]> => (live ? invoke("cloud_save", { providers }) : mock.cloudSave(providers)),

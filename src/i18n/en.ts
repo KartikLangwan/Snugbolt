@@ -369,7 +369,7 @@ export const en = {
   "net.empty": "Nothing yet. Snugbolt has not contacted the internet in this session.",
   "net.clear": "Clear list",
   "set.updateCheck": "Check for updates",
-  "set.updateCheck.help": "Once a day, asks GitHub if a newer version exists. Never downloads or installs by itself.",
+  "set.updateCheck.help": "At every start, asks GitHub whether a newer version exists and offers to install it. Nothing is downloaded unless you choose Update now.",
   "update.available": "Update {v} available",
   "crash.title": "Something went wrong",
   "crash.sub": "Snugbolt hit an unexpected error. Your chats are safe. You can reload the app.",
@@ -522,6 +522,16 @@ export const en = {
   "web.limits": "In the browser you get Chat (with web search, the code sandbox and pictures). Code mode, files, model downloads and keys stay in the desktop app.",
   "web.desktopOnly": "Available in the desktop app",
   "set.install.web": "Browser access",
+  "update.title": "A new version of Snugbolt is ready",
+  "update.versions": "You have {from}. New: {to}.",
+  "update.now": "Update now",
+  "update.open": "Open the download page",
+  "update.later": "Later",
+  "update.skip": "Skip this version",
+  "update.downloading": "Downloading…",
+  "update.portable": "This is the portable version: download the new zip and replace the folder (your data stays in its data folder).",
+  "set.startup.help": "Snugbolt starts minimized when you sign in to Windows. It is light and loads no model until you use it.",
+  "nav.resize": "Drag to resize (double-click to reset)",
 } as const;
 
 export type Key = keyof typeof en;

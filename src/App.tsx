@@ -2,6 +2,8 @@ import { applyAppearance } from "./lib/appearance";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
 import { Sidebar } from "./components/Sidebar";
+import { Resizer } from "./components/Resizer";
+import { UpdateDialog } from "./components/UpdateDialog";
 import { prettyModel } from "./components/ModelPicker";
 import { effective } from "./lib/modelPrefs";
 import { runQuickTest, scoreFor } from "./lib/toolTest";
@@ -102,12 +104,16 @@ export default function App() {
   const cancelLoad = useCallback(async () => { try { await backend.cancelLoad(); } catch (e) { toast.error(String(e)); } }, []);
   const unload = useCallback(async () => { try { await backend.unloadModel(); } catch (e) { toast.error(String(e)); } await refreshEngine(); }, [refreshEngine]);
 
+  // Started with Windows: stay light, load no model until the user opens a chat and sends.
+  const [atLogin, setAtLogin] = useState<boolean | null>(inTauri ? null : false);
+  useEffect(() => { void backend.launchedAtLogin().then(setAtLogin).catch(() => setAtLogin(false)); }, []);
   // Load the last model once, in the background, so the first message is fast.
   useEffect(() => {
+    if (atLogin !== false) return;
     if (autoloaded.current || !settings.autoload || !settings.lastModel || !engine.installed || engine.running || models.length === 0) return;
     const m = models.find((x) => x.id === settings.lastModel);
     if (m) { autoloaded.current = true; void loadModel(m); }
-  }, [settings.autoload, settings.lastModel, engine.installed, engine.running, models, loadModel]);
+  }, [settings.autoload, settings.lastModel, engine.installed, engine.running, models, loadModel, atLogin]);
 
   // Notice if the engine process died.
   useEffect(() => {
@@ -117,11 +123,17 @@ export default function App() {
   }, [engine.running, refreshEngine]);
 
   // Opt-in, at most once a day: ask whether a newer version exists. Nothing is downloaded.
+  // Every start (when on): ask GitHub whether a newer version exists. Nothing is downloaded unless the user says so.
+  const updateAsked = useRef(false);
   useEffect(() => {
-    if (!settings.updateCheck || Date.now() - Number(settings.lastUpdateCheck) < 20 * 3600 * 1000) return;
+    if (inWeb || !settings.updateCheck || updateAsked.current) return;
+    updateAsked.current = true;
     setSetting("lastUpdateCheck", Date.now());
     void backend.checkUpdate().then((u) => { if (u?.newer) setUpdate(u); }).catch(() => {});
-  }, [settings.updateCheck, settings.lastUpdateCheck]);
+  }, [settings.updateCheck]);
+  // Start with Windows: keep the system entry in line with the setting (and with where the app is installed).
+  useEffect(() => { if (inTauri) void backend.autostartSet(!!settings.startup).catch(() => {}); }, [settings.startup]);
+  const [updateDialog, setUpdateDialog] = useState(true);
 
   // First run: nothing is set up yet, so open the welcome screen once.
   const welcomeChecked = useRef(false);
@@ -193,7 +205,7 @@ export default function App() {
   const activeId = active[mode];
 
   return (
-    <div className={"app" + (settings.sidebarOpen ? "" : " no-sidebar")}>
+    <div className={"app" + (settings.sidebarOpen ? "" : " no-sidebar")} style={settings.sidebarOpen ? { gridTemplateColumns: `${Number(settings.sidebarWidth) || 276}px 1fr` } : undefined}>
       {settings.sidebarOpen && (
         <Sidebar
           mode={mode} chats={chats} activeId={screen === "main" ? activeId : null}
@@ -217,6 +229,7 @@ export default function App() {
           update={update && settings.updateCheck ? { version: update.latest, onOpen: () => void openExternal(update.url) } : null}
         />
       )}
+      {settings.sidebarOpen && <Resizer setting="sidebarWidth" side="left" min={220} max={440} fallback={276} label={t("nav.resize")} style={{ left: (Number(settings.sidebarWidth) || 276) - 3 }} />}
       <main className="main">
         {!settings.sidebarOpen && <button className="icon-btn floating" onClick={() => setSetting("sidebarOpen", true)} aria-label={t("nav.expand")} title={t("nav.expand")}><Icon name="sidebar" /></button>}
         {(["chat", "code"] as const).map((m) => (mode === m || busy[m] !== null) && (
@@ -245,6 +258,9 @@ export default function App() {
             <SettingsScreen info={info} hw={hw} initialSection={settingsSection} onBack={() => setScreen("main")} onCleared={async () => { setActive({ chat: null, code: null }); setFresh((f) => ({ chat: f.chat + 1, code: f.code + 1 })); await refreshChats(); }} />
           </Suspense>
         </div>
+      )}
+      {inTauri && update && updateDialog && settings.updateCheck && update.latest !== settings.skippedVersion && (
+        <UpdateDialog info={update} portable={!!info?.portable} onLater={() => setUpdateDialog(false)} onSkip={() => { setSetting("skippedVersion", update.latest); setUpdateDialog(false); }} />
       )}
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} items={paletteItems} />
       <Toasts />

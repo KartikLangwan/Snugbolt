@@ -29,7 +29,7 @@ const SECTIONS: Section[] = [
     { kind: "select", setting: "lang", label: "set.language", help: "set.language.help", options: LANGUAGES.map((l) => ({ value: l.id, label: l.label })) },
     { kind: "toggle", setting: "autoload", label: "set.autoload" },
     { kind: "toggle", setting: "updateCheck", label: "set.updateCheck", help: "set.updateCheck.help" },
-    { kind: "toggle", setting: "startup", label: "set.startup", phase: 6 },
+    { kind: "toggle", setting: "startup", label: "set.startup", help: "set.startup.help" },
     { kind: "toggle", setting: "tray", label: "set.tray", phase: 6 },
   ] },
   { id: "appearance", title: "settings.appearance", group: "sg.basics", special: "accent", fields: [

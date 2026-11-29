@@ -51,6 +51,9 @@ export interface Settings {
   webAccess: boolean;
   webPort: number;
   webLan: boolean;
+  sidebarWidth: number;
+  panelWidth: number;
+  skippedVersion: string;
   [k: string]: string | number | boolean;
 }
 
@@ -74,7 +77,7 @@ export const DEFAULTS: Settings = {
   temperature: 0.7,
   context: 8192,
   idleUnload: 10,
-  startup: false,
+  startup: true,
   tray: false,
   flash: true,
   threads: 0,
@@ -91,7 +94,7 @@ export const DEFAULTS: Settings = {
   thinking: "auto",
   customInstructions: "",
   welcomeDone: false,
-  updateCheck: false,
+  updateCheck: true,
   lastUpdateCheck: 0,
   personas: "",
   activePersona: "",
@@ -102,6 +105,9 @@ export const DEFAULTS: Settings = {
   webAccess: false,
   webPort: 4321,
   webLan: false,
+  sidebarWidth: 276,
+  panelWidth: 340,
+  skippedVersion: "",
 };
 
 const KEY = "snugbolt.settings.v1";

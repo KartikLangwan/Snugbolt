@@ -4,6 +4,7 @@ import { AiMsg, ErrorRow, SourcesRow, ThinkBlock, UserMsg, Working } from "../co
 import { ModelPicker } from "../components/ModelPicker";
 import { PosturePicker } from "../components/PosturePicker";
 import { TodoStrip } from "../components/TodoStrip";
+import { Resizer } from "../components/Resizer";
 import { latestTodo } from "../lib/todo";
 import { RightPanel, type PanelTab } from "../components/RightPanel";
 import type { AgentRun } from "../components/Terminal";
@@ -380,7 +381,8 @@ export function ChatScreen(p: Props) {
           </>
         )}
       </div>
-      {isCode && s.rightPanel && <RightPanel roots={p.workspaces} changes={changes} refreshKey={items.length} tab={panelTab} onTab={setPanelTab} agentRuns={agentRuns} cmdTimeout={Number(s.cmdTimeout) || 120} onUndoAll={() => void undoAll()} />}
+      {isCode && s.rightPanel && <Resizer setting="panelWidth" side="right" min={240} max={720} fallback={340} label={t("nav.resize")} />}
+      {isCode && s.rightPanel && <div className="rp-wrap" style={{ width: Number(s.panelWidth) || 340 }}><RightPanel roots={p.workspaces} changes={changes} refreshKey={items.length} tab={panelTab} onTab={setPanelTab} agentRuns={agentRuns} cmdTimeout={Number(s.cmdTimeout) || 120} onUndoAll={() => void undoAll()} /></div>}
     </div>
   );
 }

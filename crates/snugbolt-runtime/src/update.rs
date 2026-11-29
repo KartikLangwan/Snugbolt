@@ -1,5 +1,5 @@
-//! Opt-in update check: asks GitHub for the latest release of Snugbolt and compares versions.
-//! Never downloads or installs anything by itself.
+//! Update check: asks GitHub for the latest release of Snugbolt and compares versions. Nothing is
+//! downloaded or installed unless the user presses "Update now".
 
 use serde::Serialize;
 use serde_json::Value;
@@ -10,6 +10,11 @@ pub struct UpdateInfo {
     pub latest: String,
     pub newer: bool,
     pub url: String,
+    /// The Windows installer of that release (`*-setup.exe`), if it has one.
+    pub installer: Option<String>,
+    pub installer_size: u64,
+    /// The release notes, shortened.
+    pub notes: String,
 }
 
 fn parts(v: &str) -> Vec<u64> {
@@ -31,7 +36,11 @@ pub fn is_newer(current: &str, latest: &str) -> bool {
 pub fn parse_release(current: &str, v: &Value) -> Option<UpdateInfo> {
     let tag = v.get("tag_name")?.as_str()?.to_string();
     let url = v.get("html_url").and_then(Value::as_str).unwrap_or("https://github.com/KartikLangwan/Snugbolt/releases").to_string();
-    Some(UpdateInfo { current: current.into(), newer: is_newer(current, &tag), latest: tag, url })
+    let asset = v.get("assets").and_then(Value::as_array).and_then(|a| a.iter().find(|x| x.get("name").and_then(Value::as_str).map(|n| n.to_lowercase().ends_with("-setup.exe")).unwrap_or(false)));
+    let installer = asset.and_then(|a| a.get("browser_download_url")).and_then(Value::as_str).filter(|u| u.starts_with("https://github.com/")).map(String::from);
+    let installer_size = asset.and_then(|a| a.get("size")).and_then(Value::as_u64).unwrap_or(0);
+    let notes: String = v.get("body").and_then(Value::as_str).unwrap_or("").chars().take(1500).collect();
+    Some(UpdateInfo { current: current.into(), newer: is_newer(current, &tag), latest: tag, url, installer, installer_size, notes })
 }
 
 pub fn check(current: &str) -> Result<Option<UpdateInfo>, String> {
@@ -64,5 +73,11 @@ mod tests {
         let r = parse_release("0.2.0", &json!({"tag_name": "v0.3.0", "html_url": "https://github.com/x/y/releases/v0.3.0"})).unwrap();
         assert!(r.newer && r.latest == "v0.3.0" && r.url.ends_with("v0.3.0"));
         assert!(parse_release("0.2.0", &json!({"message": "Not Found"})).is_none());
+        let r = parse_release("1.4.0", &json!({"tag_name": "v1.5.0", "body": "notes", "assets": [
+            {"name": "Snugbolt-portable.zip", "browser_download_url": "https://github.com/a/b/z.zip", "size": 1},
+            {"name": "Snugbolt_1.5.0_x64-setup.exe", "browser_download_url": "https://github.com/a/b/s.exe", "size": 9}]})).unwrap();
+        assert_eq!((r.installer.as_deref(), r.installer_size, r.notes.as_str()), (Some("https://github.com/a/b/s.exe"), 9, "notes"));
+        let evil = parse_release("1.4.0", &json!({"tag_name": "v9", "assets": [{"name": "x-setup.exe", "browser_download_url": "https://evil.example/x.exe"}]})).unwrap();
+        assert!(evil.installer.is_none(), "only GitHub download links are used");
     }
 }

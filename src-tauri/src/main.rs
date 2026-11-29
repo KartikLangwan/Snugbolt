@@ -934,6 +934,46 @@ fn net_log() -> Vec<snugbolt_runtime::netlog::NetEvent> { snugbolt_runtime::netl
 #[tauri::command]
 fn clear_net_log() { snugbolt_runtime::netlog::clear(); }
 
+/// "Update now": download the new installer from GitHub, start it, and close the app so it can replace files.
+#[tauri::command(async)]
+fn update_install(app: AppHandle, url: String, size: u64) -> Res<()> {
+    let st = app.state::<AppState>();
+    if st.portable { return Err("This is the portable version: download the new zip from the release page.".into()); }
+    if !url.starts_with("https://github.com/KartikLangwan/") || !url.to_lowercase().ends_with(".exe") { return Err("Unexpected update address.".into()); }
+    let dir = st.data_dir.join("updates");
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let dest = dir.join(url.rsplit('/').next().unwrap_or("Snugbolt-setup.exe"));
+    let never = std::sync::atomic::AtomicBool::new(false);
+    install::download_to(&url, &dest, size, &never, &mut |_, _| {})?;
+    snugbolt_runtime::applog::info(&format!("starting the update installer {}", dest.display()));
+    std::process::Command::new(&dest).spawn().map_err(|e| format!("Could not start the installer: {e}"))?;
+    if let Some(mut e) = st.engine.lock().unwrap().take() { e.stop(); }
+    app.exit(0);
+    Ok(())
+}
+
+/// Start with Windows (HKCU Run key, current user only, no admin rights). Other systems: nothing to do.
+#[tauri::command(async)]
+fn autostart_set(on: bool) -> Res<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        let exe = std::env::current_exe().map_err(err)?;
+        let mut cmd = std::process::Command::new("reg");
+        if on { cmd.args(["add", key, "/v", "Snugbolt", "/t", "REG_SZ", "/d", &format!("\"{}\" --autostart", exe.display()), "/f"]); }
+        else { cmd.args(["delete", key, "/v", "Snugbolt", "/f"]); }
+        let out = cmd.creation_flags(0x0800_0000).output().map_err(err)?;
+        if on && !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).trim().to_string()); }
+    }
+    #[cfg(not(windows))]
+    let _ = on;
+    Ok(())
+}
+
+#[tauri::command]
+fn launched_at_login() -> bool { std::env::args().any(|a| a == "--autostart") }
+
 #[tauri::command(async)]
 fn check_update() -> Res<Option<snugbolt_runtime::update::UpdateInfo>> { snugbolt_runtime::update::check(env!("CARGO_PKG_VERSION")) }
 
@@ -1091,6 +1131,10 @@ fn main() {
             install::prune_old(&data_dir.join("engine")); // engine versions that were still in use at the last update
             let store = Store::open(&data_dir.join("chats.db"))?;
             app.manage(AppState::new(store, data_dir, paths::is_portable(&exe_dir)));
+            // Started with Windows: stay out of the way (minimized) until the user opens it.
+            if std::env::args().any(|x| x == "--autostart") {
+                if let Some(w) = app.get_webview_window("main") { let _ = w.minimize(); }
+            }
             Ok(())
         })
         .on_window_event(|w, ev| {
@@ -1106,7 +1150,7 @@ fn main() {
             hardware_info, engine_status, engine_install, cancel_install,
             recommend_models, benchmark_model, self_test, list_models, import_model, delete_model, hf_search, hf_files, hf_token_status, hf_token_set, hf_token_clear, download_model, cancel_download, load_model, cancel_load, unload_model,
             list_workspaces, add_workspace, remove_workspace, workspace_dir,
-            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, cloud_list, cloud_save, cloud_set_key, cloud_clear_key, cloud_fetch_models, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, web_start, web_stop, web_status, storage_info, clear_cache, export_chats, import_chats, settings_read, settings_write, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update
+            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, cloud_list, cloud_save, cloud_set_key, cloud_clear_key, cloud_fetch_models, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, web_start, web_stop, web_status, storage_info, clear_cache, export_chats, import_chats, settings_read, settings_write, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update, update_install, autostart_set, launched_at_login
         ])
         .run(tauri::generate_context!())
         .expect("error while running Snugbolt");

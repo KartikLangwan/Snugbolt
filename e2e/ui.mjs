@@ -222,8 +222,11 @@ await p.context().grantPermissions(["clipboard-read", "clipboard-write"]).catch(
 await p.click("button:has-text('Copy diagnostics')"); await p.waitForSelector(".toast.ok");
 ok(true, "Copy diagnostics confirms with a notice");
 await p.click(".nav-item:has-text('General')");
-await p.click("button[role='switch'][aria-label='Check for updates']"); await p.waitForSelector(".update-pill", { timeout: 5000 });
-ok((await p.locator(".update-pill").innerText()).includes("v0.3.0"), "an available update shows a pill when update checks are on");
+await p.waitForSelector(".update-pill", { timeout: 5000 });
+ok((await p.locator(".update-pill").innerText()).includes("v0.3.0"), "update checks are on by default and an available update shows a pill");
+await p.click("button[role='switch'][aria-label='Check for updates']"); await p.waitForTimeout(200);
+ok(await p.locator(".update-pill").count() === 0, "turning update checks off hides the update");
+await p.click("button[role='switch'][aria-label='Check for updates']");
 await p.keyboard.press("Control+1"); await p.waitForSelector(".modeswitch");
 
 // custom instructions persist
