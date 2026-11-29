@@ -13,7 +13,8 @@ import { backend, inTauri, inWeb, type AppInfo, type Chat, type UpdateInfo } fro
 import { openExternal } from "./lib/external";
 import { Icon } from "./lib/icons";
 import { getSettings, setSetting, useSettings } from "./lib/settings";
-import type { EngineStatus, Hardware, LocalModel, Mode } from "./lib/types";
+import { getEngineState, refresh as refreshStore, useEngineStore } from "./lib/engineStore";
+import type { Hardware, LocalModel, Mode } from "./lib/types";
 import { useT } from "./lib/useT";
 import { ChatScreen } from "./views/ChatScreen";
 // Screens that are not needed at start load on first use, so the app opens faster.
@@ -22,7 +23,6 @@ const ModelsScreen = lazy(() => import("./views/ModelsScreen").then((m) => ({ de
 const SettingsScreen = lazy(() => import("./views/SettingsScreen").then((m) => ({ default: m.SettingsScreen })));
 
 type Screen = "main" | "models" | "settings" | "welcome";
-const EMPTY_ENGINE: EngineStatus = { installed: false, version: null, running: false, model: null, loading: false, load_ms: 0 };
 
 export default function App() {
   // Debug hook for the browser test of the crash screen (never active inside the desktop app).
@@ -36,8 +36,8 @@ export default function App() {
   const [chats, setChats] = useState<Chat[]>([]);
   const [active, setActive] = useState<Record<Mode, number | null>>({ chat: null, code: null });
   const [info, setInfo] = useState<AppInfo | null>(null);
-  const [engine, setEngine] = useState<EngineStatus>(EMPTY_ENGINE);
-  const [models, setModels] = useState<LocalModel[]>([]);
+  // Engine + models live in one shared store, so every screen sees installs, downloads, imports and deletes at once.
+  const { engine, models, ready: dataReady } = useEngineStore();
   const [hw, setHw] = useState<Hardware | null>(null);
   const [loadingId, setLoadingId] = useState<string | null>(null);
   const [workspaces, setWorkspaces] = useState<string[]>([]);
@@ -50,11 +50,10 @@ export default function App() {
   const loadingRef = useRef(false); // a model load is in flight (state updates are async, a ref is not)
 
   const refreshChats = useCallback(async () => setChats(await backend.listChats()), []);
-  const [dataReady, setDataReady] = useState(false);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState("general");
-  const refreshEngine = useCallback(async () => { setEngine(await backend.engineStatus()); setModels(await backend.listModels()); setDataReady(true); }, []);
+  const refreshEngine = refreshStore;
 
   useEffect(() => {
     // Older versions kept the Hugging Face token in page storage. Move it to the OS keychain once.
@@ -140,21 +139,23 @@ export default function App() {
   useEffect(() => {
     if (!dataReady || welcomeChecked.current) return;
     welcomeChecked.current = true;
-    if (!settings.welcomeDone && (!engine.installed || models.length === 0)) setScreen("welcome");
+    if (!settings.welcomeDone && (!engine.installed || models.length === 0)) {
+      setScreen("welcome");
+      setSetting("welcomeDone", true); // shown once: leaving it any way (also by clicking elsewhere) counts as done
+    }
   }, [dataReady, engine.installed, models.length, settings.welcomeDone]);
 
   /** After a download: refresh the lists and start the model with this file name. */
   const loadByName = useCallback(async (fileName: string) => {
-    const ms = await backend.listModels();
-    setModels(ms);
-    setEngine(await backend.engineStatus());
-    const m = ms.find((x) => x.id === fileName);
+    await refreshStore();
+    const m = (getEngineState().models).find((x) => x.id === fileName);
     if (!m) throw new Error("The downloaded model was not found.");
     await loadModel(m);
   }, [loadModel]);
 
-  /** "Manage models": the welcome flow if nothing is installed yet, otherwise the Models screen. */
-  const manage = useCallback(() => setScreen(!engine.installed || models.length === 0 ? "welcome" : "models"), [engine.installed, models.length]);
+  /** "Manage models": Settings > AI & Models (engine, every model on this PC, recommended models). */
+  const openSettings = useCallback((section = "general") => { setSettingsSection(section); setScreen("settings"); }, []);
+  const manage = useCallback(() => { setSettingsSection("models"); setScreen("settings"); }, []);
 
   const addFolder = useCallback(async () => {
     try {
@@ -174,7 +175,7 @@ export default function App() {
       if (k === "1") { e.preventDefault(); goMode("chat"); }
       else if (k === "2") { e.preventDefault(); if (!inWeb) goMode("code"); }
       else if (k === "3") { e.preventDefault(); if (!inWeb) setScreen("models"); }
-      else if (k === "4") { e.preventDefault(); setScreen("settings"); }
+      else if (k === "4") { e.preventDefault(); openSettings(); }
       else if (k === "n") { e.preventDefault(); newChat(); }
       else if (k === "b") { e.preventDefault(); setSetting("sidebarOpen", !getSettings().sidebarOpen); }
       else if (k === "k") { e.preventDefault(); setPaletteOpen((o) => !o); }
@@ -182,7 +183,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [goMode, newChat]);
+  }, [goMode, newChat, openSettings]);
 
   const paletteItems = useMemo<PaletteItem[]>(() => {
     const act = (id: string, label: string, icon: PaletteItem["icon"], run: () => void, hint?: string): PaletteItem => ({ id, label, icon, run, hint, group: "actions" });
@@ -191,7 +192,7 @@ export default function App() {
       act("chat", t("nav.chat"), "chat", () => goMode("chat"), "Ctrl+1"),
       act("code", t("nav.code"), "code", () => goMode("code"), "Ctrl+2"),
       act("models", t("nav.models"), "cpu", () => setScreen("models"), "Ctrl+3"),
-      act("settings", t("nav.settings"), "settings", () => { setScreen("settings"); }, "Ctrl+4"),
+      act("settings", t("nav.settings"), "settings", () => openSettings(), "Ctrl+4"),
       act("diag", t("palette.diagnostics"), "alert", () => { setSettingsSection("diagnostics"); setScreen("settings"); }),
       act("theme", t("palette.theme"), "eye", () => setSetting("theme", document.documentElement.dataset.theme === "dark" ? "light" : "dark")),
       act("sidebar", t("palette.sidebar"), "sidebar", () => setSetting("sidebarOpen", !getSettings().sidebarOpen), "Ctrl+B"),
@@ -200,7 +201,7 @@ export default function App() {
     ];
     for (const c of chats) items.push({ id: "chat-" + c.id, label: c.title, hint: c.mode === "code" ? t("nav.code") : t("nav.chat"), icon: c.mode === "code" ? "code" : "chat", group: "chats", run: () => { setMode(c.mode === "code" ? "code" : "chat"); setActive((a) => ({ ...a, [c.mode === "code" ? "code" : "chat"]: c.id })); setScreen("main"); } });
     return items;
-  }, [chats, models, mode, t, newChat, goMode, loadModel]);
+  }, [chats, models, mode, t, newChat, goMode, loadModel, openSettings]);
 
   const activeId = active[mode];
 
@@ -224,7 +225,7 @@ export default function App() {
             await refreshChats();
           }}
           onRename={async (id, ti) => { try { await backend.renameChat(id, ti); } catch (e) { toast.error(String(e)); } await refreshChats(); }}
-          onSettings={() => setScreen("settings")} onModels={() => setScreen("models")} web={inWeb}
+          onSettings={() => openSettings()} onModels={() => setScreen("models")} web={inWeb}
           onCollapse={() => setSetting("sidebarOpen", false)}
           update={update && settings.updateCheck ? { version: update.latest, onOpen: () => void openExternal(update.url) } : null}
         />
@@ -255,7 +256,7 @@ export default function App() {
         // Settings open as their own full window: only settings, with room to read them.
         <div className="settings-overlay" role="dialog" aria-modal="true" aria-label={t("settings.title")}>
           <Suspense fallback={<div className="screen-loading"><span className="spin" /></div>}>
-            <SettingsScreen info={info} hw={hw} initialSection={settingsSection} onModels={() => setScreen("models")} onBack={() => setScreen("main")} onCleared={async () => { setActive({ chat: null, code: null }); setFresh((f) => ({ chat: f.chat + 1, code: f.code + 1 })); await refreshChats(); }} />
+            <SettingsScreen info={info} hw={hw} initialSection={settingsSection} onModels={() => setScreen("models")} loadingId={loadingId} onLoad={(m) => void loadModel(m)} onUnload={() => void unload()} onLoadByName={loadByName} onBack={() => setScreen("main")} onCleared={async () => { setActive({ chat: null, code: null }); setFresh((f) => ({ chat: f.chat + 1, code: f.code + 1 })); await refreshChats(); }} />
           </Suspense>
         </div>
       )}

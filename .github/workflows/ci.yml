@@ -31,3 +31,5 @@ jobs:
           npx vite preview --port 4173 &
           sleep 3
           node e2e/ui.mjs
+          node e2e/welcome.mjs
+          node e2e/engine.mjs

@@ -6,6 +6,8 @@ import type { EngineStatus, Hardware, LocalModel } from "../lib/types";
 import { useT } from "../lib/useT";
 import type { Key } from "../i18n";
 import { Popover } from "./Popover";
+import { InstallInline, installText } from "./EngineInstall";
+import { isInstalling, useEngineStore } from "../lib/engineStore";
 import { grade, scoreFor } from "../lib/toolTest";
 import { useSettings } from "../lib/settings";
 
@@ -68,7 +70,8 @@ export function ModelPicker({ engine, models, hw, loadingId, onLoad, onUnload, o
   const usingCloud = activeCloud.includes("|");
   const activeInfo = usingCloud ? cloud.find((c) => activeCloud.startsWith(c.provider.id + "|")) : undefined;
   const remoteBadge = activeInfo?.lan ? t("badge.lan") : t("badge.cloud");
-  const label = loadingId ? t("picker.loading") : usingCloud ? activeCloud.slice(activeCloud.indexOf("|") + 1) : engine.model ? prettyModel(engine.model) : t("picker.noModel");
+  const es = useEngineStore();
+  const label = isInstalling(es) ? installText(t, es.install) : loadingId ? t("picker.loading") : usingCloud ? activeCloud.slice(activeCloud.indexOf("|") + 1) : engine.model ? prettyModel(engine.model) : t("picker.noModel");
   return (
     <Popover up align="right" width={340} trigger={({ open, toggle }) => (
       <button className={"chip model-chip" + (open ? " open" : "")} onClick={toggle} aria-haspopup="listbox">
@@ -79,13 +82,13 @@ export function ModelPicker({ engine, models, hw, loadingId, onLoad, onUnload, o
     )}>
       {(close) => (
         <div className="menu" role="listbox">
-          {!engine.installed && <button className="menu-item" onClick={() => { close(); onManage(); }}><Icon name="download" size={16} /><span>{t("picker.installEngine")}</span></button>}
+          {!engine.installed && <div className="menu-note"><InstallInline className="btn-primary sm" /></div>}
           {engine.installed && models.length === 0 && <div className="menu-note">{t("picker.empty")}</div>}
           {models.map((m) => {
             const active = !usingCloud && engine.running && engine.model === m.id;
             const f = fits[m.id] ? fitUi(fits[m.id], (hw?.vram_mb ?? 0) > 0) : null;
             return (
-              <button key={m.id} role="option" aria-selected={active} className={"menu-item" + (active ? " active" : "")} disabled={!engine.installed || loadingId !== null} onClick={() => { close(); if (!active) onLoad(m); }}>
+              <button key={m.path} role="option" aria-selected={active} className={"menu-item" + (active ? " active" : "")} disabled={!engine.installed || loadingId !== null} onClick={() => { close(); if (!active) onLoad(m); }}>
                 <div className="mi-main"><div className="mi-title" title={m.id}>{prettyModel(m.id)}{m.vision && <span className="vis-mark" title={t("model.vision")} aria-label={t("model.vision")}><Icon name="eye" size={13} /></span>}</div><div className="mi-sub">{fmtBytes(m.size_bytes)}{active && engine.load_ms > 0 ? ` · ${t("picker.loaded", { ms: engine.load_ms })}` : ""}</div></div>
                 <ToolBadge id={m.id} />
                 {f && <span className={"pill " + f.cls}>{t(f.key)}</span>}

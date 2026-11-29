@@ -31,8 +31,7 @@ ok((await p.locator(".welcome").count()) === 0, "the welcome screen is not shown
 const p2 = await b.newPage({ viewport: { width: 1360, height: 840 } });
 await p2.goto(URL + "/?fresh=1"); await p2.waitForSelector(".welcome"); await p2.click("text=Skip for now"); await p2.waitForSelector(".modeswitch");
 ok(await p2.locator(".setup").count() === 1, "skipping leaves a clear 'Set up' card in the chat");
-await p2.click(".setup .btn-primary"); await p2.waitForSelector(".welcome");
-ok(true, "the Set up button brings the welcome screen back");
+ok((await p2.locator(".setup .btn-primary").innerText()).includes("Install engine"), "the setup card's button installs the engine (it does not open a model catalog)");
 
 const p3 = await b.newPage({ viewport: { width: 1000, height: 700 } });
 await p3.goto(URL + "/?crash=1"); await p3.waitForSelector(".crash");

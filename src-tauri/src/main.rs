@@ -88,7 +88,7 @@ fn hardware_info(st: tauri::State<AppState>) -> Hardware {
 }
 
 #[derive(Serialize)]
-struct EngineStatus { installed: bool, version: Option<String>, running: bool, model: Option<String>, loading: bool, load_ms: u128, ctx: u32 }
+struct EngineStatus { installed: bool, version: Option<String>, running: bool, model: Option<String>, loading: bool, load_ms: u128, ctx: u32, installing: bool, broken: bool }
 
 #[tauri::command(async)]
 fn engine_status(st: tauri::State<AppState>) -> EngineStatus {
@@ -103,6 +103,8 @@ fn engine_status(st: tauri::State<AppState>) -> EngineStatus {
         load_ms: g.as_ref().map(|e| e.load_ms).unwrap_or(0),
         // The window the engine really has (it may be smaller than asked when memory is tight).
         ctx: g.as_ref().map(|e| e.n_ctx).filter(|n| *n > 0).unwrap_or_else(|| st.opts.lock().unwrap().ctx),
+        installing: st.installing.load(Ordering::Relaxed),
+        broken: st.find_binary().is_none() && install::is_broken(&st.data_dir.join("engine")),
     }
 }
 
@@ -122,25 +124,39 @@ fn engine_install(st: tauri::State<AppState>, backend: String, on_event: Channel
     say("check", 0, 0);
     snugbolt_runtime::applog::info(&format!("engine install: backend {chosen:?} (GPU: {})", hw.gpu_name.as_deref().unwrap_or("none detected")));
     let (tag, main, rt, chosen) = install::find_build(chosen).map_err(|e| { snugbolt_runtime::applog::error(&format!("engine install: {e}")); e })?;
+    if st.install_cancel.load(Ordering::Relaxed) { return Err("cancelled".into()); }
     snugbolt_runtime::applog::info(&format!("engine install: using {tag} ({chosen:?}): {}", main.name));
     let dest = st.data_dir.join("engine").join(format!("{tag}-{chosen:?}").to_lowercase());
     let tmp = st.data_dir.join("engine").join("download");
     std::fs::create_dir_all(&tmp).map_err(err)?;
+    // The running engine holds its files open (Windows): stop it before anything is replaced.
+    if st.busy.load(Ordering::SeqCst) { return Err("An answer is being written. Press Stop first, then install the engine.".into()); }
+    if st.loading.load(Ordering::SeqCst) { return Err("A model is loading. Wait for it (or cancel it), then install the engine.".into()); }
+    if let Some(mut e) = st.engine.lock().unwrap().take() { e.stop(); }
     let _ = std::fs::remove_dir_all(&dest); // a half-unpacked earlier try must not mix with this one
-    for (label, asset) in std::iter::once(("engine", main)).chain(rt.into_iter().map(|a| ("runtime", a))) {
+    // One progress bar over all files: the engine zip and (for CUDA) the runtime zip.
+    let files: Vec<(&str, install::Asset)> = std::iter::once(("engine", main)).chain(rt.into_iter().map(|a| ("runtime", a))).collect();
+    let grand: u64 = files.iter().map(|(_, a)| a.size).sum();
+    let mut before = 0u64;
+    for (label, asset) in files {
         snugbolt_runtime::applog::info(&format!("engine install: downloading {}", asset.name));
         let zip = tmp.join(&asset.name);
-        install::download_to(&asset.url, &zip, asset.size, &st.install_cancel, &mut |d, t| say(label, d, t)).map_err(|e| {
+        let size = asset.size;
+        install::download_to(&asset.url, &zip, asset.size, &st.install_cancel, &mut |d, t| {
+            // Sizes are unknown (0) when GitHub's API was not reachable: then each file reports its own progress.
+            if grand > 0 { say(label, (before + d).min(grand), grand) } else { say(label, d, t) }
+        }).map_err(|e| {
             if e != "cancelled" { snugbolt_runtime::applog::error(&format!("engine install: {} failed: {e}", asset.name)); }
-            if e == "cancelled" { e } else if chosen == install::Backend::Cuda { format!("{e}. If this keeps failing, choose \"Vulkan\" or \"CPU\" in Models > Engine and try again.") } else { e }
+            if e == "cancelled" { e } else if chosen == install::Backend::Cuda { format!("{e}. If this keeps failing, choose \"Vulkan\" or \"CPU\" in Settings > AI & Models and try again.") } else { e }
         })?;
-        say("unpack", 0, 0);
+        before += size;
+        say("unpack", before.min(grand.max(1)), grand.max(1));
         install::unzip(&zip, &dest).map_err(|e| { snugbolt_runtime::applog::error(&format!("engine install: unpacking {} failed: {e}", asset.name)); format!("Could not unpack {}: {e}", asset.name) })?;
         let _ = std::fs::remove_file(&zip);
     }
     if install::find_server_binary(&dest).is_none() {
         snugbolt_runtime::applog::error("engine install: no llama-server in the downloaded files");
-        return Err("The downloaded engine has no llama-server program. Try another engine type in Models > Engine.".into());
+        return Err("The downloaded engine has no llama-server program. Try another engine type in Settings > AI & Models.".into());
     }
     std::fs::write(st.data_dir.join("engine").join("version.txt"), format!("{tag} ({chosen:?})")).map_err(err)?;
     // The new folder becomes current only now that it is complete; then old versions are deleted.
@@ -152,6 +168,18 @@ fn engine_install(st: tauri::State<AppState>, backend: String, on_event: Channel
 
 #[tauri::command]
 fn cancel_install(st: tauri::State<AppState>) { st.install_cancel.store(true, Ordering::Relaxed); }
+
+/// Remove the downloaded engine (models and chats are not touched).
+#[tauri::command(async)]
+fn engine_uninstall(st: tauri::State<AppState>) -> Res<()> {
+    if st.installing.load(Ordering::SeqCst) { return Err("The engine is being installed. Cancel that first.".into()); }
+    if st.busy.load(Ordering::SeqCst) { return Err("An answer is being written. Press Stop first.".into()); }
+    if let Some(mut e) = st.engine.lock().unwrap().take() { e.stop(); }
+    let dir = st.data_dir.join("engine");
+    if dir.exists() { std::fs::remove_dir_all(&dir).map_err(|e| format!("Could not remove the engine files (is something using them?): {e}"))?; }
+    snugbolt_runtime::applog::info("engine uninstalled");
+    Ok(())
+}
 
 // ---------- local models ----------
 #[derive(Serialize)]
@@ -198,7 +226,26 @@ fn delete_model(st: tauri::State<AppState>, path: String) -> Res<()> {
         return st.save_external_models(&ext); // imported files are only un-listed, never deleted
     }
     if p.parent() != Some(st.models_dir().as_path()) { return Err("That file is not in the Snugbolt models folder.".into()); }
+    if let Some(mm) = snugbolt_runtime::engine::mmproj_for(&p) { let _ = std::fs::remove_file(mm); } // its picture add-on goes too
     std::fs::remove_file(p).map_err(err)
+}
+
+/// "Show in folder": opens the file manager at a model file. Only files the app lists are accepted.
+#[tauri::command(async)]
+fn reveal_model(st: tauri::State<AppState>, path: String) -> Res<()> {
+    let p = PathBuf::from(&path);
+    let known = st.external_models().contains(&path) || p.parent() == Some(st.models_dir().as_path());
+    if !known || !p.exists() { return Err("That model file was not found.".into()); }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", p.display())).spawn().map_err(err)?;
+    }
+    #[cfg(target_os = "macos")]
+    { std::process::Command::new("open").arg("-R").arg(&p).spawn().map_err(err)?; }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    { std::process::Command::new("xdg-open").arg(p.parent().unwrap_or(&p)).spawn().map_err(err)?; }
+    Ok(())
 }
 
 // ---------- Hugging Face token (OS keychain only, never returned to the page) ----------
@@ -1181,7 +1228,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             app_info, list_chats, create_chat, rename_chat, delete_chat, pin_chat, search_chats, list_messages, clear_all_data, system_prompt, model_fit,
-            hardware_info, engine_status, engine_install, cancel_install,
+            hardware_info, engine_status, engine_install, cancel_install, engine_uninstall, reveal_model,
             recommend_models, benchmark_model, self_test, list_models, import_model, delete_model, hf_search, hf_files, hf_token_status, hf_token_set, hf_token_clear, download_model, cancel_download, load_model, cancel_load, unload_model,
             list_workspaces, add_workspace, remove_workspace, workspace_dir,
             approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, cloud_list, cloud_save, cloud_set_key, cloud_clear_key, cloud_fetch_models, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, web_start, web_stop, web_status, storage_info, clear_cache, export_chats, import_chats, settings_read, settings_write, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update, update_install, autostart_set, launched_at_login

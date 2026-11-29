@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { backend } from "../lib/backend";
 import { Icon } from "../lib/icons";
-import { downloadIds, fmtSize, runSetup, type SetupProgress, type SetupStage } from "../lib/setup";
-import { cleanError } from "../lib/toast";
+import { downloadIds, fmtSize, runSetup, savedName, type SetupProgress, type SetupStage } from "../lib/setup";
+import { downloadModel, getEngineState, installEngine, refresh, useEngineStore } from "../lib/engineStore";
+import { cleanError, toast } from "../lib/toast";
 import type { RecommendResult, RecPick } from "../lib/types";
 import { useT } from "../lib/useT";
 import { fitUi } from "./ModelPicker";
@@ -30,6 +31,10 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact 
   const [more, setMore] = useState(false);
   const [noVision, setNoVision] = useState<Set<string>>(new Set());
   const cancelled = useRef(false);
+  const es = useEngineStore();
+  // After the user left this screen, the setup still finishes in the background but must not pull them back.
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
   const load = useCallback(() => {
     setLoading(true); setError("");
@@ -43,18 +48,19 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact 
     setRunning(pick); setFailed(""); setProgress({ stage: engineInstalled ? "model" : "engine", done: 0, total: 0 });
     try {
       await runSetup(pick, engineInstalled, {
-        engineInstall: (on) => backend.engineInstall("auto", on),
-        downloadModel: (repo, file, on, saveAs) => backend.downloadModel(repo, file, on, saveAs),
+        engineInstalled: async () => { await refresh(); return getEngineState().engine.installed; },
+        engineInstall: async (on) => { if (!(await installEngine("auto", on))) throw new Error(getEngineState().installError || t("install.failed")); },
+        downloadModel: (repo, file, on, saveAs) => downloadModel(repo, file, saveAs, on),
         loadModel: onLoadModel,
         cancelled: () => cancelled.current,
       }, setProgress);
-      setRunning(null);
-      onFinished();
+      if (alive.current) { setRunning(null); onFinished(); }
     } catch (e) {
       if (!cancelled.current) setFailed(cleanError(e));
       else setRunning(null);
     }
   };
+  const use = async (p: RecPick) => { try { await onLoadModel(savedName(p)); onFinished(); } catch (e) { toast.error(cleanError(e)); } };
   const cancel = () => { cancelled.current = true; void backend.cancelInstall(); if (running) for (const id of downloadIds(running)) void backend.cancelDownload(id); void backend.cancelLoad(); setRunning(null); };
 
   if (running) {
@@ -110,15 +116,19 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact 
     const withVision = !!p.mmproj && !noVision.has(p.repo);
     const size = p.size_bytes + (withVision ? p.mmproj!.size : 0);
     const tag = isDefault ? t("rec.badge") : null;
+    const onPc = es.models.find((m) => m.id === savedName(p));
+    const installed = !!onPc && (!withVision || !!onPc.vision); // already downloaded (with its picture add-on if wanted)
     return (
       <div key={p.repo} className={"rec-card" + (isDefault ? " best" : "")}>
         <div className="rc-top"><span className="rc-role">{tiers.has(p) ? t(tiers.get(p)!) : t(`rec.role.${p.role}` as Key)}</span>{tag && <span className={"pill " + (isDefault ? "blue" : "")}><Icon name="bolt" size={12} />{tag}</span>}</div>
         <div className="rc-name">{p.label}</div>
         <div className="muted rc-note">{p.note}</div>
-        <div className="rc-meta"><span className={"pill " + f.cls}>{t(f.key)}</span>{p.role === "uncensored" && <span className="pill unc">{t("model.uncensored")}</span>}{p.moe && <span className="pill moe" title={t("rec.moe.help", { active: p.active_b, total: p.total_b })}>MoE</span>}<span className="muted">{t("rec.size", { size: fmtSize(size) })}</span></div>
+        <div className="rc-meta">{installed && <span className="pill ok"><Icon name="check" size={12} />{t("rec.installed")}</span>}<span className={"pill " + f.cls}>{t(f.key)}</span>{p.role === "uncensored" && <span className="pill unc">{t("model.uncensored")}</span>}{p.moe && <span className="pill moe" title={t("rec.moe.help", { active: p.active_b, total: p.total_b })}>MoE</span>}<span className="muted">{t("rec.size", { size: fmtSize(size) })}</span></div>
         <div className="rc-speed muted">{p.est_tps != null ? t("rec.speed.cpu", { n: Math.max(1, Math.round(p.est_tps)) }) : p.fit === "too_big" ? t("rec.speed.none") : t("rec.speed.gpu")}</div>
         {p.mmproj && <label className="rc-vision"><input type="checkbox" checked={withVision} onChange={() => toggleVision(p.repo)} /> {t("rec.vision", { size: fmtSize(p.mmproj.size) })}</label>}
-        <button className={isDefault || big ? "btn-primary" : "btn"} onClick={() => void start(p)} disabled={p.fit === "too_big"}><Icon name="download" size={15} />{isDefault ? t("rec.start") : t("rec.download")}</button>
+        {installed
+          ? <button className="btn-primary" onClick={() => void use(p)}><Icon name="bolt" size={15} />{t("rec.use")}</button>
+          : <button className={isDefault || big ? "btn-primary" : "btn"} onClick={() => void start(p)} disabled={p.fit === "too_big"}><Icon name="download" size={15} />{isDefault ? t("rec.start") : t("rec.download")}</button>}
       </div>
     );
   };

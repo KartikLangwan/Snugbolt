@@ -220,7 +220,7 @@ pub fn download_to(url: &str, dest: &Path, expected: u64, cancel: &AtomicBool, o
 
 fn download_once(url: &str, part: &Path, expected: u64, cancel: &AtomicBool, on_progress: &mut dyn FnMut(u64, u64)) -> Result<(), String> {
     let have = fs::metadata(part).map(|m| m.len()).unwrap_or(0);
-    let agent = if crate::is_local_url(url) { crate::http_local() } else { crate::http() };
+    let agent = if crate::is_local_url(url) { crate::http_local() } else { crate::http_download() };
     let mut req = agent.get(url);
     if have > 0 {
         req = req.set("Range", &format!("bytes={have}-"));
@@ -280,9 +280,15 @@ pub fn unzip(zip_path: &Path, dest: &Path) -> Result<usize, String> {
 /// The engine folder named in `current.txt` wins; older installs without that file fall back to a search.
 pub fn find_server_binary(dir: &Path) -> Option<PathBuf> {
     if let Some(cur) = fs::read_to_string(dir.join(CURRENT_FILE)).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && !s.contains(['/', '\\', '.'])) {
-        return search_server_binary(&dir.join(cur));
+        if let Some(f) = search_server_binary(&dir.join(cur)) { return Some(f); }
+        // The folder named in current.txt lost its program (antivirus, manual delete): use any other complete install.
     }
     search_server_binary(dir)
+}
+
+/// True when an install was made earlier (version.txt or current.txt exists) but no `llama-server` can be found now.
+pub fn is_broken(dir: &Path) -> bool {
+    (dir.join("version.txt").exists() || dir.join(CURRENT_FILE).exists()) && find_server_binary(dir).is_none()
 }
 
 pub const CURRENT_FILE: &str = "current.txt";
@@ -424,6 +430,22 @@ mod tests {
         assert_eq!(find_server_binary(d.path()).unwrap(), d.path().join("b200-cuda").join(exe));
         assert!(!d.path().join("b100-cuda").exists());
         assert!(!d.path().join("download").exists());
+    }
+
+    #[test]
+    fn a_missing_current_folder_falls_back_to_any_complete_install() {
+        let d = tempfile::tempdir().unwrap();
+        let exe = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+        fs::create_dir_all(d.path().join("b1-cpu")).unwrap();
+        fs::write(d.path().join("b1-cpu").join(exe), "x").unwrap();
+        fs::create_dir_all(d.path().join("b2-cuda")).unwrap(); // current, but its program is gone
+        fs::write(d.path().join(CURRENT_FILE), "b2-cuda").unwrap();
+        assert_eq!(find_server_binary(d.path()).unwrap(), d.path().join("b1-cpu").join(exe));
+        assert!(!is_broken(d.path()));
+        fs::remove_dir_all(d.path().join("b1-cpu")).unwrap();
+        assert!(find_server_binary(d.path()).is_none());
+        assert!(is_broken(d.path()), "an install was made but its program is gone");
+        assert!(!is_broken(&d.path().join("never-installed")));
     }
 
     fn a(n: &str) -> Asset {

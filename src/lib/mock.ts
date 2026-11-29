@@ -62,7 +62,8 @@ export const mock = {
   async clearAll() { db.chats = []; db.messages = []; },
   async hardware(): Promise<Hardware> { return { cpu_name: "Demo CPU", cpu_threads: 12, ram_mb: 16384, gpu_name: "Demo GPU 6 GB", vram_mb: 6144 }; },
   async engineStatus(): Promise<EngineStatus> { return { installed: engineInstalled, version: "b-demo (Cuda)", running: loaded !== null, model: loaded, loading: false, load_ms: 640 }; },
-  async engineInstall(on: (e: InstallEvent) => void) { for (let i = 0; i <= 10; i++) { on({ stage: "engine", done: i * 10, total: 100 }); await sleep(40); } engineInstalled = true; on({ stage: "done", done: 1, total: 1 }); return "b-demo"; },
+  async engineInstall(on: (e: InstallEvent) => void) { on({ stage: "check", done: 0, total: 0 }); await sleep(200); for (let i = 0; i <= 10; i++) { on({ stage: i < 8 ? "engine" : "runtime", done: i * 10, total: 100 }); await sleep(120); } engineInstalled = true; on({ stage: "done", done: 1, total: 1 }); return "b-demo"; },
+  async engineUninstall() { engineInstalled = false; loaded = null; },
   async listModels(): Promise<LocalModel[]> { return models; },
   async importModel(path: string) { models = [...models, { id: path.split("/").pop() || path, path, size_bytes: 1 * GB, external: true }]; },
   async deleteModel(path: string) { models = models.filter((m) => m.path !== path); if (loaded && path.endsWith(loaded)) loaded = null; },
@@ -79,9 +80,13 @@ export const mock = {
   async downloadModel(repo: string, file: string, on: (e: DownloadEvent) => void, saveAs?: string) {
     const id = `${repo}/${saveAs ?? file}`;
     for (let i = 0; i <= 10; i++) { on({ id, done: i * 250_000_000, total: 2_500_000_000, state: "running" }); await sleep(60); }
-    if (!(saveAs ?? file).toLowerCase().endsWith(".mmproj.gguf")) models = [...models, { id: file, path: `/models/${file}`, size_bytes: 2.5 * GB, external: false }];
+    const name = saveAs ?? file; // the real app saves under this name too
+    if (name.toLowerCase().endsWith(".mmproj.gguf")) {
+      const main = name.replace(/\.mmproj\.gguf$/i, ".gguf"); // the picture add-on belongs to the model with the same name
+      models = models.map((m) => (m.id === main ? { ...m, vision: true } : m));
+    } else if (!models.some((m) => m.id === name)) models = [...models, { id: name, path: `/models/${name}`, size_bytes: 2.5 * GB, external: false }];
     on({ id, done: 1, total: 1, state: "done" });
-    return `/models/${file}`;
+    return `/models/${name}`;
   },
   async cancelDownload(_id: string) {},
   async loadModel(path: string) { await sleep(500); loaded = path.split("/").pop() || path; return 640; },

@@ -24,6 +24,14 @@ describe("one-click setup", () => {
     await runSetup(pick(), true, fakeApi(log), () => {});
     expect(log[0]).toBe("dl:Qwen3-4B-Q4_K_M.gguf");
   });
+  it("does not install the engine again when it turned out to be installed already", async () => {
+    const log: string[] = [];
+    await runSetup(pick(), false, { ...fakeApi(log), engineInstalled: async () => true }, () => {});
+    expect(log).toEqual(["dl:Qwen3-4B-Q4_K_M.gguf", "load:Qwen3-4B-Q4_K_M.gguf"]);
+    const log2: string[] = [];
+    await runSetup(pick(), false, { ...fakeApi(log2), engineInstalled: async () => false }, () => {});
+    expect(log2[0]).toBe("engine");
+  });
   it("downloads the vision add-on next to the model under a matching name", async () => {
     const log: string[] = [];
     await runSetup(pick({ file: "gemma-3-4b-it-Q4_K_M.gguf", mmproj: { name: "mmproj-model-f16.gguf", size: 851_000_000 } }), true, fakeApi(log), () => {});

@@ -126,6 +126,8 @@ export const backend = {
   engineInstall: (backendName: string, on: (e: InstallEvent) => void): Promise<string> =>
     live ? invoke("engine_install", { backend: backendName, onEvent: chan(on) }) : mock.engineInstall(on),
   cancelInstall: (): Promise<void> => (live ? invoke("cancel_install") : Promise.resolve()),
+  engineUninstall: (): Promise<void> => (live ? invoke("engine_uninstall") : mock.engineUninstall()),
+  revealModel: (path: string): Promise<void> => (live ? invoke("reveal_model", { path }) : Promise.resolve()),
 
   listModels: (): Promise<LocalModel[]> => (live ? invoke("list_models") : mock.listModels()),
   importModel: (path: string): Promise<void> => (live ? invoke("import_model", { path }) : mock.importModel(path)),
@@ -249,7 +251,8 @@ export const backend = {
     return typeof r === "string" ? r : null;
   },
   async pickGguf(): Promise<string | null> {
-    if (!inTauri) return null;
+    // Browser preview only (never in the desktop app): the browser tests choose the file through this hook.
+    if (!inTauri) return (window as unknown as { __pickGguf?: string }).__pickGguf ?? null;
     const { open } = await import("@tauri-apps/plugin-dialog");
     const r = await open({ multiple: false, filters: [{ name: "GGUF model", extensions: ["gguf"] }] });
     return typeof r === "string" ? r : null;

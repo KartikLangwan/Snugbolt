@@ -149,6 +149,26 @@ pub struct Progress {
 /// Download `repo/file` into `dir`, resuming from a `.part` file. Calls `on_progress` about 4x/second.
 /// Returns the final path. Honors `cancel` (keeps the `.part` file so it can be resumed later).
 pub fn download(repo: &str, file: &str, save_as: Option<&str>, dir: &Path, token: Option<&str>, cancel: &AtomicBool, on_progress: &mut dyn FnMut(Progress)) -> Result<PathBuf, String> {
+    // A stalled or dropped connection continues from the `.part` file (up to 4 tries); other errors stop at once.
+    let mut last = String::new();
+    for attempt in 0..4u64 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_secs(2 * attempt));
+            if cancel.load(Ordering::Relaxed) { return Err("cancelled".into()); }
+        }
+        match download_once(repo, file, save_as, dir, token, cancel, on_progress) {
+            Ok(p) => return Ok(p),
+            Err(e) if e.starts_with("connection lost") || e.starts_with("download ended early") || e.starts_with("download failed: ") && !e.contains("HTTP ") => {
+                crate::applog::log("WARN", &format!("model download try {}: {e}", attempt + 1));
+                last = e;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(format!("{last} (tried 4 times; press Download again to continue where it stopped)"))
+}
+
+fn download_once(repo: &str, file: &str, save_as: Option<&str>, dir: &Path, token: Option<&str>, cancel: &AtomicBool, on_progress: &mut dyn FnMut(Progress)) -> Result<PathBuf, String> {
     let local = save_as.unwrap_or(file);
     if !valid_repo(repo) || !safe_file_name(file) || !safe_file_name(local) {
         return Err("invalid model or file name".into());
@@ -164,7 +184,7 @@ pub fn download(repo: &str, file: &str, save_as: Option<&str>, dir: &Path, token
     let have = part.metadata().map(|m| m.len()).unwrap_or(0);
     let url = format!("https://huggingface.co/{repo}/resolve/main/{}", url_encode(file));
     crate::netlog::record("Model download", &url);
-    let mut req = crate::http().get(&url);
+    let mut req = crate::http_download().get(&url);
     if let Some(t) = token.filter(|t| !t.is_empty()) {
         req = req.set("Authorization", &format!("Bearer {t}"));
     }

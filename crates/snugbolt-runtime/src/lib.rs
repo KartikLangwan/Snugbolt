@@ -31,6 +31,17 @@ pub(crate) fn http() -> ureq::Agent {
         .build()
 }
 
+/// For big file downloads (engine, models): a connection that sends nothing for 30 seconds is dropped, so a
+/// stalled download fails (and is retried or resumed) instead of showing "installing" for minutes.
+pub(crate) fn http_download() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .try_proxy_from_env(true)
+        .timeout_connect(std::time::Duration::from_secs(10))
+        .timeout_read(std::time::Duration::from_secs(30))
+        .user_agent("Snugbolt/0.1 (+https://github.com/KartikLangwan/snugbolt)")
+        .build()
+}
+
 /// For the local engine on 127.0.0.1: never goes through a proxy, whatever the environment says.
 pub(crate) fn http_local() -> ureq::Agent {
     ureq::AgentBuilder::new().timeout_connect(std::time::Duration::from_secs(5)).build()

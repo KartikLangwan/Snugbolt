@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Recommended } from "../components/Recommended";
 import { Icon } from "../lib/icons";
 import { backend } from "../lib/backend";
+import { getEngineState, installEngine, isInstalling, refresh, useEngineStore } from "../lib/engineStore";
+import { installText } from "../components/EngineInstall";
 import { setSetting } from "../lib/settings";
 import { toast, cleanError } from "../lib/toast";
 import type { EngineStatus, Hardware } from "../lib/types";
@@ -18,16 +20,23 @@ interface Props {
 export function Welcome({ hw, engine, onLoadModel, onDone, onImported }: Props) {
   const t = useT();
   const finish = () => { setSetting("welcomeDone", true); onDone(); };
-  const [own, setOwn] = useState<string | null>(null); // progress text while the engine installs
+  const [own, setOwn] = useState<string | null>(null); // text while "I have my own model" works
+  const es = useEngineStore();
+  const installing = isInstalling(es);
+  const status = installing ? installText(t, es.install) : own;
+  /** Install the engine through the shared store (progress is the same on every screen). Throws if it did not work. */
+  const ensureEngine = async () => {
+    await refresh();
+    if (getEngineState().engine.installed) return;
+    if (!(await installEngine("auto"))) throw new Error(getEngineState().installError || t("install.failed"));
+  };
   // "I have my own model": install only the engine (if needed), then add the user's .gguf and start it.
   const importOwn = async () => {
     try {
       const f = await backend.pickGguf();
       if (!f) return;
-      if (!engine.installed) {
-        setOwn(t("welcome.own.engine"));
-        await backend.engineInstall("auto", (e) => setOwn(`${t("welcome.own.engine")} ${e.total > 1 ? Math.round((e.done / e.total) * 100) + "%" : ""}`));
-      }
+      setOwn(t("welcome.own.engine"));
+      await ensureEngine();
       setOwn(t("welcome.own.adding"));
       await backend.importModel(f);
       await onImported();
@@ -39,7 +48,7 @@ export function Welcome({ hw, engine, onLoadModel, onDone, onImported }: Props) 
   const engineOnly = async () => {
     try {
       setOwn(t("welcome.own.engine"));
-      await backend.engineInstall("auto", (e) => setOwn(`${t("welcome.own.engine")} ${e.total > 1 ? Math.round((e.done / e.total) * 100) + "%" : ""}`));
+      await ensureEngine();
       await onImported();
       toast.ok(t("setup.done"));
       setOwn(null);
@@ -55,12 +64,12 @@ export function Welcome({ hw, engine, onLoadModel, onDone, onImported }: Props) 
         <h3>{t("welcome.recommended")}</h3>
         <Recommended engineInstalled={engine.installed} onLoadModel={onLoadModel} onFinished={finish} />
         <div className="welcome-own">
-          <button className="btn-primary big" disabled={own !== null} onClick={() => void importOwn()}>
-            {own !== null ? <><span className="spin" />{own}</> : <><Icon name="folder" size={18} />{t("welcome.import")}</>}
+          <button className="btn-primary big" disabled={status !== null} onClick={() => void importOwn()}>
+            {status !== null ? <><span className="spin" />{status}</> : <><Icon name="folder" size={18} />{t("welcome.import")}</>}
           </button>
           <div className="welcome-foot">
-            {!engine.installed && <button className="link-btn" disabled={own !== null} onClick={() => void engineOnly()}>{t("welcome.engineOnly")}</button>}
-            <button className="link-btn" disabled={own !== null} onClick={finish}>{t("welcome.skip")}</button>
+            {!engine.installed && <button className="link-btn" disabled={status !== null} onClick={() => void engineOnly()}>{t("welcome.engineOnly")}</button>}
+            <button className="link-btn" disabled={status !== null} onClick={finish}>{t("welcome.skip")}</button>
           </div>
         </div>
       </div>

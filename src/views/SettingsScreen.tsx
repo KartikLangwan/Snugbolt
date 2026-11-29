@@ -3,10 +3,14 @@ import { useEffect } from "react";
 import { backend, inWeb, type AppInfo, type NetEvent, type StorageItem, type WebStatus } from "../lib/backend";
 import { openExternal } from "../lib/external";
 import { fmtBytes } from "../components/ModelPicker";
+import { EngineCard } from "../components/EngineInstall";
+import { ModelList } from "../components/ModelList";
+import { Recommended } from "../components/Recommended";
+import { refresh as refreshStore, useEngineStore } from "../lib/engineStore";
 import { Icon, type IconName } from "../lib/icons";
 import { LANGUAGES, type Key, type Lang } from "../i18n";
 import { DEFAULTS, setSetting, useSettings, type Settings, type Theme } from "../lib/settings";
-import type { EngineStatus, Hardware, LocalModel } from "../lib/types";
+import type { Hardware, LocalModel } from "../lib/types";
 import { ACCENTS } from "../lib/appearance";
 import { CloudEditor } from "./CloudEditor";
 import { McpEditor } from "./McpEditor";
@@ -129,48 +133,23 @@ function MemoryEditor() {
   );
 }
 
-/** AI & Models: the engine, your models (import, library) and the Hugging Face token, all in one place. */
-function EnginePane({ onModels }: { onModels: () => void }) {
+interface ModelHandlers { loadingId: string | null; onLoad: (m: LocalModel) => void; onUnload: () => Promise<void> | void; onLoadByName: (fileName: string) => Promise<void>; onModels: () => void }
+
+/** AI & Models: the engine, every model on this PC (downloaded and imported), recommended models and the Hugging Face token. */
+function EnginePane(p: ModelHandlers) {
   const t = useT();
-  const [eng, setEng] = useState<EngineStatus | null>(null);
-  const [models, setModels] = useState<LocalModel[]>([]);
-  const [choice, setChoice] = useState("auto");
-  const [prog, setProg] = useState<string | null>(null);
-  const [err, setErr] = useState("");
-  const load = () => { void backend.engineStatus().then(setEng).catch(() => {}); void backend.listModels().then(setModels).catch(() => {}); };
-  useEffect(load, []);
-  const install = async () => {
-    setErr(""); setProg(t("models.installing"));
-    try {
-      if (eng?.running) await backend.unloadModel();
-      await backend.engineInstall(choice, (e) => setProg(`${t("models.installing")} ${e.total > 1 ? Math.round((e.done / e.total) * 100) + "%" : ""}`));
-      toast.ok(t("setup.done"));
-    } catch (e) { setErr(String(e)); }
-    setProg(null); load();
-  };
-  const importFile = async () => {
-    try { const f = await backend.pickGguf(); if (f) { await backend.importModel(f); toast.ok(t("models.imported.ok2")); load(); } } catch (e) { toast.error(String(e)); }
-  };
+  const { engine, models } = useEngineStore();
   return (
     <>
+      <EngineCard />
+      <ModelList engine={engine} models={models} loadingId={p.loadingId} onLoad={p.onLoad} onUnload={p.onUnload} />
+      <section>
+        <div className="sec-head"><h3>{t("welcome.recommended")}</h3></div>
+        <Recommended compact engineInstalled={engine.installed} onLoadModel={p.onLoadByName} onFinished={() => void refreshStore()} />
+      </section>
       <div className="set-card">
-        <div className="sc-head"><Icon name="bolt" size={18} /><div><div className="label">{t("models.engine")}</div><div className="help">{eng ? (eng.installed ? t("models.engine.ready", { v: eng.version ?? "" }) : t("models.engine.missing")) : "…"}</div></div>
-          {eng?.installed && <span className="pill ok">{t("setup.done")}</span>}</div>
-        <div className="sc-row">
-          <select value={choice} onChange={(e) => setChoice(e.target.value)} disabled={prog !== null} aria-label={t("models.engine.backend")}>
-            <option value="auto">{t("models.engine.auto")}</option><option value="cuda">CUDA (NVIDIA)</option><option value="vulkan">Vulkan (AMD / Intel)</option><option value="cpu">CPU</option>
-          </select>
-          <button className="btn-primary" disabled={prog !== null} onClick={() => void install()}>{prog !== null ? <><span className="spin" />{prog}</> : <><Icon name="download" size={15} />{eng?.installed ? t("models.engine.reinstall") : t("setup.install")}</>}</button>
-          {prog !== null && <button className="btn" onClick={() => void backend.cancelInstall()}>{t("rec.cancel")}</button>}
-        </div>
-        {err && <div className="err-inline">{err}</div>}
-      </div>
-      <div className="set-card">
-        <div className="sc-head"><Icon name="cpu" size={18} /><div><div className="label">{t("settings.yourModels")}</div><div className="help">{t("settings.yourModels.help", { n: models.length })}</div></div></div>
-        <div className="sc-row">
-          <button className="btn-primary" onClick={() => void importFile()}><Icon name="plus" size={15} />{t("models.import")}</button>
-          <button className="btn" onClick={onModels}><Icon name="search" size={15} />{t("settings.openLibrary")}</button>
-        </div>
+        <div className="sc-head"><Icon name="search" size={18} /><div><div className="label">{t("models.discover")}</div><div className="help">{t("models.hint")}</div></div></div>
+        <div className="sc-row"><button className="btn" onClick={p.onModels}><Icon name="search" size={15} />{t("models.findMore")}</button></div>
       </div>
       <div className="set-card"><HfTokenEditor /></div>
       <h3>{t("settings.modelBehaviour")}</h3>
@@ -303,7 +282,7 @@ function Diagnostics() {
   );
 }
 
-export function SettingsScreen({ info, hw, initialSection, onBack, onCleared, onModels }: { info: AppInfo | null; hw: Hardware | null; initialSection?: string; onBack: () => void; onCleared: () => void | Promise<void>; onModels: () => void }) {
+export function SettingsScreen({ info, hw, initialSection, onBack, onCleared, onModels, loadingId, onLoad, onUnload, onLoadByName }: { info: AppInfo | null; hw: Hardware | null; initialSection?: string; onBack: () => void; onCleared: () => void | Promise<void>; onModels: () => void } & Omit<ModelHandlers, "onModels">) {
   const t = useT();
   const s = useSettings();
   const [active, setActive] = useState(initialSection || "general");
@@ -389,7 +368,7 @@ export function SettingsScreen({ info, hw, initialSection, onBack, onCleared, on
             <div className="settings-pane" key={section.id}>
               <div className="sp-kicker">{t(section.group)}</div>
               <h2><span className="sp-icon"><Icon name={SECTION_ICON[section.id] ?? "dot"} size={20} /></span>{t(section.title)}</h2>
-              {section.special === "engine" && <EnginePane onModels={onModels} />}
+              {section.special === "engine" && <EnginePane onModels={onModels} loadingId={loadingId} onLoad={onLoad} onUnload={onUnload} onLoadByName={onLoadByName} />}
               {section.fields?.map(renderField)}
               {section.special === "privacy" && (
                 <>

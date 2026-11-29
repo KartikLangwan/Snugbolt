@@ -2,7 +2,11 @@ name: Website (GitHub Pages)
 on:
   push:
     branches: [main]
-    paths: ["site/**", ".github/workflows/pages.yml"]
+    paths: ["site/**", ".github/workflows/pages.yml", "package.json"]
+  # A new release was published: put its version on the website.
+  workflow_run:
+    workflows: ["Windows build (installer + portable)"]
+    types: [completed]
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,6 +17,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   deploy:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -22,6 +27,12 @@ jobs:
       - uses: actions/configure-pages@v5
         with:
           enablement: true
+      - name: Put the released version on the page (the page also asks GitHub for the newest release when it opens)
+        run: |
+          V=$(node -p "require('./package.json').version")
+          sed -i -e "s|\(data-version>Version \)[0-9.]*|\1$V|" -e "s|\(data-version-title>Get Snugbolt \)[0-9.]*|\1$V|" site/index.html
+          sed -i -e "s|\(data-installer href=\"\)[^\"]*|\1https://github.com/KartikLangwan/snugbolt/releases/latest/download/Snugbolt_${V}_x64-setup.exe|" site/index.html
+          grep -n "Version $V\|Get Snugbolt $V\|_${V}_x64" site/index.html
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

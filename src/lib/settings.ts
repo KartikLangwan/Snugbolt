@@ -147,12 +147,22 @@ export async function initSettings(): Promise<void> {
 /** Secrets never go into the settings file (an old Hugging Face token is moved to the keychain instead). */
 const diskJson = () => JSON.stringify({ ...state, hfToken: "" });
 
+let savePending = false;
+function writeNow() {
+  savePending = false;
+  void import("./backend").then(({ backend }) => backend.settingsWrite(diskJson())).catch(() => {});
+}
 function persistToDisk() {
   if (!inTauri) return;
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    void import("./backend").then(({ backend }) => backend.settingsWrite(diskJson())).catch(() => {});
-  }, 300);
+  savePending = true;
+  saveTimer = setTimeout(writeNow, 300);
+}
+// A change made just before the window is hidden (tray) or closed must not be lost to the 300 ms wait.
+if (inTauri && typeof document !== "undefined") {
+  const flush = () => { if (savePending) { clearTimeout(saveTimer); writeNow(); } };
+  addEventListener("pagehide", flush);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flush(); });
 }
 
 export function getSettings(): Settings {

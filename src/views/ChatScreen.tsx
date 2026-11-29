@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Composer } from "../components/Composer";
 import { AiMsg, ErrorRow, SourcesRow, ThinkBlock, UserMsg, Working } from "../components/Messages";
+import { InstallInline } from "../components/EngineInstall";
 import { ModelPicker } from "../components/ModelPicker";
 import { PosturePicker } from "../components/PosturePicker";
 import { TodoStrip } from "../components/TodoStrip";
@@ -288,7 +289,8 @@ export function ChatScreen(p: Props) {
   const changes = useMemo(() => changesFromItems(items), [items]);
   const noFolder = isCode && p.workspaces.length === 0;
   const empty = items.length === 0;
-  const needsSetup = !p.engine.installed || p.models.length === 0;
+  // The local setup card is for people who have no way to answer yet: not when a cloud / network model is chosen.
+  const needsSetup = !cloudSel && (!p.engine.installed || p.models.length === 0);
 
   const composer = (
     <Composer
@@ -343,7 +345,7 @@ export function ChatScreen(p: Props) {
                     <div className={"step" + (p.engine.installed ? " done" : "")}><span className="n">{p.engine.installed ? <Icon name="check" size={14} /> : "1"}</span><div><b>{t("setup.step1")}</b><div className="muted">{t("setup.step1.desc")}</div></div></div>
                     <div className={"step" + (p.models.length > 0 ? " done" : "")}><span className="n">{p.models.length > 0 ? <Icon name="check" size={14} /> : "2"}</span><div><b>{t("setup.step2")}</b><div className="muted">{t("setup.step2.desc")}</div></div></div>
                   </div>
-                  <button className="btn-primary" onClick={p.onManage}>{p.engine.installed ? t("setup.openModels") : t("setup.install")}</button>
+                  {p.engine.installed ? <button className="btn-primary" onClick={p.onManage}>{t("setup.openModels")}</button> : <InstallInline />}
                 </div>
               )}
               {!needsSetup && (

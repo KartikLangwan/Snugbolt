@@ -5,6 +5,8 @@ export type SetupStage = "engine" | "model" | "vision" | "load" | "done";
 export interface SetupProgress { stage: SetupStage; done: number; total: number }
 
 export interface SetupApi {
+  /** Asks the app (not the screen that started the setup) whether the engine is installed right now. */
+  engineInstalled?: () => Promise<boolean>;
   engineInstall: (on: (e: InstallEvent) => void) => Promise<unknown>;
   downloadModel: (repo: string, file: string, on: (e: DownloadEvent) => void, saveAs?: string) => Promise<string>;
   /** Refresh lists and start the model with this file name. */
@@ -26,6 +28,8 @@ export const savedName = (pick: Pick<RecPick, "file" | "role">) =>
 
 export async function runSetup(pick: RecPick, engineInstalled: boolean, api: SetupApi, onProgress: (p: SetupProgress) => void): Promise<void> {
   const check = () => { if (api.cancelled?.()) throw new Error("cancelled"); };
+  // The flag the screen was given can be old (an install may have finished in the meantime): ask again.
+  if (!engineInstalled && api.engineInstalled) engineInstalled = await api.engineInstalled();
   if (!engineInstalled) {
     onProgress({ stage: "engine", done: 0, total: 0 });
     await api.engineInstall((e) => onProgress({ stage: "engine", done: e.done, total: e.total }));
