@@ -196,7 +196,7 @@ pub fn run_capture(program: &str, args: &[&str], cwd: &Path, timeout: Duration) 
 }
 
 /// Stop the process and everything it started.
-fn kill_tree(pid: u32) {
+pub(crate) fn kill_tree(pid: u32) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

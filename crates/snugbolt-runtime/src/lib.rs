@@ -1,6 +1,8 @@
 //! Snugbolt runtime: everything that touches the network, processes or hardware.
 //! Kept free of Tauri so it can be tested (and reused by a phone shell) on its own.
 
+pub mod mcp;
+pub mod docs;
 pub mod applog;
 pub mod engine;
 pub mod hardware;

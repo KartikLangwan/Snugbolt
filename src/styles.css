@@ -421,3 +421,15 @@ select:disabled, input:disabled { opacity: 0.55; }
 .pill.moe { background: var(--blue-soft); color: var(--blue); border-color: transparent; font-weight: 600; cursor: help; }
 .rc-speed { font-size: 12.5px; margin: -2px 0 6px; }
 .rc-vision { display: flex; align-items: center; gap: 6px; font-size: 12.5px; margin-bottom: 8px; color: var(--muted); cursor: pointer; }
+
+/* MCP editor */
+.mcp-row { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 8px 0; background: var(--panel); }
+.mcp-head { display: flex; align-items: center; gap: 10px; }
+.mcp-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; border: 0; background: transparent; color: var(--text); text-align: left; padding: 2px 0; cursor: pointer; }
+.mcp-name .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+.mcp-body { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); display: grid; gap: 6px; }
+.mcp-tool { display: flex; gap: 8px; align-items: baseline; font-size: 12.5px; }
+.mcp-tool code { background: var(--panel-2); padding: 1px 6px; border-radius: 6px; }
+.mcp-form { display: grid; gap: 8px; margin: 10px 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.mcp-add { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: center; }
+.pill.plain { background: var(--panel-2); color: var(--muted); }

@@ -5,6 +5,7 @@ import { Icon } from "../lib/icons";
 import { LANGUAGES, type Key, type Lang } from "../i18n";
 import { setSetting, useSettings, type Settings, type Theme } from "../lib/settings";
 import type { Hardware } from "../lib/types";
+import { McpEditor } from "./McpEditor";
 import { DEFAULT_PERSONAS, parseMemory, parsePersonas, type Persona } from "../lib/instructions";
 import { toast } from "../lib/toast";
 import { useT } from "../lib/useT";
@@ -17,7 +18,7 @@ type Field =
   | { kind: "text" | "password"; setting: string; label: Key; help?: Key; phase?: number }
   | { kind: "textarea"; setting: string; label: Key; help?: Key; max?: number; phase?: undefined };
 
-interface Section { id: string; title: Key; fields?: Field[]; special?: "privacy" | "shortcuts" | "advanced" | "hardware" | "diagnostics" | "personas" | "memory" }
+interface Section { id: string; title: Key; fields?: Field[]; special?: "privacy" | "shortcuts" | "advanced" | "hardware" | "diagnostics" | "personas" | "memory" | "mcp" }
 
 const SECTIONS: Section[] = [
   { id: "general", title: "settings.general", fields: [
@@ -45,6 +46,7 @@ const SECTIONS: Section[] = [
   ] },
   { id: "personas", title: "settings.personas", special: "personas" },
   { id: "memory", title: "settings.memory", special: "memory" },
+  { id: "mcp", title: "settings.mcp", special: "mcp" },
   { id: "search", title: "settings.webSearch", fields: [
     { kind: "toggle", setting: "webSearch", label: "set.searchEnabled" },
     { kind: "select", setting: "searchEngine", label: "set.searchEngine", help: "set.searchEngine.help", options: [{ value: "exa", label: "Exa (no key needed)" }, { value: "duckduckgo", label: "DuckDuckGo" }] },
@@ -219,6 +221,7 @@ export function SettingsScreen({ info, hw, initialSection, onBack, onCleared }: 
               {section.special === "diagnostics" && <Diagnostics />}
               {section.special === "personas" && <PersonasEditor />}
               {section.special === "memory" && <MemoryEditor />}
+              {section.special === "mcp" && <McpEditor />}
               {section.special === "hardware" && (
                 <>
                   <div className="setting"><span className="label">{t("set.hw.cpu")}</span><span>{hw ? `${hw.cpu_name || "CPU"} · ${hw.cpu_threads} threads` : "…"}</span></div>

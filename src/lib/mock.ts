@@ -5,6 +5,7 @@ import type {
 } from "./types";
 import type { AppInfo, Chat, Message } from "./backend";
 import type { Attachment } from "./attachments";
+import type { McpConfig, McpServerInfo } from "./mcp";
 
 const GB = 1024 ** 3;
 const nowS = () => Math.floor(Date.now() / 1000);
@@ -21,6 +22,7 @@ let models: LocalModel[] = fresh ? [] : [
 ];
 let loaded: string | null = null;
 const images = new Map<string, string>();
+let mcpServers: McpConfig[] = [];
 let workspaces: string[] = ["/home/you/projects/snugbolt-demo"];
 const approvals = new Map<string, (ok: boolean) => void>();
 let cancelled = false;
@@ -115,6 +117,19 @@ export const mock = {
   async netLog() { return [{ at: Math.floor(Date.now() / 1000) - 5, purpose: "Web search (Exa)", host: "mcp.exa.ai" }, { at: Math.floor(Date.now() / 1000) - 60, purpose: "Hugging Face (model lists)", host: "huggingface.co" }]; },
   async clearNetLog() {},
   async checkUpdate() { return { current: "0.2.0", latest: "v0.3.0", newer: true, url: "https://github.com/KartikLangwan/Snugbolt/releases" }; },
+  async mcpList(): Promise<McpServerInfo[]> { return mock.mcpState(); },
+  mcpState(): McpServerInfo[] {
+    return mcpServers.map((config) => ({ config, running: config.enabled && !config.command.includes("broken"), error: config.enabled && config.command.includes("broken") ? `could not run "${config.command}": program not found` : null,
+      tools: config.enabled && !config.command.includes("broken") ? [{ name: "read_file", description: "Read a file" }, { name: "list_directory", description: "List a folder" }] : [] }));
+  },
+  async mcpSave(servers: McpConfig[]): Promise<McpServerInfo[]> { await sleep(400); mcpServers = servers; return mock.mcpState(); },
+  async mcpImport(text: string): Promise<McpConfig[]> {
+    let v: { mcpServers?: Record<string, { command?: string; args?: string[] }> };
+    try { v = JSON.parse(text); } catch { throw new Error("That is not valid JSON."); }
+    const out = Object.entries(v.mcpServers ?? {}).filter(([, s]) => s.command).map(([name, s]) => ({ name, enabled: false, kind: "stdio" as const, command: s.command!, args: s.args ?? [], env: {}, url: "", headers: {}, trusted: false }));
+    if (!out.length) throw new Error("No usable servers found in that text.");
+    return out;
+  },
   async saveImage(dataUrl: string): Promise<string> { const n = `mock-${images.size + 1}.jpg`; images.set(n, dataUrl); return n; },
   async readImage(name: string): Promise<string> { const u = images.get(name); if (!u) throw new Error("picture not found"); return u; },
   async pickFiles(): Promise<string[]> { return ["/home/you/docs/notes.md"]; },

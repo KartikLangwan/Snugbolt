@@ -3,6 +3,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { mock } from "./mock";
 import type { Attachment } from "./attachments";
+import type { McpConfig, McpServerInfo } from "./mcp";
 import type {
   Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, StreamEvent, TermEvent,
 } from "./types";
@@ -87,6 +88,9 @@ export const backend = {
   netLog: (): Promise<NetEvent[]> => (inTauri ? invoke("net_log") : mock.netLog()),
   clearNetLog: (): Promise<void> => (inTauri ? invoke("clear_net_log") : mock.clearNetLog()),
   checkUpdate: (): Promise<UpdateInfo | null> => (inTauri ? invoke("check_update") : mock.checkUpdate()),
+  mcpList: (): Promise<McpServerInfo[]> => (inTauri ? invoke("mcp_list") : mock.mcpList()),
+  mcpSave: (servers: McpConfig[]): Promise<McpServerInfo[]> => (inTauri ? invoke("mcp_save", { servers }) : mock.mcpSave(servers)),
+  mcpImport: (text: string): Promise<McpConfig[]> => (inTauri ? invoke("mcp_import", { text }) : mock.mcpImport(text)),
   saveImage: (dataUrl: string): Promise<string> => (inTauri ? invoke("save_image", { dataUrl }) : mock.saveImage(dataUrl)),
   readImage: (name: string): Promise<string> => (inTauri ? invoke("read_image", { name }) : mock.readImage(name)),
   /** A picture dropped onto the window arrives as a path; Rust reads it so the page can shrink it. */
@@ -95,7 +99,7 @@ export const backend = {
   async pickFiles(): Promise<string[]> {
     if (!inTauri) return mock.pickFiles();
     const { open } = await import("@tauri-apps/plugin-dialog");
-    const r = await open({ multiple: true, filters: [{ name: "Documents", extensions: ["txt", "md", "markdown", "csv", "tsv", "json", "jsonl", "log", "xml", "yaml", "yml", "toml", "ini", "html", "css", "js", "ts", "tsx", "jsx", "py", "rs", "go", "java", "c", "cpp", "h", "cs", "rb", "php", "sh", "ps1", "sql"] }, { name: "All files", extensions: ["*"] }] });
+    const r = await open({ multiple: true, filters: [{ name: "Documents", extensions: ["pdf", "docx", "pptx", "xlsx", "txt", "md", "markdown", "csv", "tsv", "json", "jsonl", "log", "xml", "yaml", "yml", "toml", "ini", "html", "css", "js", "ts", "tsx", "jsx", "py", "rs", "go", "java", "c", "cpp", "h", "cs", "rb", "php", "sh", "ps1", "sql"] }, { name: "All files", extensions: ["*"] }] });
     return Array.isArray(r) ? r : typeof r === "string" ? [r] : [];
   },
   async saveText(defaultName: string, content: string): Promise<boolean> {

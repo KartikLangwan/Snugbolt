@@ -188,7 +188,7 @@ pub fn kill_stale(dir: &Path) -> bool {
 }
 
 #[cfg(windows)]
-mod job {
+pub(crate) mod job {
     //! A Windows Job Object with KILL_ON_JOB_CLOSE: when the app exits (even by being killed),
     //! Windows closes the job and ends every process in it.
     use std::os::windows::io::AsRawHandle;

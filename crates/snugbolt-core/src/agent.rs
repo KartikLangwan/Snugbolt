@@ -140,7 +140,32 @@ pub enum StreamEvent {
     Error { message: String },
 }
 
+/// A tool provided from outside the app (an MCP server the user added). Never part of the built-in set;
+/// the user turns each server on, and every call asks for approval unless the posture is Full or the
+/// server is marked as trusted.
+#[derive(Debug, Clone)]
+pub struct ExternalTool {
+    /// Function name shown to the model (letters, digits, `_`, `-`).
+    pub name: String,
+    pub description: String,
+    /// JSON Schema of the arguments.
+    pub schema: Value,
+    /// Name of the server, for the card.
+    pub server: String,
+    /// The server is marked as trusted (no approval needed except in Plan mode).
+    pub trusted: bool,
+}
+
+pub const MAX_EXTERNAL_TOOLS: usize = 24;
+
 pub trait Host {
+    /// Tools from connected MCP servers (empty by default).
+    fn external_tools(&mut self) -> Vec<ExternalTool> {
+        vec![]
+    }
+    fn call_external(&mut self, _name: &str, _args: &Value) -> Result<String, String> {
+        Err("this tool is not available".into())
+    }
     fn emit(&mut self, ev: &StreamEvent);
     /// Blocks until the user decides. `card` carries the diff or command.
     fn approve(&mut self, card: &ToolCard) -> bool;
@@ -207,7 +232,18 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
     let max_steps = max_steps.max(1);
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut invalid_streak = 0usize;
-    let tools = openai_tools_for(mode, flags);
+    let mut ext = host.external_tools();
+    ext.truncate(MAX_EXTERNAL_TOOLS);
+    let tools = {
+        let mut t = openai_tools_for(mode, flags);
+        if let Value::Array(a) = &mut t {
+            for e in &ext {
+                let desc: String = e.description.chars().take(200).collect();
+                a.push(serde_json::json!({"type": "function", "function": {"name": e.name, "description": desc, "parameters": e.schema}}));
+            }
+        }
+        t
+    };
     let mut steps = 0usize;
 
     loop {
@@ -243,6 +279,12 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
             } else {
                 out.tool_calls += 1;
                 let card_id = unique_card_id(&req.id);
+                if let Some(et) = ext.iter().find(|e| e.name == req.name) {
+                    let r = run_external(host, posture, &card_id, et, &req.args);
+                    if r.1 { invalid_streak += 1; } else { invalid_streak = 0; }
+                    msgs.push(ChatMsg { role: "tool".into(), content: truncate_for_context(&r.0), tool_calls: vec![], tool_call_id: Some(req.id.clone()), images: vec![] });
+                    continue;
+                }
                 let checked = if flags.allows(&req.name) { validate_named(mode, &req.name, &req.args) } else { Err(ToolError::WrongMode(req.name.clone())) };
                 match checked {
                     Err(e) => {
@@ -267,6 +309,50 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
             };
             msgs.push(ChatMsg { role: "tool".into(), content: truncate_for_context(&result), tool_calls: vec![], tool_call_id: Some(req.id.clone()), images: vec![] });
         }
+    }
+}
+
+/// Run one MCP tool call: check the arguments against the tool's schema, apply the permission posture,
+/// call the server. Returns the text for the model and whether the call itself was invalid.
+fn run_external(host: &mut dyn Host, posture: Posture, id: &str, et: &ExternalTool, args: &Value) -> (String, bool) {
+    let label = format!("{} · {}", et.server, et.name);
+    let shown: BTreeMap<String, String> = match args {
+        Value::Object(m) => m.iter().map(|(k, v)| (k.clone(), match v { Value::String(s) => s.clone(), o => o.to_string() })).collect(),
+        _ => BTreeMap::new(),
+    };
+    let mut card = ToolCard { id: id.into(), name: et.name.clone(), args: shown, status: CardStatus::Running, summary: Some(label), output: None, diff: None };
+    let parsed: Value = match args { Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null), o => o.clone() };
+    if let Err(e) = crate::tools::validate_schema_args(&et.schema, &parsed) {
+        card.status = CardStatus::Error;
+        card.output = Some(e.clone());
+        host.emit(&StreamEvent::Tool { card });
+        return (format!("Invalid tool call: {e}. Fix the arguments and try again."), true);
+    }
+    match crate::permissions::decide_external(posture, et.trusted) {
+        Decision::Deny(reason) => {
+            card.status = CardStatus::Rejected;
+            card.output = Some(reason.clone());
+            host.emit(&StreamEvent::Tool { card });
+            return (format!("Denied: {reason}"), false);
+        }
+        Decision::Ask => {
+            card.status = CardStatus::PendingApproval;
+            host.emit(&StreamEvent::Tool { card: card.clone() });
+            if !host.approve(&card) {
+                card.status = CardStatus::Rejected;
+                card.output = Some("Rejected by you.".into());
+                host.emit(&StreamEvent::Tool { card });
+                return ("The user rejected this action. Do not retry it; ask what they want instead.".into(), false);
+            }
+        }
+        Decision::Allow => {}
+    }
+    card.status = CardStatus::Running;
+    host.emit(&StreamEvent::Tool { card: card.clone() });
+    let r = host.call_external(&et.name, &parsed);
+    match r {
+        Ok(t) => { card.status = CardStatus::Done; card.output = Some(truncate_for_context(&t)); host.emit(&StreamEvent::Tool { card }); (t, false) }
+        Err(e) => { card.status = CardStatus::Error; card.output = Some(e.clone()); host.emit(&StreamEvent::Tool { card }); (format!("Tool failed: {e}"), false) }
     }
 }
 
@@ -453,6 +539,79 @@ mod tests {
 
     fn msgs() -> Vec<ChatMsg> { vec![ChatMsg::new("system", "s"), ChatMsg::new("user", "go")] }
     fn last_tool(m: &[ChatMsg]) -> String { m.iter().rev().find(|x| x.role == "tool").map(|x| x.content.clone()).unwrap_or_default() }
+
+    /// A host that offers one MCP tool and records its calls.
+    struct McpHost { inner: TestHost, trusted: bool, calls: Vec<Value> }
+    impl Host for McpHost {
+        fn external_tools(&mut self) -> Vec<ExternalTool> {
+            vec![ExternalTool { name: "mcp_demo_echo".into(), description: "Echo text".into(), server: "demo".into(), trusted: self.trusted,
+                schema: json!({"type":"object","properties":{"text":{"type":"string"},"times":{"type":"integer"}},"required":["text"]}) }]
+        }
+        fn call_external(&mut self, name: &str, args: &Value) -> Result<String, String> { self.calls.push(args.clone()); Ok(format!("{name} got {}", args["text"])) }
+        fn on_applied(&mut self, c: &ToolCard, p: &WritePlan) { self.inner.on_applied(c, p) }
+        fn emit(&mut self, ev: &StreamEvent) { self.inner.emit(ev) }
+        fn approve(&mut self, c: &ToolCard) -> bool { self.inner.approve(c) }
+        fn cancelled(&self) -> bool { false }
+        fn run_command(&mut self, c: &str) -> Result<String, String> { self.inner.run_command(c) }
+        fn web_search(&mut self, q: &str) -> Result<String, String> { self.inner.web_search(q) }
+        fn fetch_page(&mut self, u: &str) -> Result<String, String> { self.inner.fetch_page(u) }
+    }
+
+    #[test]
+    fn mcp_tool_is_offered_validated_approved_and_called() {
+        let (_d, ws) = setup();
+        let mut llm = Script(VecDeque::from([call("1", "mcp_demo_echo", json!({"text":"hi"})), say("done")]), 0);
+        let mut host = McpHost { inner: TestHost::new(true), trusted: false, calls: vec![] };
+        let mut m = msgs();
+        let o = run_agent(&mut llm, &mut host, &ws, Mode::Chat, Posture::Ask, 5, &mut m).unwrap();
+        assert_eq!(o.final_text, "done");
+        assert_eq!(host.inner.asked, 1, "an untrusted MCP tool asks first");
+        assert_eq!(host.calls.len(), 1);
+        assert!(last_tool(&m).contains("mcp_demo_echo got"));
+        let card = host.inner.events.iter().rev().find_map(|e| if let StreamEvent::Tool { card } = e { Some(card.clone()) } else { None }).unwrap();
+        assert_eq!(card.status, CardStatus::Done);
+        assert_eq!(card.summary.as_deref(), Some("demo · mcp_demo_echo"));
+    }
+
+    #[test]
+    fn mcp_tool_rejected_denied_in_plan_trusted_and_invalid_args() {
+        let (_d, ws) = setup();
+        // user says no
+        let mut host = McpHost { inner: TestHost::new(false), trusted: false, calls: vec![] };
+        let mut llm = Script(VecDeque::from([call("1", "mcp_demo_echo", json!({"text":"x"})), say("ok")]), 0);
+        run_agent(&mut llm, &mut host, &ws, Mode::Chat, Posture::Ask, 5, &mut msgs()).unwrap();
+        assert!(host.calls.is_empty(), "a rejected call never reaches the server");
+        // Plan mode is read-only
+        let mut host = McpHost { inner: TestHost::new(true), trusted: true, calls: vec![] };
+        let mut llm = Script(VecDeque::from([call("1", "mcp_demo_echo", json!({"text":"x"})), say("ok")]), 0);
+        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Plan, 5, &mut msgs()).unwrap();
+        assert!(host.calls.is_empty() && host.inner.asked == 0);
+        // trusted server: no prompt
+        let mut host = McpHost { inner: TestHost::new(false), trusted: true, calls: vec![] };
+        let mut llm = Script(VecDeque::from([call("1", "mcp_demo_echo", json!({"text":"x"})), say("ok")]), 0);
+        run_agent(&mut llm, &mut host, &ws, Mode::Chat, Posture::Ask, 5, &mut msgs()).unwrap();
+        assert_eq!((host.calls.len(), host.inner.asked), (1, 0));
+        // wrong or missing arguments are caught by Rust before the server sees them
+        let mut host = McpHost { inner: TestHost::new(true), trusted: true, calls: vec![] };
+        let mut llm = Script(VecDeque::from([call("1", "mcp_demo_echo", json!({"times":"three"})), call("2", "mcp_demo_echo", json!({"text":"x","times":"a"})), say("ok")]), 0);
+        let mut m = msgs();
+        run_agent(&mut llm, &mut host, &ws, Mode::Chat, Posture::Ask, 5, &mut m).unwrap();
+        assert!(host.calls.is_empty());
+        assert!(m.iter().any(|x| x.role == "tool" && x.content.contains("missing required argument")));
+        assert!(m.iter().any(|x| x.role == "tool" && x.content.contains("must be of type integer")));
+    }
+
+    #[test]
+    fn schema_validation_subset() {
+        let schema = json!({"type":"object","properties":{"a":{"type":"string"},"n":{"type":"number"},"b":{"type":"boolean"},"l":{"type":"array"},"o":{"type":"object"}},"required":["a"]});
+        use crate::tools::validate_schema_args as v;
+        assert!(v(&schema, &json!({"a":"x","n":1.5,"b":true,"l":[],"o":{},"extra":1})).is_ok(), "unknown keys are allowed");
+        assert!(v(&schema, &json!({"a":1})).is_err());
+        assert!(v(&schema, &json!({"n":1})).is_err());
+        assert!(v(&schema, &json!("text")).is_err());
+        assert!(v(&json!({"type":"object","properties":{}}), &Value::Null).is_ok(), "no-argument tools accept null");
+        assert!(v(&schema, &Value::Null).is_err());
+    }
 
     #[test]
     fn read_runs_without_approval_then_answers() {

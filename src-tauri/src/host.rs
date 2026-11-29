@@ -2,7 +2,8 @@
 //! the UI over a channel, asks for approvals, runs commands/searches, and persists the conversation.
 
 use serde::Serialize;
-use snugbolt_core::agent::{Host, Source, StreamEvent, ToolCard};
+use snugbolt_core::agent::{ExternalTool, Host, Source, StreamEvent, ToolCard};
+use snugbolt_runtime::mcp::{self, McpClient, ServerConfig};
 use snugbolt_core::workspace::WritePlan;
 use snugbolt_core::search::{format_for_model, trim_results, QueryCache, SearchProvider};
 use snugbolt_core::store::Store;
@@ -37,6 +38,8 @@ pub struct AppState {
     pub term_busy: AtomicBool,
     pub term_cancel: AtomicBool,
     pub term_cwd: Mutex<HashMap<String, PathBuf>>,
+    pub mcp: Mutex<HashMap<String, Arc<Mutex<McpClient>>>>,
+    pub mcp_errors: Mutex<HashMap<String, String>>,
 }
 
 impl AppState {
@@ -45,7 +48,62 @@ impl AppState {
             store: Mutex::new(store), data_dir, portable, hardware: Mutex::new(None), engine: Mutex::new(None), opts: Mutex::new(EngineOpts::default()),
             loading: AtomicBool::new(false), busy: AtomicBool::new(false), installing: AtomicBool::new(false), cancel: Arc::new(AtomicBool::new(false)), install_cancel: AtomicBool::new(false),
             approvals: Mutex::new(HashMap::new()), downloads: Mutex::new(HashMap::new()), search_cache: Mutex::new(QueryCache::default()), term_busy: AtomicBool::new(false), term_cancel: AtomicBool::new(false), term_cwd: Mutex::new(HashMap::new()),
+            mcp: Mutex::new(HashMap::new()), mcp_errors: Mutex::new(HashMap::new()),
         }
+    }
+    pub fn mcp_configs(&self) -> Vec<ServerConfig> {
+        std::fs::read_to_string(self.data_dir.join("mcp.json")).map(|t| mcp::parse_config(&t)).unwrap_or_default()
+    }
+    pub fn save_mcp_configs(&self, v: &[ServerConfig]) -> Result<(), String> {
+        std::fs::write(self.data_dir.join("mcp.json"), serde_json::to_string_pretty(v).unwrap()).map_err(|e| e.to_string())
+    }
+    /// Start every enabled server that is not running yet (in parallel) and stop the ones that were turned off.
+    /// A server that fails to start is remembered with its error and does not block the others.
+    pub fn mcp_sync(&self) {
+        let cfgs = self.mcp_configs();
+        {
+            let mut m = self.mcp.lock().unwrap();
+            m.retain(|name, c| cfgs.iter().any(|x| &x.name == name && x.enabled) && c.lock().map(|mut c| c.is_alive()).unwrap_or(false));
+        }
+        let todo: Vec<ServerConfig> = cfgs.into_iter().filter(|c| c.enabled && !self.mcp.lock().unwrap().contains_key(&c.name)).collect();
+        let handles: Vec<_> = todo.into_iter().map(|c| std::thread::spawn(move || { let r = McpClient::connect(&c); (c.name, r) })).collect();
+        for h in handles {
+            if let Ok((name, r)) = h.join() {
+                match r {
+                    Ok(c) => { self.mcp_errors.lock().unwrap().remove(&name); self.mcp.lock().unwrap().insert(name, Arc::new(Mutex::new(c))); }
+                    Err(e) => { snugbolt_runtime::applog::log("WARN", &format!("MCP server \"{name}\": {e}")); self.mcp_errors.lock().unwrap().insert(name, e); }
+                }
+            }
+        }
+    }
+    pub fn mcp_tools(&self) -> Vec<ExternalTool> {
+        let cfgs = self.mcp_configs();
+        let m = self.mcp.lock().unwrap();
+        let mut out = Vec::new();
+        for c in cfgs.iter().filter(|c| c.enabled) {
+            if let Some(cl) = m.get(&c.name) {
+                for t in cl.lock().unwrap().tools.iter() {
+                    out.push(ExternalTool { name: mcp::model_name(&c.name, &t.name), description: t.description.clone(), schema: t.schema.clone(), server: c.name.clone(), trusted: c.trusted });
+                }
+            }
+        }
+        out
+    }
+    pub fn mcp_call(&self, model_name: &str, args: &serde_json::Value) -> Result<String, String> {
+        let cfgs = self.mcp_configs();
+        let client = {
+            let m = self.mcp.lock().unwrap();
+            let mut found = None;
+            for c in cfgs.iter().filter(|c| c.enabled) {
+                if let Some(cl) = m.get(&c.name) {
+                    if let Some(t) = cl.lock().unwrap().tools.iter().find(|t| mcp::model_name(&c.name, &t.name) == model_name) { found = Some((cl.clone(), t.name.clone())); break; }
+                }
+            }
+            found
+        };
+        let (cl, tool) = client.ok_or("That tool is no longer available (its server is off).")?;
+        let r = cl.lock().unwrap().call(&tool, args, Duration::from_secs(120));
+        r
     }
     pub fn models_dir(&self) -> PathBuf { self.data_dir.join("models") }
     pub fn images_dir(&self) -> PathBuf { self.data_dir.join("images") }
@@ -129,6 +187,8 @@ impl TauriHost {
 }
 
 impl Host for TauriHost {
+    fn external_tools(&mut self) -> Vec<ExternalTool> { self.app.state::<AppState>().mcp_tools() }
+    fn call_external(&mut self, name: &str, args: &serde_json::Value) -> Result<String, String> { self.app.state::<AppState>().mcp_call(name, args) }
     fn emit(&mut self, ev: &StreamEvent) {
         match ev {
             StreamEvent::Token { text } => self.seg.push_str(text),

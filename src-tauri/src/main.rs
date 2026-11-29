@@ -289,6 +289,41 @@ fn approve_tool(st: tauri::State<AppState>, id: String, allow: bool) {
 #[tauri::command]
 fn cancel_chat(st: tauri::State<AppState>) { st.cancel.store(true, Ordering::Relaxed); }
 
+// ---------- MCP servers ----------
+#[derive(Serialize)]
+struct McpServerInfo { config: snugbolt_runtime::mcp::ServerConfig, running: bool, error: Option<String>, tools: Vec<McpToolInfo> }
+#[derive(Serialize)]
+struct McpToolInfo { name: String, description: String }
+
+fn mcp_info(st: &AppState) -> Vec<McpServerInfo> {
+    let running = st.mcp.lock().unwrap();
+    let errors = st.mcp_errors.lock().unwrap();
+    st.mcp_configs().into_iter().map(|config| {
+        let cl = running.get(&config.name);
+        let tools = cl.map(|c| c.lock().unwrap().tools.iter().map(|t| McpToolInfo { name: t.name.clone(), description: t.description.chars().take(160).collect() }).collect()).unwrap_or_default();
+        McpServerInfo { running: cl.is_some(), error: errors.get(&config.name).cloned(), tools, config }
+    }).collect()
+}
+
+#[tauri::command]
+fn mcp_list(st: tauri::State<AppState>) -> Vec<McpServerInfo> { mcp_info(&st) }
+
+/// Save the list, then start/stop servers to match. Returns the new state (errors are shown per server).
+#[tauri::command(async)]
+fn mcp_save(st: tauri::State<AppState>, servers: Vec<snugbolt_runtime::mcp::ServerConfig>) -> Res<Vec<McpServerInfo>> {
+    let mut seen = std::collections::HashSet::new();
+    for c in &servers {
+        snugbolt_runtime::mcp::validate_config(c)?;
+        if !seen.insert(snugbolt_runtime::mcp::sanitize(&c.name).to_lowercase()) { return Err(format!("Two servers are called \"{}\". Names must be different.", c.name)); }
+    }
+    st.save_mcp_configs(&servers).map_err(err)?;
+    st.mcp_sync();
+    Ok(mcp_info(&st))
+}
+
+#[tauri::command]
+fn mcp_import(text: String) -> Res<Vec<snugbolt_runtime::mcp::ServerConfig>> { snugbolt_runtime::mcp::import_json(&text) }
+
 // ---------- pictures ----------
 const MAX_PICTURES_SENT: usize = 4;
 /// Rough context cost of one downscaled picture.
@@ -427,6 +462,7 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
         m.content = format!("{note}{text}").trim().to_string();
     }
     let _ = image_cost;
+    if st.mcp_configs().iter().any(|c| c.enabled) { st.mcp_sync(); }
     let flags = ToolFlags { web: opts.web, interpreter: opts.interpreter };
     let mut sys = build_system_prompt_for(&opts.date, m, flags);
     if let Some(ci) = opts.custom_instructions.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
@@ -513,10 +549,19 @@ fn read_attachment(path: String) -> Res<Attachment> {
     let p = PathBuf::from(&path);
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if matches!(ext.as_str(), "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx") {
-        return Err(format!("{name}: PDF and Office files are not supported yet. Copy the text into a .txt or .md file and attach that."));
+    if matches!(ext.as_str(), "doc" | "xls" | "ppt") {
+        return Err(format!("{name}: old Office formats (.doc, .xls, .ppt) are not supported. Save it as .docx, .xlsx or .pptx (or PDF) and attach that."));
     }
-    if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "zip" | "exe" | "dll" | "gguf" | "mp3" | "mp4") {
+    if snugbolt_runtime::docs::is_document(&ext) {
+        let all = snugbolt_runtime::docs::extract_text(&p).map_err(|e| format!("{name}: {e}"))?;
+        let truncated = all.chars().count() > ATTACH_MAX_CHARS;
+        let text: String = all.chars().take(ATTACH_MAX_CHARS).collect();
+        return Ok(Attachment { name, chars: text.chars().count(), text, truncated });
+    }
+    if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp") {
+        return Err(format!("{name}: use \"Attach pictures\" for images."));
+    }
+    if matches!(ext.as_str(), "zip" | "exe" | "dll" | "gguf" | "mp3" | "mp4") {
         return Err(format!("{name}: only text documents can be attached."));
     }
     let mut f = std::fs::File::open(&p).map_err(|_| format!("Cannot open {name}."))?;
@@ -652,7 +697,7 @@ fn main() {
             hardware_info, engine_status, engine_install, cancel_install,
             recommend_models, benchmark_model, list_models, import_model, delete_model, hf_search, hf_files, download_model, cancel_download, load_model, unload_model,
             list_workspaces, add_workspace, remove_workspace, workspace_dir,
-            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, save_image, read_image, read_image_path, read_attachment, save_text, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update
+            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Snugbolt");

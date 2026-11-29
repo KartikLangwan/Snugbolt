@@ -89,9 +89,28 @@ pub fn decide(posture: Posture, kind: ToolKind, command: Option<&str>) -> Decisi
     }
 }
 
+/// MCP tools can do anything their server does, so they are treated like running a command: never in
+/// Plan mode, asked in Ask / Accept-edits mode unless the user marked the server as trusted, allowed in Full.
+pub fn decide_external(posture: Posture, trusted: bool) -> Decision {
+    match posture {
+        Posture::Plan => Decision::Deny("Plan mode is read-only. Switch the permission mode to use external tools.".into()),
+        Posture::Full => Decision::Allow,
+        Posture::Ask | Posture::AcceptEdits => if trusted { Decision::Allow } else { Decision::Ask },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_tools_follow_the_posture() {
+        assert!(matches!(decide_external(Posture::Plan, true), Decision::Deny(_)));
+        assert_eq!(decide_external(Posture::Ask, false), Decision::Ask);
+        assert_eq!(decide_external(Posture::AcceptEdits, false), Decision::Ask);
+        assert_eq!(decide_external(Posture::Ask, true), Decision::Allow);
+        assert_eq!(decide_external(Posture::Full, false), Decision::Allow);
+    }
 
     #[test]
     fn reads_are_always_allowed() {

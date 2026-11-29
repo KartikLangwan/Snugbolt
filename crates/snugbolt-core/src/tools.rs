@@ -194,6 +194,41 @@ pub fn validate_named(mode: Mode, name: &str, args: &Value) -> Result<ValidCall,
     Ok(ValidCall { name: spec.name, kind: spec.kind, args: out })
 }
 
+/// Check tool arguments against the common subset of JSON Schema that MCP servers use: the arguments must
+/// be an object, required keys must be present, and each known property must have the declared simple type.
+pub fn validate_schema_args(schema: &Value, args: &Value) -> Result<(), String> {
+    let obj = match args {
+        Value::Object(m) => m,
+        Value::Null => return if schema.get("required").and_then(Value::as_array).map(|r| r.is_empty()).unwrap_or(true) { Ok(()) } else { Err("arguments must be a JSON object".into()) },
+        _ => return Err("arguments must be a JSON object".into()),
+    };
+    if let Some(req) = schema.get("required").and_then(Value::as_array) {
+        for r in req.iter().filter_map(Value::as_str) {
+            if !obj.contains_key(r) {
+                return Err(format!("missing required argument \"{r}\""));
+            }
+        }
+    }
+    if let Some(props) = schema.get("properties").and_then(Value::as_object) {
+        for (k, v) in obj {
+            let Some(want) = props.get(k).and_then(|p| p.get("type")).and_then(Value::as_str) else { continue };
+            let ok = match want {
+                "string" => v.is_string(),
+                "integer" => v.is_i64() || v.is_u64(),
+                "number" => v.is_number(),
+                "boolean" => v.is_boolean(),
+                "array" => v.is_array(),
+                "object" => v.is_object(),
+                _ => true,
+            };
+            if !ok {
+                return Err(format!("argument \"{k}\" must be of type {want}"));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn check_call_budget(already_made: usize) -> Result<(), ToolError> {
     if already_made >= MAX_TOOL_CALLS_PER_MESSAGE {
         Err(ToolError::TooMany)

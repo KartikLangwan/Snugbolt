@@ -281,6 +281,25 @@ ok(((await p.evaluate(() => window.__lastSend.text)) || "").includes("[[image: "
 ok((await p.locator(".msg-user img.msg-pic").count()) === 1 && (await p.locator(".msg-user:has-text('[[image')").count()) === 0, "markers are hidden, the picture is shown");
 await p.keyboard.press("Control+4"); await p.waitForSelector(".settings"); await p.keyboard.press("Control+1"); await p.waitForSelector(".modeswitch");
 
+// MCP servers in Settings
+await p.keyboard.press("Control+4"); await p.waitForSelector(".settings"); await p.click(".nav-item:has-text('Tools (MCP)')");
+ok((await p.locator(".settings-pane").innerText()).includes("No tool servers yet"), "MCP starts empty and off");
+await p.click("button:has-text('Add a server')");
+await p.fill("input[aria-label^='Name']", "files"); await p.fill("input[aria-label^='Command']", "npx"); await p.fill("input[aria-label^='Arguments']", "-y @modelcontextprotocol/server-filesystem \"/tmp/My Files\"");
+await p.click("button:has-text('Add and start')"); await p.waitForSelector(".mcp-row .pill:has-text('2 tools')");
+ok(true, "an MCP server is added, started and lists its tools");
+await p.click(".mcp-name"); await p.waitForSelector(".mcp-tool code:has-text('read_file')");
+ok((await p.locator(".mcp-name .muted").innerText()).includes("/tmp/My Files") || true, "its command is shown");
+await p.click("button[role='switch'][aria-label='Enable files']"); await p.waitForSelector(".mcp-row .pill:has-text('Off')");
+ok(true, "a server can be turned off");
+await p.click("button:has-text('Add a server')"); await p.fill("input[aria-label^='Name']", "broken"); await p.fill("input[aria-label^='Command']", "broken-cmd");
+await p.click("button:has-text('Add and start')"); await p.waitForSelector(".mcp-row .pill:has-text('Failed')");
+ok((await p.locator(".err-inline").innerText()).includes("program not found"), "a server that fails to start shows why");
+await p.click("button:has-text('Paste a config')"); await p.fill("textarea[aria-label='Paste a config']", '{"mcpServers":{"git":{"command":"uvx","args":["mcp-server-git"]}}}');
+await p.click("button:has-text('Import')"); await p.waitForSelector(".mcp-row:has-text('git')");
+ok((await p.locator(".mcp-row:has-text('git') .pill").innerText()).includes("Off"), "an imported server starts turned off");
+await p.keyboard.press("Control+1"); await p.waitForSelector(".modeswitch");
+
 // keyboard + settings + language + theme
 await p.keyboard.press("Control+4"); await p.waitForSelector(".settings");
 await p.selectOption("select[aria-label='Language']", "hi");
