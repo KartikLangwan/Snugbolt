@@ -50,4 +50,5 @@ export interface ChatSendArgs {
   temperature: number;
   web: boolean;
   searchEngine: string;
+  regenerate?: boolean;
 }

@@ -15,6 +15,7 @@ interface Props {
   left?: ReactNode;
   right?: ReactNode;
   disabledReason?: string;
+  sendDisabled?: boolean;
 }
 
 export function Composer(p: Props) {
@@ -33,7 +34,7 @@ export function Composer(p: Props) {
   const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
     const send = s.enterSends ? !e.shiftKey : e.ctrlKey || e.metaKey;
-    if (send) { e.preventDefault(); if (!p.busy) p.onSend(); }
+    if (send) { e.preventDefault(); if (!p.busy && !p.sendDisabled) p.onSend(); }
   };
 
   return (
@@ -53,7 +54,7 @@ export function Composer(p: Props) {
             {p.busy ? (
               <button className="send stop" onClick={p.onStop} aria-label={t("chat.stop")} title={t("chat.stop")}><Icon name="stop" size={14} /></button>
             ) : (
-              <button className="send" onClick={p.onSend} disabled={!p.value.trim()} aria-label={t("chat.send")} title={t("chat.send")}><Icon name="send" size={16} strokeWidth={2.4} /></button>
+              <button className="send" onClick={p.onSend} disabled={!p.value.trim() || p.sendDisabled} aria-label={t("chat.send")} title={t("chat.send")}><Icon name="send" size={16} strokeWidth={2.4} /></button>
             )}
           </div>
         </div>

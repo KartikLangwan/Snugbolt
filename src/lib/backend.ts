@@ -61,7 +61,7 @@ export const backend = {
   cancelChat: (): Promise<void> => (inTauri ? invoke("cancel_chat") : mock.cancelChat()),
   chatSend(a: ChatSendArgs, on: (e: StreamEvent) => void): Promise<void> {
     if (!inTauri) return mock.chatSend(a, on);
-    return invoke("chat_send", { chatId: a.chatId, mode: a.mode, text: a.text, posture: a.posture, date: a.date, temperature: a.temperature, web: a.web, searchEngine: a.searchEngine, onEvent: chan(on) });
+    return invoke("chat_send", { opts: { chatId: a.chatId, mode: a.mode, text: a.text, posture: a.posture, date: a.date, temperature: a.temperature, web: a.web, searchEngine: a.searchEngine, regenerate: !!a.regenerate }, onEvent: chan(on) });
   },
 
   async pickFolder(): Promise<string | null> {

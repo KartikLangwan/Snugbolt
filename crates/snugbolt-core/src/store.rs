@@ -100,6 +100,15 @@ impl Store {
         if n == 0 { Err(StoreError::NotFound) } else { Ok(()) }
     }
 
+    /// Regenerate: drop everything after the last user message (old answer, tool cards, sources).
+    pub fn delete_after_last_user(&self, chat_id: i64) -> Result<usize, StoreError> {
+        let n = self.conn.execute(
+            "DELETE FROM messages WHERE chat_id=?1 AND id > COALESCE((SELECT MAX(id) FROM messages WHERE chat_id=?1 AND role='user'), 0)",
+            params![chat_id],
+        )?;
+        Ok(n)
+    }
+
     pub fn messages(&self, chat_id: i64) -> Result<Vec<Message>, StoreError> {
         let mut st = self.conn.prepare("SELECT id,chat_id,role,content,origin,created_at FROM messages WHERE chat_id=?1 ORDER BY id")?;
         let rows = st.query_map(params![chat_id], |r| {
@@ -163,6 +172,21 @@ mod tests {
         s.update_message(m.id, "{\"status\":\"done\"}").unwrap();
         assert!(s.messages(c.id).unwrap()[0].content.contains("done"));
         assert!(matches!(s.update_message(999, "x"), Err(StoreError::NotFound)));
+    }
+
+    #[test]
+    fn regenerate_removes_only_what_follows_the_last_user_message() {
+        let s = Store::open_in_memory().unwrap();
+        let c = s.create_chat("x", "code", 1).unwrap();
+        s.add_message(c.id, "user", "q1", "local", 2).unwrap();
+        s.add_message(c.id, "assistant", "a1", "local", 3).unwrap();
+        s.add_message(c.id, "user", "q2", "local", 4).unwrap();
+        s.add_message(c.id, "tool", "{}", "local", 5).unwrap();
+        s.add_message(c.id, "assistant", "a2", "local", 6).unwrap();
+        assert_eq!(s.delete_after_last_user(c.id).unwrap(), 2);
+        let left: Vec<String> = s.messages(c.id).unwrap().into_iter().map(|m| m.content).collect();
+        assert_eq!(left, vec!["q1", "a1", "q2"]);
+        assert_eq!(s.delete_after_last_user(c.id).unwrap(), 0, "idempotent");
     }
 
     #[test]

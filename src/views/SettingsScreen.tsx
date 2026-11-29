@@ -10,7 +10,7 @@ type Opt = { value: string; label: string; tr?: boolean };
 type Field =
   | { kind: "toggle"; setting: keyof Settings; label: Key; phase?: number }
   | { kind: "select"; setting: keyof Settings; label: Key; help?: Key; options: Opt[]; phase?: number }
-  | { kind: "number"; setting: keyof Settings; label: Key; help?: Key; step?: number; phase?: number }
+  | { kind: "number"; setting: keyof Settings; label: Key; help?: Key; step?: number; min?: number; max?: number; phase?: number }
   | { kind: "text" | "password"; setting: string; label: Key; help?: Key; phase?: number };
 
 interface Section { id: string; title: Key; fields?: Field[]; special?: "privacy" | "shortcuts" | "advanced" | "hardware" }
@@ -24,13 +24,13 @@ const SECTIONS: Section[] = [
     { kind: "toggle", setting: "tray", label: "set.tray", phase: 6 },
   ] },
   { id: "models", title: "settings.models", fields: [
-    { kind: "number", setting: "context", label: "set.context", help: "set.context.help", step: 1024 },
-    { kind: "number", setting: "threads", label: "set.threads" },
+    { kind: "number", setting: "context", label: "set.context", help: "set.context.help", step: 1024, min: 1024, max: 131072 },
+    { kind: "number", setting: "threads", label: "set.threads", min: 0, max: 128 },
     { kind: "toggle", setting: "flash", label: "set.flash" },
-    { kind: "number", setting: "idleUnload", label: "set.idleUnload" },
+    { kind: "number", setting: "idleUnload", label: "set.idleUnload", min: 0, max: 1440 },
   ] },
   { id: "chat", title: "settings.chat", fields: [
-    { kind: "number", setting: "temperature", label: "set.temperature", step: 0.1 },
+    { kind: "number", setting: "temperature", label: "set.temperature", step: 0.1, min: 0, max: 2 },
     { kind: "toggle", setting: "autoTitle", label: "set.autoTitle" },
     { kind: "toggle", setting: "enterSends", label: "set.enterSends" },
     { kind: "toggle", setting: "showTps", label: "set.showTps" },
@@ -79,7 +79,11 @@ export function SettingsScreen({ info, hw, onBack, onCleared }: { info: AppInfo 
         </select>
       );
     } else if (f.kind === "number") {
-      control = <input type="number" step={f.step ?? 1} aria-label={t(f.label)} disabled={disabled} value={Number(val ?? 0)} onChange={(e) => setSetting(f.setting as string, Number(e.target.value))} />;
+      control = <input type="number" step={f.step ?? 1} min={f.min} max={f.max} aria-label={t(f.label)} disabled={disabled} value={Number(val ?? 0)} onChange={(e) => {
+        const n = Number(e.target.value);
+        if (e.target.value === "" || Number.isNaN(n)) return; // never store a broken number
+        setSetting(f.setting as string, Math.min(f.max ?? Infinity, Math.max(f.min ?? -Infinity, n)));
+      }} />;
     } else {
       control = <input type={f.kind} aria-label={t(f.label)} disabled={disabled} value={String(val ?? "")} onChange={(e) => setSetting(f.setting, e.target.value)} />;
     }

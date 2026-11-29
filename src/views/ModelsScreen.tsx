@@ -3,6 +3,7 @@ import { FIT_UI, fmtBytes } from "../components/ModelPicker";
 import { backend, type Fit } from "../lib/backend";
 import { Icon } from "../lib/icons";
 import { useSettings } from "../lib/settings";
+import { toast } from "../lib/toast";
 import type { DownloadEvent, EngineStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel } from "../lib/types";
 import { useT } from "../lib/useT";
 
@@ -12,7 +13,7 @@ interface Props {
   hw: Hardware | null;
   loadingId: string | null;
   onLoad: (m: LocalModel) => void;
-  onUnload: () => void;
+  onUnload: () => Promise<void> | void;
   onBack: () => void;
   refresh: () => Promise<void>;
 }
@@ -39,7 +40,7 @@ export function ModelsScreen(p: Props) {
   const doInstall = async () => {
     setInstallErr("");
     setInstall({ stage: "check", done: 0, total: 0 });
-    try { await backend.engineInstall(backendChoice, setInstall); await p.refresh(); } catch (e) { setInstallErr(String(e)); }
+    try { await backend.engineInstall(backendChoice, setInstall); await p.refresh(); toast.ok(t("setup.done")); } catch (e) { setInstallErr(String(e)); }
     setInstall(null);
   };
   const search = async () => {
@@ -56,12 +57,14 @@ export function ModelsScreen(p: Props) {
   };
   const download = async (repo: string, file: string) => {
     const id = `${repo}/${file}`;
-    try { await backend.downloadModel(repo, file, s.hfToken, (e) => setDl((x) => ({ ...x, [id]: e }))); await p.refresh(); } catch { /* state already shows the error */ }
+    try { await backend.downloadModel(repo, file, s.hfToken, (e) => setDl((x) => ({ ...x, [id]: e }))); await p.refresh(); } catch (e) { if (!String(e).includes("cancelled")) toast.error(String(e)); }
   };
   const remove = async (m: LocalModel) => {
     if (!m.external && !window.confirm(t("models.confirmDelete"))) return;
-    if (p.engine.model === m.id) p.onUnload();
-    await backend.deleteModel(m.path);
+    try {
+      if (p.engine.model === m.id) await p.onUnload(); // a loaded file is locked on Windows
+      await backend.deleteModel(m.path);
+    } catch (e) { toast.error(String(e)); }
     await p.refresh();
   };
   const importFile = async () => { const f = await backend.pickGguf(); if (f) { try { await backend.importModel(f); await p.refresh(); } catch (e) { setSearchErr(String(e)); } } };

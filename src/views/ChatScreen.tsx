@@ -6,6 +6,7 @@ import { PosturePicker } from "../components/PosturePicker";
 import { RightPanel } from "../components/RightPanel";
 import { ToolCardView } from "../components/ToolCardView";
 import { backend } from "../lib/backend";
+import { cleanError } from "../lib/toast";
 import { Icon } from "../lib/icons";
 import { setSetting, useSettings } from "../lib/settings";
 import { applyEvent, changesFromItems, itemsFromMessages } from "../lib/stream";
@@ -25,6 +26,7 @@ interface Props {
   onLoad: (m: LocalModel) => void;
   onUnload: () => void;
   onManage: () => void;
+  refreshEngine: () => Promise<void>;
   workspaces: string[];
   onAddFolder: () => void;
   onRemoveFolder: (p: string) => void;
@@ -36,8 +38,9 @@ export function ChatScreen(p: Props) {
   const [items, setItems] = useState<Item[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
-  const [lastPrompt, setLastPrompt] = useState("");
   const idRef = useRef<number | null>(p.chatId);
+  const runRef = useRef(0); // identifies the current answer; events from older answers are ignored
+  const busyRef = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const posture = (["plan", "ask", "accept_edits", "full"].includes(s.posture) ? s.posture : "ask") as Posture;
@@ -52,10 +55,14 @@ export function ChatScreen(p: Props) {
   useEffect(() => {
     if (p.chatId === idRef.current) return;
     idRef.current = p.chatId;
+    if (busyRef.current) { runRef.current++; busyRef.current = false; void backend.cancelChat(); }
     setBusy(false);
     if (p.chatId === null) setItems([]);
     else void backend.listMessages(p.chatId).then((m) => setItems(itemsFromMessages(m)));
   }, [p.chatId]);
+
+  // Leaving the screen (mode switch, settings, models) while answering stops the answer.
+  useEffect(() => () => { if (busyRef.current) { runRef.current++; void backend.cancelChat(); } }, []);
 
   useEffect(() => { if (stick.current) scroller.current?.scrollTo({ top: scroller.current.scrollHeight }); }, [items]);
   const onScroll = () => {
@@ -63,33 +70,46 @@ export function ChatScreen(p: Props) {
     if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   };
 
-  const send = useCallback(async (override?: string) => {
-    const text = (override ?? input).trim();
-    if (!text || busy) return;
-    setInput("");
-    setLastPrompt(text);
+  const send = useCallback(async (regenerate = false) => {
+    const text = input.trim();
+    if (busyRef.current || p.loadingId !== null) return;
+    if (!regenerate && !text) return;
+    const lastUser = [...items].reverse().find((i) => i.kind === "user");
+    const sendText = regenerate ? (lastUser?.kind === "user" ? lastUser.text : "") : text;
+    if (regenerate && !sendText) return;
     stick.current = true;
-    let cid = idRef.current;
-    if (cid === null) {
-      const c = await backend.createChat(s.autoTitle ? text.slice(0, 40) : t("chat.untitled"), p.mode);
-      cid = c.id;
-      idRef.current = c.id;
-      await p.onChatCreated(c.id);
-    }
-    setItems((x) => [...x, { kind: "user", key: "u" + Date.now(), text }]);
+    busyRef.current = true;
     setBusy(true);
+    const run = ++runRef.current;
+    const live = (fn: () => void) => { if (runRef.current === run) fn(); };
     try {
+      let cid = idRef.current;
+      if (regenerate) {
+        // Drop the old answer from the screen; Rust drops it from storage.
+        setItems((x) => { const i = x.map((y) => y.kind === "user").lastIndexOf(true); return i >= 0 ? x.slice(0, i + 1) : x; });
+      } else {
+        setInput("");
+        if (cid === null) {
+          const c = await backend.createChat(s.autoTitle ? text.slice(0, 40) : t("chat.untitled"), p.mode);
+          cid = c.id;
+          idRef.current = c.id;
+          await p.onChatCreated(c.id);
+        }
+        setItems((x) => [...x, { kind: "user", key: "u" + Date.now(), text }]);
+      }
+      if (cid === null) return;
       await backend.chatSend(
-        { chatId: cid, mode: p.mode, text, posture, date: new Date().toISOString().slice(0, 10), temperature: Number(s.temperature) || 0.7, web: s.webSearch, searchEngine: String(s.searchEngine) },
-        (ev) => setItems((x) => applyEvent(x, ev)),
+        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: Number(s.temperature) || 0.7, web: s.webSearch, searchEngine: String(s.searchEngine), regenerate },
+        (ev) => live(() => setItems((x) => applyEvent(x, ev))),
       );
     } catch (e) {
-      setItems((x) => applyEvent(x, { type: "error", message: String(e) }));
+      live(() => setItems((x) => applyEvent(x, { type: "error", message: cleanError(e) })));
     } finally {
-      setBusy(false);
+      if (runRef.current === run) { busyRef.current = false; setBusy(false); }
       await p.onChanged();
+      await p.refreshEngine(); // the engine may have stopped; keep the model indicator honest
     }
-  }, [input, busy, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, posture, p, t]);
+  }, [input, items, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, posture, p, t]);
 
   const lastAiIdx = useMemo(() => items.map((i) => i.kind === "ai").lastIndexOf(true), [items]);
   const changes = useMemo(() => changesFromItems(items), [items]);
@@ -99,12 +119,13 @@ export function ChatScreen(p: Props) {
 
   const composer = (
     <Composer
-      value={input} onChange={setInput} onSend={() => void send()} onStop={() => void backend.cancelChat()} busy={busy}
+      value={input} onChange={setInput} onSend={() => void send(false)} onStop={() => void backend.cancelChat()} busy={busy}
       placeholder={isCode ? t("chat.placeholderCode") : t("chat.placeholder")}
       webOn={s.webSearch} onToggleWeb={() => setSetting("webSearch", !s.webSearch)}
       left={isCode ? <PosturePicker value={posture} onChange={(v) => setSetting("posture", v)} /> : undefined}
       right={<ModelPicker engine={p.engine} models={p.models} hw={p.hw} loadingId={p.loadingId} onLoad={p.onLoad} onUnload={p.onUnload} onManage={p.onManage} />}
-      disabledReason={noFolder ? t("code.needFolder") : undefined}
+      disabledReason={p.loadingId !== null ? t("picker.loading") : noFolder ? t("code.needFolder") : undefined}
+      sendDisabled={p.loadingId !== null}
     />
   );
 
@@ -152,7 +173,7 @@ export function ChatScreen(p: Props) {
                 {items.map((it, i) => {
                   switch (it.kind) {
                     case "user": return <UserMsg key={it.key} text={it.text} />;
-                    case "ai": return <AiMsg key={it.key} text={it.text} live={it.live} stats={it.stats} onRetry={i === lastAiIdx && !busy && lastPrompt ? () => void send(lastPrompt) : undefined} />;
+                    case "ai": return <AiMsg key={it.key} text={it.text} live={it.live} stats={it.stats} onRetry={i === lastAiIdx && !busy ? () => void send(true) : undefined} />;
                     case "tool": return <ToolCardView key={it.key} card={it.card} onDecide={(id, allow) => void backend.approveTool(id, allow)} />;
                     case "sources": return <SourcesRow key={it.key} items={it.items} />;
                     case "error": return <ErrorRow key={it.key} text={it.text} />;

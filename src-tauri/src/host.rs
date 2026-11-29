@@ -26,6 +26,8 @@ pub struct AppState {
     pub engine: Mutex<Option<Engine>>,
     pub opts: Mutex<EngineOpts>,
     pub loading: AtomicBool,
+    pub busy: AtomicBool,
+    pub installing: AtomicBool,
     pub cancel: Arc<AtomicBool>,
     pub install_cancel: AtomicBool,
     pub approvals: Mutex<HashMap<String, mpsc::Sender<bool>>>,
@@ -37,7 +39,7 @@ impl AppState {
     pub fn new(store: Store, data_dir: PathBuf, portable: bool) -> Self {
         Self {
             store: Mutex::new(store), data_dir, portable, hardware: Mutex::new(None), engine: Mutex::new(None), opts: Mutex::new(EngineOpts::default()),
-            loading: AtomicBool::new(false), cancel: Arc::new(AtomicBool::new(false)), install_cancel: AtomicBool::new(false),
+            loading: AtomicBool::new(false), busy: AtomicBool::new(false), installing: AtomicBool::new(false), cancel: Arc::new(AtomicBool::new(false)), install_cancel: AtomicBool::new(false),
             approvals: Mutex::new(HashMap::new()), downloads: Mutex::new(HashMap::new()), search_cache: Mutex::new(QueryCache::default()),
         }
     }
@@ -63,6 +65,14 @@ impl AppState {
     }
     pub fn engine_version(&self) -> Option<String> {
         std::fs::read_to_string(self.data_dir.join("engine").join("version.txt")).ok().map(|s| s.trim().to_string())
+    }
+}
+
+/// Clears an "in progress" flag when the work ends, however it ends (return, error, panic).
+pub struct FlagGuard<'a>(pub &'a AtomicBool);
+impl Drop for FlagGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 

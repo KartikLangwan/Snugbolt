@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Sidebar } from "./components/Sidebar";
+import { Toasts } from "./components/Toasts";
+import { toast } from "./lib/toast";
 import { backend, type AppInfo, type Chat } from "./lib/backend";
 import { Icon } from "./lib/icons";
 import { getSettings, setSetting, useSettings } from "./lib/settings";
@@ -27,6 +29,7 @@ export default function App() {
   const [workspaces, setWorkspaces] = useState<string[]>([]);
   const [fresh, setFresh] = useState<Record<Mode, number>>({ chat: 0, code: 0 }); // bump to reset a screen
   const autoloaded = useRef(false);
+  const loadingRef = useRef(false); // a model load is in flight (state updates are async, a ref is not)
 
   const refreshChats = useCallback(async () => setChats(await backend.listChats()), []);
   const refreshEngine = useCallback(async () => { setEngine(await backend.engineStatus()); setModels(await backend.listModels()); }, []);
@@ -48,19 +51,23 @@ export default function App() {
   }, [settings.theme, settings.lang]);
 
   const loadModel = useCallback(async (m: LocalModel) => {
+    if (loadingRef.current) return; // one load at a time
+    loadingRef.current = true;
+    autoloaded.current = true; // any manual load also means "startup auto-load is done"
     setLoadingId(m.id);
     try {
       const s = getSettings();
       await backend.loadModel(m.path, { ctx: Number(s.context) || 8192, idleMinutes: Number(s.idleUnload) || 0, threads: Number(s.threads) || 0, flashAttn: !!s.flash });
       setSetting("lastModel", m.id);
     } catch (e) {
-      window.alert(String(e));
+      toast.error(String(e));
     }
+    loadingRef.current = false;
     setLoadingId(null);
     await refreshEngine();
   }, [refreshEngine]);
 
-  const unload = useCallback(async () => { await backend.unloadModel(); await refreshEngine(); }, [refreshEngine]);
+  const unload = useCallback(async () => { try { await backend.unloadModel(); } catch (e) { toast.error(String(e)); } await refreshEngine(); }, [refreshEngine]);
 
   // Load the last model once, in the background, so the first message is fast.
   useEffect(() => {
@@ -77,8 +84,10 @@ export default function App() {
   }, [engine.running, refreshEngine]);
 
   const addFolder = useCallback(async () => {
-    const p = await backend.pickFolder();
-    if (p) setWorkspaces(await backend.addWorkspace(p));
+    try {
+      const p = await backend.pickFolder();
+      if (p) setWorkspaces(await backend.addWorkspace(p));
+    } catch (e) { toast.error(String(e)); }
   }, []);
 
   const goMode = useCallback((m: Mode) => { setMode(m); setScreen("main"); }, []);
@@ -125,14 +134,15 @@ export default function App() {
             onChatCreated={async (id) => { setActive((a) => ({ ...a, [mode]: id })); await refreshChats(); }}
             onChanged={refreshChats}
             engine={engine} models={models} hw={hw} loadingId={loadingId}
-            onLoad={(m) => void loadModel(m)} onUnload={() => void unload()} onManage={() => setScreen("models")}
+            onLoad={(m) => void loadModel(m)} onUnload={() => void unload()} onManage={() => setScreen("models")} refreshEngine={refreshEngine}
             workspaces={workspaces} onAddFolder={() => void addFolder()}
-            onRemoveFolder={async (p) => setWorkspaces(await backend.removeWorkspace(p))}
+            onRemoveFolder={async (p) => { try { setWorkspaces(await backend.removeWorkspace(p)); } catch (e) { toast.error(String(e)); } }}
           />
         )}
         {screen === "models" && <ModelsScreen engine={engine} models={models} hw={hw} loadingId={loadingId} onLoad={(m) => void loadModel(m)} onUnload={() => void unload()} onBack={() => setScreen("main")} refresh={refreshEngine} />}
         {screen === "settings" && <SettingsScreen info={info} hw={hw} onBack={() => setScreen("main")} onCleared={async () => { setActive({ chat: null, code: null }); setFresh((f) => ({ chat: f.chat + 1, code: f.code + 1 })); await refreshChats(); }} />}
       </main>
+      <Toasts />
     </div>
   );
 }

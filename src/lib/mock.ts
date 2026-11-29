@@ -74,11 +74,14 @@ export const mock = {
     return tree[rel === "." ? "" : rel] ?? [];
   },
   approveTool(id: string, allow: boolean) { approvals.get(id)?.(allow); return Promise.resolve(); },
-  cancelChat() { cancelled = true; return Promise.resolve(); },
+  cancelChat() { cancelled = true; approvals.forEach((r) => r(false)); return Promise.resolve(); },
 
   async chatSend(a: ChatSendArgs, on: (e: StreamEvent) => void): Promise<void> {
     cancelled = false;
-    push(a.chatId, "user", a.text);
+    if (a.regenerate) {
+      const lastUser = [...db.messages].reverse().find((m) => m.chat_id === a.chatId && m.role === "user");
+      db.messages = db.messages.filter((m) => m.chat_id !== a.chatId || !lastUser || m.id <= lastUser.id);
+    } else push(a.chatId, "user", a.text);
     if (!loaded) { on({ type: "error", message: "No model is loaded. Pick a model at the bottom of the chat (or open Models to download one)." }); return; }
     const say = async (text: string) => { for (const w of text.split(/(\s+)/)) { if (cancelled) return; on({ type: "token", text: w }); await sleep(14); } };
     const tool = async (card: ToolCard, needsApproval: boolean): Promise<boolean> => {

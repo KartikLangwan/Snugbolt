@@ -21,6 +21,22 @@ impl ChatClient {
     }
 }
 
+/// Turn raw engine errors into something a person can act on.
+pub fn friendly(msg: &str) -> String {
+    let m = msg.to_lowercase();
+    if m.contains("exceed") && m.contains("context") || m.contains("context size") || m.contains("n_ctx") || m.contains("too long") {
+        "This conversation is too long for the model's context window. Start a new chat, or raise Context length in Settings > Models & Engine and reload the model.".into()
+    } else if m.contains("could not reach the engine") || m.contains("connection refused") || m.contains("connection reset") || m.contains("broken pipe") {
+        "The local engine stopped responding. Pick the model again in the model menu to reload it.".into()
+    } else if m.contains("loading model") || m.contains("503") {
+        "The model is still loading. Try again in a moment.".into()
+    } else if m.contains("out of memory") || m.contains("cuda error") || m.contains("failed to allocate") {
+        "The model ran out of memory. Pick a smaller model or lower Context length in Settings, then reload.".into()
+    } else {
+        msg.to_string()
+    }
+}
+
 pub fn messages_to_json(msgs: &[ChatMsg]) -> Vec<Value> {
     msgs.iter()
         .map(|m| match m.role.as_str() {
@@ -176,6 +192,15 @@ mod tests {
         let sse = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hmm\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
         let (r, shown) = run(sse);
         assert_eq!((r.content.as_str(), shown.as_str()), ("ok", "ok"));
+    }
+
+    #[test]
+    fn friendly_errors_tell_people_what_to_do() {
+        assert!(friendly("engine returned 400: request (5000 tokens) exceeds the available context size (4096 tokens)").contains("too long"));
+        assert!(friendly("could not reach the engine: Connection refused").contains("Pick the model again"));
+        assert!(friendly("engine returned 503: Loading model").contains("still loading"));
+        assert!(friendly("CUDA error: out of memory").contains("smaller model"));
+        assert_eq!(friendly("something unusual"), "something unusual");
     }
 
     #[test]

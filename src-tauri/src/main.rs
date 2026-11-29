@@ -2,7 +2,7 @@
 
 mod host;
 
-use host::{AppState, DownloadEvent, InstallEvent};
+use host::{AppState, DownloadEvent, FlagGuard, InstallEvent};
 use serde::Serialize;
 use snugbolt_core::{
     agent::{run_agent, ChatMsg, StreamEvent},
@@ -87,6 +87,8 @@ fn engine_install(st: tauri::State<AppState>, backend: String, on_event: Channel
         "cpu" => install::Backend::Cpu,
         _ => install::choose_backend(hw.gpu_name.is_some(), cfg!(windows)),
     };
+    if st.installing.swap(true, Ordering::SeqCst) { return Err("The engine is already being installed.".into()); }
+    let _install_guard = FlagGuard(&st.installing);
     st.install_cancel.store(false, Ordering::Relaxed);
     let say = |stage: &str, done: u64, total: u64| { let _ = on_event.send(InstallEvent { stage: stage.into(), done, total }); };
     say("check", 0, 0);
@@ -165,7 +167,11 @@ fn hf_files(repo: String, token: Option<String>) -> Res<Vec<hf::HfFile>> { hf::f
 fn download_model(st: tauri::State<AppState>, repo: String, file: String, token: Option<String>, on_event: Channel<DownloadEvent>) -> Res<String> {
     let id = format!("{repo}/{file}");
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    st.downloads.lock().unwrap().insert(id.clone(), cancel.clone());
+    {
+        let mut d = st.downloads.lock().unwrap();
+        if d.contains_key(&id) { return Err("This file is already downloading.".into()); }
+        d.insert(id.clone(), cancel.clone());
+    }
     let send = |state: &str, done: u64, total: u64, error: Option<String>| { let _ = on_event.send(DownloadEvent { id: id.clone(), done, total, state: state.into(), error }); };
     send("running", 0, 0, None);
     let r = hf::download(&repo, &file, &st.models_dir(), token.as_deref(), &cancel, &mut |p| send("running", p.done, p.total, None));
@@ -184,6 +190,8 @@ fn cancel_download(st: tauri::State<AppState>, id: String) {
 
 #[tauri::command(async)]
 fn load_model(st: tauri::State<AppState>, path: String, ctx: u32, idle_minutes: u32, threads: u32, flash_attn: bool) -> Res<u64> {
+    if st.busy.load(Ordering::SeqCst) { return Err("An answer is being written. Press Stop first, then change the model.".into()); }
+    if st.loading.load(Ordering::SeqCst) { return Err("A model is already loading.".into()); }
     let bin = st.find_binary().ok_or("The engine is not installed yet. Open Models and install it first.")?;
     st.loading.store(true, Ordering::Relaxed);
     if let Some(mut old) = st.engine.lock().unwrap().take() { old.stop(); }
@@ -197,8 +205,10 @@ fn load_model(st: tauri::State<AppState>, path: String, ctx: u32, idle_minutes: 
 }
 
 #[tauri::command]
-fn unload_model(st: tauri::State<AppState>) {
+fn unload_model(st: tauri::State<AppState>) -> Res<()> {
+    if st.busy.load(Ordering::SeqCst) { return Err("An answer is being written. Press Stop first, then unload the model.".into()); }
     if let Some(mut e) = st.engine.lock().unwrap().take() { e.stop(); }
+    Ok(())
 }
 
 // ---------- workspaces (Code mode) ----------
@@ -234,15 +244,40 @@ fn approve_tool(st: tauri::State<AppState>, id: String, allow: bool) {
 #[tauri::command]
 fn cancel_chat(st: tauri::State<AppState>) { st.cancel.store(true, Ordering::Relaxed); }
 
-#[tauri::command(async)]
-#[allow(clippy::too_many_arguments)]
-fn chat_send(app: AppHandle, chat_id: i64, mode: String, text: String, posture: String, date: String, temperature: f32, web: bool, search_engine: String, on_event: Channel<StreamEvent>) -> Res<()> {
-    let st = app.state::<AppState>();
-    st.cancel.store(false, Ordering::Relaxed);
-    let m = if mode == "code" { Mode::Code } else { Mode::Chat };
-    let posture = match posture.as_str() { "plan" => Posture::Plan, "accept_edits" => Posture::AcceptEdits, "full" => Posture::Full, _ => Posture::Ask };
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendOpts {
+    chat_id: i64,
+    mode: String,
+    text: String,
+    posture: String,
+    date: String,
+    temperature: f32,
+    web: bool,
+    search_engine: String,
+    /// Re-run the last user message: drop the old answer instead of adding a new user message.
+    #[serde(default)]
+    regenerate: bool,
+}
 
-    st.store.lock().unwrap().add_message(chat_id, "user", &text, "local", now()).map_err(err)?;
+#[tauri::command(async)]
+fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> Res<()> {
+    let st = app.state::<AppState>();
+    // One answer at a time: there is one engine slot, and mixed output would be worse than waiting.
+    if st.busy.swap(true, Ordering::SeqCst) {
+        let _ = on_event.send(StreamEvent::Error { message: "Another answer is still being written. Wait for it, or press Stop.".into() });
+        return Ok(());
+    }
+    let _guard = FlagGuard(&st.busy);
+    st.cancel.store(false, Ordering::Relaxed);
+    let m = if opts.mode == "code" { Mode::Code } else { Mode::Chat };
+    let posture = match opts.posture.as_str() { "plan" => Posture::Plan, "accept_edits" => Posture::AcceptEdits, "full" => Posture::Full, _ => Posture::Ask };
+
+    {
+        let store = st.store.lock().unwrap();
+        if opts.regenerate { store.delete_after_last_user(opts.chat_id).map_err(err)?; }
+        else { store.add_message(opts.chat_id, "user", &opts.text, "local", now()).map_err(err)?; }
+    }
     let base = st.engine.lock().unwrap().as_mut().and_then(|e| if e.is_running() { Some(e.base_url()) } else { None });
     let Some(base) = base else {
         let _ = on_event.send(StreamEvent::Error { message: "No model is loaded. Pick a model at the bottom of the chat (or open Models to download one).".into() });
@@ -251,9 +286,9 @@ fn chat_send(app: AppHandle, chat_id: i64, mode: String, text: String, posture: 
 
     // History: user/assistant text only, newest kept, trimmed to ~60% of the context window.
     let ctx = st.opts.lock().unwrap().ctx as usize;
-    let history = st.store.lock().unwrap().messages(chat_id).map_err(err)?;
+    let history = st.store.lock().unwrap().messages(opts.chat_id).map_err(err)?;
     let mut msgs: Vec<ChatMsg> = history.iter().filter(|h| h.role == "user" || h.role == "assistant").map(|h| ChatMsg::new(&h.role, &h.content)).collect();
-    let sys = build_system_prompt(&date, m);
+    let sys = build_system_prompt(&opts.date, m);
     let mut budget = (ctx * 6 / 10).saturating_sub(estimate_tokens(&sys) + 400);
     let mut keep = 0usize;
     for h in msgs.iter().rev() { let t = estimate_tokens(&h.content); if t > budget && keep > 0 { break; } budget = budget.saturating_sub(t); keep += 1; }
@@ -263,8 +298,8 @@ fn chat_send(app: AppHandle, chat_id: i64, mode: String, text: String, posture: 
 
     let ws = if m == Mode::Code { Workspace::new(st.workspaces().into_iter().map(PathBuf::from).collect()) } else { Workspace::default() };
     let mut client = ChatClient::local(base, st.cancel.clone());
-    client.temperature = temperature.clamp(0.0, 2.0);
-    let mut host = host::TauriHost::new(app.clone(), chat_id, on_event.clone(), ws.roots().first().cloned(), web, search_engine);
+    client.temperature = opts.temperature.clamp(0.0, 2.0);
+    let mut host = host::TauriHost::new(app.clone(), opts.chat_id, on_event.clone(), ws.roots().first().cloned(), opts.web, opts.search_engine.clone());
 
     let t0 = std::time::Instant::now();
     let result = run_agent(&mut client, &mut host, &ws, m, posture, &mut convo);
@@ -275,7 +310,7 @@ fn chat_send(app: AppHandle, chat_id: i64, mode: String, text: String, posture: 
             let tps = if ms > 0 { out.tokens as f32 / (ms as f32 / 1000.0) } else { 0.0 };
             let _ = on_event.send(StreamEvent::Done { tokens: out.tokens, tps, ms });
         }
-        Err(e) => { let _ = on_event.send(StreamEvent::Error { message: e }); }
+        Err(e) => { let _ = on_event.send(StreamEvent::Error { message: snugbolt_runtime::llm::friendly(&e) }); }
     }
     Ok(())
 }
