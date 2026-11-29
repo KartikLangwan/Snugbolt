@@ -6,6 +6,11 @@ export type Theme = "system" | "light" | "dark";
 export interface Settings {
   lang: Lang;
   theme: Theme;
+  accent: string;
+  textSize: string;
+  density: string;
+  reduceMotion: boolean;
+  highContrast: boolean;
   webSearch: boolean;
   searchEngine: string;
   searchResults: number;
@@ -47,6 +52,11 @@ export interface Settings {
 export const DEFAULTS: Settings = {
   lang: "en",
   theme: "system",
+  accent: "blue",
+  textSize: "normal",
+  density: "comfortable",
+  reduceMotion: false,
+  highContrast: false,
   webSearch: true,
   searchEngine: "exa",
   searchResults: 5,

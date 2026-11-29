@@ -1,3 +1,4 @@
+import { applyAppearance } from "./lib/appearance";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
 import { Sidebar } from "./components/Sidebar";
@@ -58,6 +59,7 @@ export default function App() {
     root.dataset.theme = dark ? "dark" : "light";
     root.lang = settings.lang;
   }, [settings.theme, settings.lang]);
+  useEffect(() => { applyAppearance(document.documentElement, settings); }, [settings.accent, settings.textSize, settings.density, settings.reduceMotion, settings.highContrast]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadModel = useCallback(async (m: LocalModel) => {
     if (loadingRef.current) return; // one load at a time

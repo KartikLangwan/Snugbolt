@@ -5,6 +5,7 @@ import { Icon } from "../lib/icons";
 import { LANGUAGES, type Key, type Lang } from "../i18n";
 import { setSetting, useSettings, type Settings, type Theme } from "../lib/settings";
 import type { Hardware } from "../lib/types";
+import { ACCENTS } from "../lib/appearance";
 import { CloudEditor } from "./CloudEditor";
 import { McpEditor } from "./McpEditor";
 import { DEFAULT_PERSONAS, parseMemory, parsePersonas, type Persona } from "../lib/instructions";
@@ -19,16 +20,22 @@ type Field =
   | { kind: "text" | "password"; setting: string; label: Key; help?: Key; phase?: number }
   | { kind: "textarea"; setting: string; label: Key; help?: Key; max?: number; phase?: undefined };
 
-interface Section { id: string; title: Key; fields?: Field[]; special?: "privacy" | "shortcuts" | "advanced" | "hardware" | "diagnostics" | "personas" | "memory" | "mcp" | "cloud" }
+interface Section { id: string; title: Key; fields?: Field[]; special?: "privacy" | "shortcuts" | "advanced" | "hardware" | "diagnostics" | "personas" | "memory" | "mcp" | "cloud" | "accent" }
 
 const SECTIONS: Section[] = [
   { id: "general", title: "settings.general", fields: [
     { kind: "select", setting: "lang", label: "set.language", help: "set.language.help", options: LANGUAGES.map((l) => ({ value: l.id, label: l.label })) },
-    { kind: "select", setting: "theme", label: "set.theme", options: [{ value: "system", label: "set.theme.system", tr: true }, { value: "light", label: "set.theme.light", tr: true }, { value: "dark", label: "set.theme.dark", tr: true }] },
     { kind: "toggle", setting: "autoload", label: "set.autoload" },
     { kind: "toggle", setting: "updateCheck", label: "set.updateCheck", help: "set.updateCheck.help" },
     { kind: "toggle", setting: "startup", label: "set.startup", phase: 6 },
     { kind: "toggle", setting: "tray", label: "set.tray", phase: 6 },
+  ] },
+  { id: "appearance", title: "settings.appearance", special: "accent", fields: [
+    { kind: "select", setting: "theme", label: "set.theme", options: [{ value: "system", label: "set.theme.system", tr: true }, { value: "light", label: "set.theme.light", tr: true }, { value: "dark", label: "set.theme.dark", tr: true }] },
+    { kind: "select", setting: "textSize", label: "set.textSize", options: [{ value: "small", label: "set.textSize.small", tr: true }, { value: "normal", label: "set.textSize.normal", tr: true }, { value: "large", label: "set.textSize.large", tr: true }, { value: "xlarge", label: "set.textSize.xlarge", tr: true }] },
+    { kind: "select", setting: "density", label: "set.density", options: [{ value: "comfortable", label: "set.density.comfortable", tr: true }, { value: "compact", label: "set.density.compact", tr: true }] },
+    { kind: "toggle", setting: "reduceMotion", label: "set.reduceMotion", help: "set.reduceMotion.help" },
+    { kind: "toggle", setting: "highContrast", label: "set.highContrast" },
   ] },
   { id: "models", title: "settings.models", fields: [
     { kind: "number", setting: "context", label: "set.context", help: "set.context.help", step: 1024, min: 1024, max: 131072 },
@@ -218,6 +225,12 @@ export function SettingsScreen({ info, hw, initialSection, onBack, onCleared }: 
               {section.special === "diagnostics" && <Diagnostics />}
               {section.special === "personas" && <PersonasEditor />}
               {section.special === "memory" && <MemoryEditor />}
+              {section.special === "accent" && (
+                <div className="setting"><span className="label">{t("set.accent")}</span>
+                  <div className="swatches" role="radiogroup" aria-label={t("set.accent")}>
+                    {ACCENTS.map((a) => <button key={a.id} role="radio" aria-checked={s.accent === a.id} aria-label={t(`accent.${a.id}` as Key)} title={t(`accent.${a.id}` as Key)} className={"swatch" + (s.accent === a.id ? " on" : "")} style={{ background: a.color }} onClick={() => setSetting("accent", a.id)}>{s.accent === a.id && <Icon name="check" size={14} strokeWidth={3} />}</button>)}
+                  </div></div>
+              )}
               {section.special === "mcp" && <McpEditor />}
               {section.special === "cloud" && <CloudEditor />}
               {section.special === "hardware" && (

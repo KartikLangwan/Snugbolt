@@ -353,6 +353,21 @@ await p.click("button:has-text('Remove key')"); await p.waitForSelector(".mcp-ro
 await p.keyboard.press("Control+1"); await p.waitForSelector(".modeswitch");
 await p.click(".model-chip"); ok((await p.locator(".menu-head:has-text('OpenAI')").count()) === 0, "a provider without a key offers no models"); await p.keyboard.press("Escape");
 
+// appearance: accent, text size, reduced motion apply at once and persist
+await p.keyboard.press("Control+4"); await p.waitForSelector(".settings"); await p.click(".nav-item:has-text('Appearance')");
+await p.click("button[role='radio'][aria-label='Violet']");
+ok((await p.evaluate(() => document.documentElement.dataset.accent)) === "violet", "choosing an accent colour applies it at once");
+ok((await p.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--blue").trim())) === "#7a5af8", "the accent changes the app's colour");
+await p.selectOption("select[aria-label='Text size']", "large");
+ok((await p.evaluate(() => document.documentElement.style.getPropertyValue("--ui-zoom"))) === "1.12", "text size scales the interface");
+await p.click("button[role='switch'][aria-label='Reduce motion']");
+ok((await p.evaluate(() => document.documentElement.dataset.motion)) === "reduced", "reduce motion switches animations off");
+await p.reload(); await p.waitForSelector(".modeswitch");
+ok((await p.evaluate(() => document.documentElement.dataset.accent)) === "violet", "appearance choices survive a restart");
+await p.keyboard.press("Control+4"); await p.waitForSelector(".settings"); await p.click(".nav-item:has-text('Appearance')");
+await p.click("button[role='radio'][aria-label='Blue']"); await p.selectOption("select[aria-label='Text size']", "normal"); await p.click("button[role='switch'][aria-label='Reduce motion']");
+await p.keyboard.press("Control+1"); await p.waitForSelector(".modeswitch");
+
 // keyboard + settings + language + theme
 await p.keyboard.press("Control+4"); await p.waitForSelector(".settings");
 await p.selectOption("select[aria-label='Language']", "hi");
