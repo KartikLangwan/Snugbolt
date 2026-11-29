@@ -1,0 +1,192 @@
+//! Manages one `llama-server` child process: build arguments, start, wait until healthy, stop.
+//! One model at a time. Fast-load choices: mmap (default), `--fit on` to place layers on the GPU
+//! automatically, flash attention, a single slot, prompt-cache reuse, and idle sleep.
+
+use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    #[error("llama-server not found at {0}")]
+    BinaryMissing(String),
+    #[error("model file not found: {0}")]
+    ModelMissing(String),
+    #[error("could not start the engine: {0}")]
+    Spawn(String),
+    #[error("the engine stopped while loading the model. Last log lines:\n{0}")]
+    Exited(String),
+    #[error("the model took too long to load (over {0}s)")]
+    Timeout(u64),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EngineOpts {
+    pub ctx: u32,
+    /// 0 = let llama.cpp decide.
+    pub threads: u32,
+    pub flash_attn: bool,
+    /// Unload the model after this many idle minutes (0 = never). The server reloads on demand.
+    pub idle_minutes: u32,
+}
+
+impl Default for EngineOpts {
+    fn default() -> Self {
+        Self { ctx: 8192, threads: 0, flash_attn: true, idle_minutes: 0 }
+    }
+}
+
+pub fn build_args(model: &Path, port: u16, o: &EngineOpts) -> Vec<String> {
+    let mut a: Vec<String> = vec![
+        "-m".into(), model.to_string_lossy().into_owned(),
+        "--host".into(), "127.0.0.1".into(),
+        "--port".into(), port.to_string(),
+        "-c".into(), o.ctx.to_string(),
+        // `--fit on` picks GPU layers (and trims context if needed) for the available memory.
+        "-fit".into(), "on".into(),
+        "-fa".into(), if o.flash_attn { "on".into() } else { "off".into() },
+        // One user, one slot: less memory, and the prompt cache is reused between turns.
+        "-np".into(), "1".into(),
+        "--cache-reuse".into(), "256".into(),
+        "--jinja".into(),
+    ];
+    if o.threads > 0 {
+        a.push("-t".into());
+        a.push(o.threads.to_string());
+    }
+    if o.idle_minutes > 0 {
+        a.push("--sleep-idle-seconds".into());
+        a.push((o.idle_minutes * 60).to_string());
+    }
+    a
+}
+
+pub struct Engine {
+    child: Child,
+    pub port: u16,
+    pub model: PathBuf,
+    pub load_ms: u128,
+    log_path: PathBuf,
+}
+
+impl Engine {
+    pub fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// Start the server and block until `/health` says the model is loaded.
+    pub fn start(binary: &Path, model: &Path, opts: &EngineOpts, log_dir: &Path, timeout_s: u64) -> Result<Engine, EngineError> {
+        if !binary.exists() {
+            return Err(EngineError::BinaryMissing(binary.display().to_string()));
+        }
+        if !model.exists() {
+            return Err(EngineError::ModelMissing(model.display().to_string()));
+        }
+        let port = free_port().map_err(|e| EngineError::Spawn(e.to_string()))?;
+        std::fs::create_dir_all(log_dir).ok();
+        let log_path = log_dir.join("llama-server.log");
+        let log = File::create(&log_path).map_err(|e| EngineError::Spawn(e.to_string()))?;
+        let log2 = log.try_clone().map_err(|e| EngineError::Spawn(e.to_string()))?;
+
+        let mut cmd = Command::new(binary);
+        cmd.args(build_args(model, port, opts)).stdout(Stdio::from(log)).stderr(Stdio::from(log2)).stdin(Stdio::null());
+        if let Some(dir) = binary.parent() {
+            cmd.current_dir(dir);
+            #[cfg(target_os = "linux")]
+            cmd.env("LD_LIBRARY_PATH", dir);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let t0 = Instant::now();
+        let child = cmd.spawn().map_err(|e| EngineError::Spawn(e.to_string()))?;
+        let mut eng = Engine { child, port, model: model.to_path_buf(), load_ms: 0, log_path };
+        eng.wait_healthy(timeout_s)?;
+        eng.load_ms = t0.elapsed().as_millis();
+        Ok(eng)
+    }
+
+    fn wait_healthy(&mut self, timeout_s: u64) -> Result<(), EngineError> {
+        let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(2)).build();
+        let url = format!("{}/health", self.base_url());
+        let start = Instant::now();
+        loop {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return Err(EngineError::Exited(self.log_tail(12)));
+            }
+            if let Ok(r) = agent.get(&url).call() {
+                if r.status() == 200 {
+                    return Ok(());
+                }
+            }
+            if start.elapsed() > Duration::from_secs(timeout_s) {
+                let _ = self.child.kill();
+                return Err(EngineError::Timeout(timeout_s));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    pub fn is_running(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    pub fn log_tail(&self, n: usize) -> String {
+        let text = std::fs::read_to_string(&self.log_path).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        lines[lines.len().saturating_sub(n)..].join("\n")
+    }
+
+    pub fn stop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn free_port() -> std::io::Result<u16> {
+    Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn args_use_fit_single_slot_and_localhost_only() {
+        let a = build_args(Path::new("/m/model.gguf"), 5050, &EngineOpts::default());
+        let s = a.join(" ");
+        assert!(s.contains("--host 127.0.0.1"), "never listen on the network");
+        assert!(s.contains("-fit on") && s.contains("-np 1") && s.contains("--jinja") && s.contains("-fa on"));
+        assert!(!s.contains("-ngl"), "layers are chosen by --fit");
+        assert!(!s.contains("-t ") && !s.contains("--sleep-idle-seconds"));
+    }
+
+    #[test]
+    fn optional_args_appear_only_when_set() {
+        let o = EngineOpts { ctx: 4096, threads: 6, flash_attn: false, idle_minutes: 10 };
+        let s = build_args(Path::new("m.gguf"), 1, &o).join(" ");
+        assert!(s.contains("-c 4096") && s.contains("-t 6") && s.contains("-fa off") && s.contains("--sleep-idle-seconds 600"));
+    }
+
+    #[test]
+    fn missing_files_give_clear_errors() {
+        let d = tempfile::tempdir().unwrap();
+        let e = Engine::start(&d.path().join("nope"), &d.path().join("m.gguf"), &EngineOpts::default(), d.path(), 1).err().unwrap();
+        assert!(matches!(e, EngineError::BinaryMissing(_)));
+        let bin = d.path().join("bin");
+        std::fs::write(&bin, "").unwrap();
+        let e = Engine::start(&bin, &d.path().join("m.gguf"), &EngineOpts::default(), d.path(), 1).err().unwrap();
+        assert!(matches!(e, EngineError::ModelMissing(_)));
+    }
+}

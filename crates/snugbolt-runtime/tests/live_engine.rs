@@ -1,0 +1,73 @@
+//! Live test against a real llama-server + GGUF. Skipped unless both env vars are set:
+//!   SNUGBOLT_LLAMA_SERVER=/path/to/llama-server SNUGBOLT_TEST_MODEL=/path/to/model.gguf
+//!   cargo test -p snugbolt-runtime --test live_engine -- --nocapture
+
+use snugbolt_core::agent::{run_agent, ChatMsg, Host, StreamEvent, ToolCard};
+use snugbolt_core::permissions::Posture;
+use snugbolt_core::tools::Mode;
+use snugbolt_core::workspace::Workspace;
+use snugbolt_runtime::engine::{Engine, EngineOpts};
+use snugbolt_runtime::llm::ChatClient;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::Instant;
+
+fn env() -> Option<(PathBuf, PathBuf)> {
+    Some((PathBuf::from(std::env::var("SNUGBOLT_LLAMA_SERVER").ok()?), PathBuf::from(std::env::var("SNUGBOLT_TEST_MODEL").ok()?)))
+}
+
+struct H { tokens: String, cards: Vec<ToolCard> }
+impl Host for H {
+    fn emit(&mut self, ev: &StreamEvent) {
+        match ev { StreamEvent::Token { text } => self.tokens.push_str(text), StreamEvent::Tool { card } => self.cards.push(card.clone()), _ => {} }
+    }
+    fn approve(&mut self, _c: &ToolCard) -> bool { true }
+    fn cancelled(&self) -> bool { false }
+    fn run_command(&mut self, _c: &str) -> Result<String, String> { Ok("ok".into()) }
+    fn web_search(&mut self, _q: &str) -> Result<String, String> { Ok("none".into()) }
+    fn fetch_page(&mut self, _u: &str) -> Result<String, String> { Ok("none".into()) }
+}
+
+#[test]
+fn real_engine_loads_and_streams_a_chat_answer() {
+    let Some((bin, model)) = env() else { eprintln!("skipped: set SNUGBOLT_LLAMA_SERVER and SNUGBOLT_TEST_MODEL"); return };
+    let logs = tempfile::tempdir().unwrap();
+    let opts = EngineOpts { ctx: 4096, threads: 0, flash_attn: true, idle_minutes: 0 };
+    let t0 = Instant::now();
+    let mut eng = Engine::start(&bin, &model, &opts, logs.path(), 120).expect("engine starts");
+    eprintln!("MODEL LOAD TIME: {} ms (wall {} ms)", eng.load_ms, t0.elapsed().as_millis());
+    assert!(eng.is_running());
+
+    let mut client = ChatClient::local(eng.base_url(), Arc::new(AtomicBool::new(false)));
+    let ws = Workspace::default();
+    let mut host = H { tokens: String::new(), cards: vec![] };
+    let mut msgs = vec![ChatMsg::new("system", "You are a helpful assistant. Be brief."), ChatMsg::new("user", "Say hello in five words.")];
+    let t1 = Instant::now();
+    let out = run_agent(&mut client, &mut host, &ws, Mode::Chat, Posture::Ask, &mut msgs).expect("chat works");
+    let secs = t1.elapsed().as_secs_f32();
+    eprintln!("ANSWER: {:?}", out.final_text);
+    eprintln!("TOKENS: {}  TIME: {:.2}s  SPEED: {:.1} tok/s", out.tokens, secs, out.tokens as f32 / secs);
+    assert!(!out.final_text.trim().is_empty(), "model produced text");
+    assert_eq!(host.tokens, out.final_text, "streamed text equals final text");
+    eng.stop();
+    assert!(!eng.is_running());
+}
+
+#[test]
+fn real_model_can_use_a_file_tool_in_code_mode() {
+    let Some((bin, model)) = env() else { return };
+    let logs = tempfile::tempdir().unwrap();
+    let eng = Engine::start(&bin, &model, &EngineOpts { ctx: 4096, ..Default::default() }, logs.path(), 120).expect("engine starts");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "The secret code word is PINEAPPLE.\n").unwrap();
+    let ws = Workspace::new(vec![dir.path().to_path_buf()]);
+    let mut client = ChatClient::local(eng.base_url(), Arc::new(AtomicBool::new(false)));
+    let mut host = H { tokens: String::new(), cards: vec![] };
+    let sys = snugbolt_core::prompt::build_system_prompt("2026-11-29", Mode::Code);
+    let mut msgs = vec![ChatMsg::new("system", &sys), ChatMsg::new("user", "Read notes.txt and tell me the secret code word.")];
+    let out = run_agent(&mut client, &mut host, &ws, Mode::Code, Posture::Ask, &mut msgs).expect("agent runs");
+    eprintln!("TOOL CARDS: {:?}", host.cards.iter().map(|c| (c.name.clone(), c.status)).collect::<Vec<_>>());
+    eprintln!("FINAL: {:?}", out.final_text);
+    // A 0.5B model may not call tools reliably; this test records what happens. The loop itself must not fail.
+}

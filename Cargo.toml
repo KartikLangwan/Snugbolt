@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/snugbolt-core", "src-tauri"]
+members = ["crates/snugbolt-core", "crates/snugbolt-runtime", "src-tauri"]
 
 [profile.release]
 opt-level = "s"

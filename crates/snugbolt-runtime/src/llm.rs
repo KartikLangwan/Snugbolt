@@ -1,0 +1,197 @@
+//! OpenAI-compatible streaming chat client. The same code talks to the local `llama-server`
+//! (default) and, later, to a cloud provider when the user adds their own API key.
+
+use serde_json::{json, Value};
+use snugbolt_core::agent::{ChatMsg, Llm, LlmReply, ToolCallReq};
+use std::io::{BufRead, BufReader};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+pub struct ChatClient {
+    pub base_url: String,
+    pub api_key: Option<String>,
+    pub model: String,
+    pub temperature: f32,
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl ChatClient {
+    pub fn local(base_url: String, cancel: Arc<AtomicBool>) -> Self {
+        Self { base_url, api_key: None, model: "local".into(), temperature: 0.7, cancel }
+    }
+}
+
+pub fn messages_to_json(msgs: &[ChatMsg]) -> Vec<Value> {
+    msgs.iter()
+        .map(|m| match m.role.as_str() {
+            "tool" => json!({"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content}),
+            "assistant" if !m.tool_calls.is_empty() => json!({
+                "role": "assistant",
+                "content": m.content,
+                "tool_calls": m.tool_calls.iter().map(|c| json!({
+                    "id": c.id, "type": "function",
+                    "function": {"name": c.name, "arguments": match &c.args { Value::String(s) => s.clone(), other => other.to_string() }}
+                })).collect::<Vec<_>>()
+            }),
+            role => json!({"role": role, "content": m.content}),
+        })
+        .collect()
+}
+
+impl Llm for ChatClient {
+    fn complete(&mut self, msgs: &[ChatMsg], tools: Option<&Value>, on_token: &mut dyn FnMut(&str)) -> Result<LlmReply, String> {
+        let mut body = json!({
+            "model": self.model,
+            "messages": messages_to_json(msgs),
+            "stream": true,
+            "stream_options": {"include_usage": true},
+            "temperature": self.temperature,
+        });
+        if let Some(t) = tools {
+            body["tools"] = t.clone();
+        }
+        let mut req = crate::http().post(&format!("{}/v1/chat/completions", self.base_url)).set("Content-Type", "application/json");
+        if let Some(k) = &self.api_key {
+            req = req.set("Authorization", &format!("Bearer {k}"));
+        }
+        let resp = match req.send_json(body) {
+            Ok(r) => r,
+            Err(ureq::Error::Status(code, r)) => {
+                let text = r.into_string().unwrap_or_default();
+                let msg = serde_json::from_str::<Value>(&text).ok().and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(String::from)).unwrap_or(text);
+                return Err(format!("engine returned {code}: {}", msg.chars().take(300).collect::<String>()));
+            }
+            Err(e) => return Err(format!("could not reach the engine: {e}")),
+        };
+        parse_sse(BufReader::new(resp.into_reader()), on_token, &self.cancel)
+    }
+}
+
+/// Parse an OpenAI-style SSE stream into a reply. Thinking tokens (`reasoning_content`) are not shown.
+pub fn parse_sse<R: BufRead>(reader: R, on_token: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Result<LlmReply, String> {
+    let mut content = String::new();
+    let mut calls: Vec<(String, String, String)> = Vec::new(); // id, name, args
+    let mut tokens = 0u32;
+    for line in reader.lines() {
+        if cancel.load(Ordering::Relaxed) {
+            break; // dropping the connection stops generation in llama-server
+        }
+        let line = line.map_err(|e| format!("stream error: {e}"))?;
+        let Some(data) = line.strip_prefix("data:") else { continue };
+        let data = data.trim();
+        if data == "[DONE]" {
+            break;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
+        if let Some(e) = v.get("error") {
+            return Err(e.get("message").and_then(Value::as_str).unwrap_or("engine error").to_string());
+        }
+        if let Some(n) = v.pointer("/usage/completion_tokens").and_then(Value::as_u64) {
+            tokens = n as u32;
+        }
+        let Some(delta) = v.pointer("/choices/0/delta") else { continue };
+        if let Some(t) = delta.get("content").and_then(Value::as_str) {
+            if !t.is_empty() {
+                content.push_str(t);
+                on_token(t);
+            }
+        }
+        if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
+            for tc in tcs {
+                let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                while calls.len() <= idx {
+                    calls.push((String::new(), String::new(), String::new()));
+                }
+                if let Some(id) = tc.get("id").and_then(Value::as_str) {
+                    calls[idx].0 = id.to_string();
+                }
+                if let Some(n) = tc.pointer("/function/name").and_then(Value::as_str) {
+                    calls[idx].1.push_str(n);
+                }
+                if let Some(a) = tc.pointer("/function/arguments").and_then(Value::as_str) {
+                    calls[idx].2.push_str(a);
+                }
+            }
+        }
+    }
+    let tool_calls = calls
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (_, name, _))| !name.is_empty())
+        .map(|(i, (id, name, args))| ToolCallReq {
+            id: if id.is_empty() { format!("call_{i}") } else { id },
+            name,
+            args: serde_json::from_str::<Value>(&args).unwrap_or(Value::String(args)),
+        })
+        .collect();
+    Ok(LlmReply { content, tool_calls, tokens })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn run(s: &str) -> (LlmReply, String) {
+        let mut shown = String::new();
+        let r = parse_sse(Cursor::new(s.to_string()), &mut |t| shown.push_str(t), &AtomicBool::new(false)).unwrap();
+        (r, shown)
+    }
+
+    #[test]
+    fn streams_text_and_usage() {
+        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"completion_tokens\":2}}\n\ndata: [DONE]\n\n";
+        let (r, shown) = run(sse);
+        assert_eq!(r.content, "Hello");
+        assert_eq!(shown, "Hello");
+        assert_eq!(r.tokens, 2);
+        assert!(r.tool_calls.is_empty());
+    }
+
+    #[test]
+    fn assembles_a_streamed_tool_call() {
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"a.txt\\\"}\"}}]}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let (r, _) = run(sse);
+        assert_eq!(r.tool_calls.len(), 1);
+        assert_eq!(r.tool_calls[0].name, "read_file");
+        assert_eq!(r.tool_calls[0].args["path"], "a.txt");
+    }
+
+    #[test]
+    fn bad_tool_arguments_stay_as_a_string_so_validation_reports_them() {
+        let sse = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{oops\"}}]}}]}\n\ndata: [DONE]\n\n";
+        let (r, _) = run(sse);
+        assert!(r.tool_calls[0].args.is_string());
+    }
+
+    #[test]
+    fn thinking_tokens_are_not_shown() {
+        let sse = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hmm\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+        let (r, shown) = run(sse);
+        assert_eq!((r.content.as_str(), shown.as_str()), ("ok", "ok"));
+    }
+
+    #[test]
+    fn engine_error_in_stream_becomes_err() {
+        let sse = "data: {\"error\":{\"message\":\"context full\"}}\n\n";
+        let r = parse_sse(Cursor::new(sse.to_string()), &mut |_| {}, &AtomicBool::new(false));
+        assert_eq!(r.unwrap_err(), "context full");
+    }
+
+    #[test]
+    fn messages_serialise_tool_turns_the_openai_way() {
+        let msgs = vec![
+            ChatMsg::new("user", "hi"),
+            ChatMsg { role: "assistant".into(), content: String::new(), tool_calls: vec![ToolCallReq { id: "c1".into(), name: "read_file".into(), args: json!({"path": "a"}) }], tool_call_id: None },
+            ChatMsg { role: "tool".into(), content: "text".into(), tool_calls: vec![], tool_call_id: Some("c1".into()) },
+        ];
+        let j = messages_to_json(&msgs);
+        assert_eq!(j[1]["tool_calls"][0]["function"]["arguments"], "{\"path\":\"a\"}");
+        assert_eq!(j[2]["tool_call_id"], "c1");
+    }
+}
