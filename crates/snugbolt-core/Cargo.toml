@@ -1,0 +1,15 @@
+[package]
+name = "snugbolt-core"
+version = "0.1.0"
+edition = "2021"
+description = "Snugbolt core: prompt, tool validation, storage, model fit. No UI, no network, no Tauri."
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile = "3"
