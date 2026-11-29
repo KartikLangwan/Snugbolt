@@ -80,7 +80,7 @@ export function ChatScreen(p: Props) {
     setBusy(true);
     try {
       await backend.chatSend(
-        { chatId: cid, mode: p.mode, text, posture, date: new Date().toISOString().slice(0, 10), temperature: Number(s.temperature) || 0.7, web: s.webSearch },
+        { chatId: cid, mode: p.mode, text, posture, date: new Date().toISOString().slice(0, 10), temperature: Number(s.temperature) || 0.7, web: s.webSearch, searchEngine: String(s.searchEngine) },
         (ev) => setItems((x) => applyEvent(x, ev)),
       );
     } catch (e) {
@@ -89,7 +89,7 @@ export function ChatScreen(p: Props) {
       setBusy(false);
       await p.onChanged();
     }
-  }, [input, busy, s.autoTitle, s.temperature, s.webSearch, posture, p, t]);
+  }, [input, busy, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, posture, p, t]);
 
   const lastAiIdx = useMemo(() => items.map((i) => i.kind === "ai").lastIndexOf(true), [items]);
   const changes = useMemo(() => changesFromItems(items), [items]);

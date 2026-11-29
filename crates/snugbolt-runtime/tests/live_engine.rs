@@ -71,3 +71,24 @@ fn real_model_can_use_a_file_tool_in_code_mode() {
     eprintln!("FINAL: {:?}", out.final_text);
     // A 0.5B model may not call tools reliably; this test records what happens. The loop itself must not fail.
 }
+
+#[test]
+fn real_model_reads_then_edits_a_file_with_approval() {
+    let Some((bin, model)) = env() else { return };
+    let logs = tempfile::tempdir().unwrap();
+    let eng = Engine::start(&bin, &model, &EngineOpts { ctx: 4096, ..Default::default() }, logs.path(), 120).expect("engine starts");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("greeting.txt"), "hello world\n").unwrap();
+    let ws = Workspace::new(vec![dir.path().to_path_buf()]);
+    let mut client = ChatClient::local(eng.base_url(), Arc::new(AtomicBool::new(false)));
+    client.temperature = 0.2;
+    let mut host = H { tokens: String::new(), cards: vec![] };
+    let sys = snugbolt_core::prompt::build_system_prompt("2026-11-29", Mode::Code);
+    let mut msgs = vec![ChatMsg::new("system", &sys), ChatMsg::new("user", "In greeting.txt replace the word world with Snugbolt.")];
+    let t0 = Instant::now();
+    let out = run_agent(&mut client, &mut host, &ws, Mode::Code, Posture::Ask, &mut msgs).expect("agent runs");
+    eprintln!("SECONDS: {:.1}", t0.elapsed().as_secs_f32());
+    eprintln!("CARDS: {:?}", host.cards.iter().map(|c| (c.name.clone(), c.status)).collect::<Vec<_>>());
+    eprintln!("FILE NOW: {:?}", std::fs::read_to_string(dir.path().join("greeting.txt")).unwrap());
+    eprintln!("FINAL: {:?}", out.final_text);
+}

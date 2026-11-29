@@ -34,7 +34,7 @@ export const DEFAULTS: Settings = {
   lang: "en",
   theme: "system",
   webSearch: true,
-  searchEngine: "duckduckgo",
+  searchEngine: "exa",
   searchResults: 5,
   enterSends: true,
   showTps: true,

@@ -49,4 +49,5 @@ export interface ChatSendArgs {
   date: string;
   temperature: number;
   web: boolean;
+  searchEngine: string;
 }

@@ -72,13 +72,14 @@ pub struct TauriHost {
     channel: Channel<StreamEvent>,
     root: Option<PathBuf>,
     web: bool,
+    engine: String,
     seg: String,
     card_msgs: HashMap<String, i64>,
 }
 
 impl TauriHost {
-    pub fn new(app: AppHandle, chat_id: i64, channel: Channel<StreamEvent>, root: Option<PathBuf>, web: bool) -> Self {
-        Self { app, chat_id, channel, root, web, seg: String::new(), card_msgs: HashMap::new() }
+    pub fn new(app: AppHandle, chat_id: i64, channel: Channel<StreamEvent>, root: Option<PathBuf>, web: bool, engine: String) -> Self {
+        Self { app, chat_id, channel, root, web, engine, seg: String::new(), card_msgs: HashMap::new() }
     }
     fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) }
 
@@ -148,8 +149,18 @@ impl Host for TauriHost {
         let results = match cached {
             Some(r) => r,
             None => {
-                let r = web::DuckDuckGo.search(query, 8).map_err(|e| e.to_string())?;
-                let r = trim_results(r);
+                // Chosen engine first; if it is blocked or down, try the other one before giving up.
+                let order: [&dyn SearchProvider; 2] = if self.engine == "duckduckgo" { [&web::DuckDuckGo, &web::ExaHosted] } else { [&web::ExaHosted, &web::DuckDuckGo] };
+                let mut last_err = String::new();
+                let mut found = None;
+                for p in order {
+                    match p.search(query, 8) {
+                        Ok(r) if !r.is_empty() => { found = Some(r); break; }
+                        Ok(_) => last_err = format!("{} returned no results", p.id()),
+                        Err(e) => last_err = format!("{}: {e}", p.id()),
+                    }
+                }
+                let r = trim_results(found.ok_or_else(|| format!("Web search failed ({last_err}). Try again in a moment."))?);
                 st.search_cache.lock().unwrap().put(query, now, r.clone());
                 r
             }

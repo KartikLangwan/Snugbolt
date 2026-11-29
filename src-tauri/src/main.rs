@@ -121,7 +121,7 @@ fn list_models(st: tauri::State<AppState>) -> Vec<LocalModel> {
         for e in rd.flatten() {
             let p = e.path();
             if p.extension().map(|x| x.eq_ignore_ascii_case("gguf")).unwrap_or(false) {
-                out.push(LocalModel { id: e.file_name().to_string_lossy().into_owned(), path: p.display().to_string(), size_bytes: e.metadata().map(|m| m.len()).unwrap_or(0), external: false });
+                out.push(LocalModel { id: e.file_name().to_string_lossy().into_owned(), path: p.display().to_string(), size_bytes: std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0), external: false });
             }
         }
     }
@@ -236,7 +236,7 @@ fn cancel_chat(st: tauri::State<AppState>) { st.cancel.store(true, Ordering::Rel
 
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
-fn chat_send(app: AppHandle, chat_id: i64, mode: String, text: String, posture: String, date: String, temperature: f32, web: bool, on_event: Channel<StreamEvent>) -> Res<()> {
+fn chat_send(app: AppHandle, chat_id: i64, mode: String, text: String, posture: String, date: String, temperature: f32, web: bool, search_engine: String, on_event: Channel<StreamEvent>) -> Res<()> {
     let st = app.state::<AppState>();
     st.cancel.store(false, Ordering::Relaxed);
     let m = if mode == "code" { Mode::Code } else { Mode::Chat };
@@ -264,7 +264,7 @@ fn chat_send(app: AppHandle, chat_id: i64, mode: String, text: String, posture: 
     let ws = if m == Mode::Code { Workspace::new(st.workspaces().into_iter().map(PathBuf::from).collect()) } else { Workspace::default() };
     let mut client = ChatClient::local(base, st.cancel.clone());
     client.temperature = temperature.clamp(0.0, 2.0);
-    let mut host = host::TauriHost::new(app.clone(), chat_id, on_event.clone(), ws.roots().first().cloned(), web);
+    let mut host = host::TauriHost::new(app.clone(), chat_id, on_event.clone(), ws.roots().first().cloned(), web, search_engine);
 
     let t0 = std::time::Instant::now();
     let result = run_agent(&mut client, &mut host, &ws, m, posture, &mut convo);
@@ -288,6 +288,7 @@ fn main() {
             let os_dir = app.path().app_data_dir()?;
             let data_dir = paths::resolve_data_dir(&exe_dir, &os_dir);
             std::fs::create_dir_all(&data_dir)?;
+            snugbolt_runtime::engine::kill_stale(&data_dir.join("logs")); // an engine left behind by a crash
             let store = Store::open(&data_dir.join("chats.db"))?;
             app.manage(AppState::new(store, data_dir, paths::is_portable(&exe_dir)));
             Ok(())

@@ -50,7 +50,9 @@ impl Llm for ChatClient {
         if let Some(t) = tools {
             body["tools"] = t.clone();
         }
-        let mut req = crate::http().post(&format!("{}/v1/chat/completions", self.base_url)).set("Content-Type", "application/json");
+        // The local engine must never be reached through a proxy; cloud providers may be.
+        let agent = if crate::is_local_url(&self.base_url) { crate::http_local() } else { crate::http() };
+        let mut req = agent.post(&format!("{}/v1/chat/completions", self.base_url)).set("Content-Type", "application/json");
         if let Some(k) = &self.api_key {
             req = req.set("Authorization", &format!("Bearer {k}"));
         }

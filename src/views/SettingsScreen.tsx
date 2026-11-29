@@ -37,7 +37,7 @@ const SECTIONS: Section[] = [
   ] },
   { id: "search", title: "settings.webSearch", fields: [
     { kind: "toggle", setting: "webSearch", label: "set.searchEnabled" },
-    { kind: "select", setting: "searchEngine", label: "set.searchEngine", help: "set.searchEngine.help", options: [{ value: "duckduckgo", label: "DuckDuckGo" }, { value: "exa", label: "Exa" }, { value: "tavily", label: "Tavily" }, { value: "brave", label: "Brave" }, { value: "searxng", label: "SearXNG" }], phase: 4 },
+    { kind: "select", setting: "searchEngine", label: "set.searchEngine", help: "set.searchEngine.help", options: [{ value: "exa", label: "Exa (no key needed)" }, { value: "duckduckgo", label: "DuckDuckGo" }] },
   ] },
   { id: "api", title: "settings.api", fields: [
     { kind: "text", setting: "apiBaseUrl", label: "set.apiBaseUrl", phase: 5 },

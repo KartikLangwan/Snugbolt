@@ -20,12 +20,93 @@ impl SearchProvider for DuckDuckGo {
                 ureq::Error::Status(202, _) | ureq::Error::Status(403, _) | ureq::Error::Status(429, _) => SearchError::Blocked,
                 other => SearchError::Network(other.to_string()),
             })?;
+        if resp.status() == 202 {
+            return Err(SearchError::Blocked); // DuckDuckGo's bot-check page
+        }
         let html = resp.into_string().map_err(|e| SearchError::Network(e.to_string()))?;
         if html.contains("anomaly-modal") || html.contains("Unfortunately, bots") {
             return Err(SearchError::Blocked);
         }
         Ok(parse_ddg(&html).into_iter().take(count).collect())
     }
+}
+
+/// Exa's hosted, keyless search endpoint (a JSON-RPC call; no API key, no scraping).
+/// The query is sent to Exa's servers, which Settings > Privacy says plainly.
+pub struct ExaHosted;
+
+impl SearchProvider for ExaHosted {
+    fn id(&self) -> &'static str {
+        "exa"
+    }
+
+    fn search(&self, query: &str, count: usize) -> Result<Vec<SearchResult>, SearchError> {
+        let body = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "web_search_exa", "arguments": { "query": query, "numResults": count } }
+        });
+        let resp = crate::http()
+            .post("https://mcp.exa.ai/mcp")
+            .set("content-type", "application/json")
+            .set("accept", "application/json, text/event-stream")
+            .send_json(body)
+            .map_err(|e| match e {
+                ureq::Error::Status(429, _) => SearchError::Blocked,
+                other => SearchError::Network(other.to_string()),
+            })?;
+        let text = resp.into_string().map_err(|e| SearchError::Network(e.to_string()))?;
+        parse_exa_response(&text).map(|v| v.into_iter().take(count).collect())
+    }
+}
+
+/// The answer is JSON or an SSE stream (`data: {...}`) holding `result.content[0].text`.
+pub fn parse_exa_response(body: &str) -> Result<Vec<SearchResult>, SearchError> {
+    let envelope = body
+        .lines()
+        .filter_map(|l| l.strip_prefix("data:").map(str::trim))
+        .filter_map(|f| serde_json::from_str::<serde_json::Value>(f).ok())
+        .find(|v| v.get("result").is_some() || v.get("error").is_some())
+        .or_else(|| serde_json::from_str::<serde_json::Value>(body.trim()).ok())
+        .ok_or_else(|| SearchError::Network("unreadable response from Exa".into()))?;
+    if let Some(e) = envelope.get("error") {
+        return Err(SearchError::Network(format!("Exa error: {e}")));
+    }
+    let result = envelope.get("result").ok_or_else(|| SearchError::Network("Exa response had no result".into()))?;
+    let limited = result.get("_meta").and_then(|m| m.as_object()).is_some_and(|m| m.iter().any(|(k, v)| (k == "rateLimited" || k.ends_with("/rateLimited")) && v.as_bool() == Some(true)));
+    if limited || result.get("isError").and_then(|v| v.as_bool()) == Some(true) {
+        return Err(SearchError::Blocked);
+    }
+    let text = result.pointer("/content/0/text").and_then(|t| t.as_str()).unwrap_or("");
+    Ok(parse_exa_text(text))
+}
+
+/// Blocks look like `Title: ..\nURL: ..\nPublished: ..\nAuthor: ..\nHighlights:\n<text>` separated by `---`.
+pub fn parse_exa_text(text: &str) -> Vec<SearchResult> {
+    text.split("\n---\n")
+        .filter_map(|block| {
+            let mut title = String::new();
+            let mut url = String::new();
+            let mut body: Vec<&str> = Vec::new();
+            let mut in_body = false;
+            for line in block.lines() {
+                if in_body {
+                    body.push(line);
+                } else if let Some(t) = line.trim().strip_prefix("Title:") {
+                    title = t.trim().to_string();
+                } else if let Some(u) = line.trim().strip_prefix("URL:") {
+                    url = u.trim().to_string();
+                } else if line.trim().starts_with("Highlights:") || line.trim().starts_with("Text:") || line.trim().starts_with("Summary:") {
+                    in_body = true;
+                }
+            }
+            if !url.starts_with("http") {
+                return None;
+            }
+            let joined = body.join(" ").replace(['#', '*', '`'], "");
+            let snippet: String = joined.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(700).collect();
+            Some(SearchResult { title: if title.is_empty() { url.clone() } else { title }, url, snippet })
+        })
+        .collect()
 }
 
 /// Parse DuckDuckGo's HTML results page.
@@ -179,6 +260,26 @@ mod tests {
         assert_eq!(r[0].url, "https://www.rust-lang.org/tools/install");
         assert_eq!(r[0].snippet, "Get started with the latest stable release & tools.");
         assert_eq!(r[1].url, "https://blog.rust-lang.org/");
+    }
+
+    const EXA_SSE: &str = "event: message\ndata: {\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Title: Rust Release Notes\\nURL: https://doc.rust-lang.org/stable/releases.html\\nPublished: N/A\\nAuthor: N/A\\nHighlights:\\nRust Release Notes\\n\\n# Version 1.100.1 (2026-11-27)\\n\\n- fix regression\\n\\n---\\n\\nTitle: Announcing Rust 1.100.1\\nURL: https://blog.rust-lang.org/2026/11/27/Rust-1.100.1/\\nPublished: 2026-11-27\\nAuthor: The Rust Release Team\\nHighlights:\\nA new point release of Rust.\"}]}}\n\n";
+
+    #[test]
+    fn parses_exa_sse_into_results() {
+        let r = parse_exa_response(EXA_SSE).unwrap();
+        assert_eq!(r.len(), 2, "{r:?}");
+        assert_eq!(r[0].title, "Rust Release Notes");
+        assert_eq!(r[0].url, "https://doc.rust-lang.org/stable/releases.html");
+        assert!(r[0].snippet.contains("Version 1.100.1 (2026-11-27)") && !r[0].snippet.contains('#'));
+        assert_eq!(r[1].snippet, "A new point release of Rust.");
+    }
+
+    #[test]
+    fn exa_rate_limit_and_errors_are_reported_not_hidden() {
+        let limited = "data: {\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"slow down\"}],\"_meta\":{\"ai.exa/rateLimited\":true}}}\n";
+        assert!(matches!(parse_exa_response(limited), Err(SearchError::Blocked)));
+        assert!(matches!(parse_exa_response("data: {\"error\":{\"message\":\"x\"}}\n"), Err(SearchError::Network(_))));
+        assert!(parse_exa_response("not json").is_err());
     }
 
     #[test]

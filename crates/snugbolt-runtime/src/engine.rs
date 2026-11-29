@@ -70,6 +70,7 @@ pub struct Engine {
     pub model: PathBuf,
     pub load_ms: u128,
     log_path: PathBuf,
+    pid_file: PathBuf,
 }
 
 impl Engine {
@@ -105,7 +106,10 @@ impl Engine {
         }
         let t0 = Instant::now();
         let child = cmd.spawn().map_err(|e| EngineError::Spawn(e.to_string()))?;
-        let mut eng = Engine { child, port, model: model.to_path_buf(), load_ms: 0, log_path };
+        #[cfg(windows)]
+        job::assign(&child); // Windows: the engine dies with the app, even if the app is killed
+        let _ = std::fs::write(log_dir.join(PID_FILE), child.id().to_string());
+        let mut eng = Engine { child, port, model: model.to_path_buf(), load_ms: 0, log_path, pid_file: log_dir.join(PID_FILE) };
         eng.wait_healthy(timeout_s)?;
         eng.load_ms = t0.elapsed().as_millis();
         Ok(eng)
@@ -145,12 +149,54 @@ impl Engine {
     pub fn stop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        let _ = std::fs::remove_file(&self.pid_file);
     }
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+const PID_FILE: &str = "llama-server.pid";
+
+/// Called at app start: if a previous run left an engine behind (crash, Task Manager kill), stop it.
+/// Only a process whose name still contains "llama-server" is touched, so a reused PID is safe.
+pub fn kill_stale(dir: &Path) -> bool {
+    let file = dir.join(PID_FILE);
+    let Some(pid) = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse::<u32>().ok()) else { return false };
+    let _ = std::fs::remove_file(&file);
+    let pid = sysinfo::Pid::from_u32(pid);
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+    match sys.process(pid) {
+        Some(p) if p.name().to_string_lossy().to_lowercase().contains("llama-server") => p.kill(),
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+mod job {
+    //! A Windows Job Object with KILL_ON_JOB_CLOSE: when the app exits (even by being killed),
+    //! Windows closes the job and ends every process in it.
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::OnceLock;
+    use windows_sys::Win32::System::JobObjects::*;
+
+    static JOB: OnceLock<isize> = OnceLock::new();
+
+    pub fn assign(child: &std::process::Child) {
+        let job = *JOB.get_or_init(|| unsafe {
+            let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(h, JobObjectExtendedLimitInformation, &info as *const _ as *const _, std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
+            h as isize
+        });
+        unsafe {
+            AssignProcessToJobObject(job as _, child.as_raw_handle() as _);
+        }
     }
 }
 
@@ -177,6 +223,27 @@ mod tests {
         let o = EngineOpts { ctx: 4096, threads: 6, flash_attn: false, idle_minutes: 10 };
         let s = build_args(Path::new("m.gguf"), 1, &o).join(" ");
         assert!(s.contains("-c 4096") && s.contains("-t 6") && s.contains("-fa off") && s.contains("--sleep-idle-seconds 600"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_engine_is_stopped_but_other_processes_are_not() {
+        let d = tempfile::tempdir().unwrap();
+        // A harmless stand-in process literally named "llama-server".
+        let fake = d.path().join("llama-server");
+        std::fs::copy("/bin/sleep", &fake).unwrap();
+        let mut child = Command::new(&fake).arg("60").spawn().unwrap();
+        std::fs::write(d.path().join(PID_FILE), child.id().to_string()).unwrap();
+        assert!(kill_stale(d.path()), "stale engine killed");
+        assert!(child.wait().is_ok());
+        assert!(!d.path().join(PID_FILE).exists());
+
+        // A reused PID that now belongs to something else must be left alone.
+        let mut other = Command::new("/bin/sleep").arg("5").spawn().unwrap();
+        std::fs::write(d.path().join(PID_FILE), other.id().to_string()).unwrap();
+        assert!(!kill_stale(d.path()), "unrelated process is not touched");
+        assert!(other.try_wait().unwrap().is_none(), "still running");
+        let _ = other.kill();
     }
 
     #[test]
