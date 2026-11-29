@@ -217,6 +217,7 @@ export const mock = {
     } else if (a.mode === "code") {
       await say("I'll start by looking at how the parser handles empty input.");
       on({ type: "break" });
+      await tool({ id: "td1", name: "todo", args: { items: "[~] Read the parser\n[ ] Fix empty tokens\n[ ] Run the tests" }, status: "running", summary: "Update the task list", output: "Task list saved: 3 tasks, 0 done." }, false);
       await tool({ id: "c1", name: "read_file", args: { path: "src/parser.rs" }, status: "running", summary: "Read src/parser.rs", output: "pub fn parse(input: &str) -> Vec<Token> {\n    input.split(' ').map(Token::from).collect()\n}" }, false);
       await tool({ id: "c2", name: "grep", args: { pattern: "parse(" }, status: "running", summary: 'Search for "parse("', output: "src/main.rs:12: let t = parser::parse(&line);\ntests/parser_test.rs:5: parse(\"\")" }, false);
       const ok = await tool({
@@ -225,6 +226,7 @@ export const mock = {
       }, true);
       if (ok) {
         const ran = await tool({ id: "c4", name: "run_command", args: { command: "cargo test parser" }, status: "running", summary: "Run cargo test parser", output: "running 3 tests\ntest parser::empty_input ... ok\ntest parser::spaces ... ok\ntest parser::tabs ... ok\n\ntest result: ok. 3 passed" }, true);
+        await tool({ id: "td2", name: "todo", args: { items: "[x] Read the parser\n[x] Fix empty tokens\n[x] Run the tests" }, status: "running", summary: "Update the task list", output: "Task list saved: 3 tasks, 3 done." }, false);
         text = ran ? "Done. `parse` now splits on any whitespace, so empty input and repeated spaces no longer create empty tokens. All 3 parser tests pass." : "I changed the splitting logic but did not run the tests, as you asked.";
       } else text = "Understood, I left the file unchanged. Tell me how you would like the parser to behave instead.";
     } else if (a.web && /\b(latest|today|price|version|news|current)\b/i.test(a.text)) {

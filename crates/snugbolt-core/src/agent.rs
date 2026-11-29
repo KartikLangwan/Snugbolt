@@ -218,6 +218,7 @@ fn summary_for(call: &ValidCall) -> String {
         "fetch_page" => format!("Read page {a0}"),
         "calculator" => format!("Calculate {a0}"),
         "run_code" => "Run code".to_string(),
+        "todo" => "Update the task list".to_string(),
         other => other.to_string(),
     }
 }
@@ -413,6 +414,11 @@ fn execute_call(host: &mut dyn Host, ws: &Workspace, posture: Posture, id: &str,
         }
         "run_command" => host.run_command(&call.args[0]),
         "run_code" => host.run_code(&call.args[0]),
+        "todo" => {
+            let items = crate::tools::parse_todo(&call.args[0]);
+            if items.is_empty() { Err("The task list is empty. Write one task per line, like [ ] read the file.".into()) }
+            else { Ok(format!("Task list saved: {} tasks, {} done.", items.len(), items.iter().filter(|i| i.0 == crate::tools::TodoState::Done).count())) }
+        }
         "web_search" => host.web_search(&call.args[0]),
         "fetch_page" => host.fetch_page(&call.args[0]),
         "calculator" => eval_expr(&call.args[0]).map(|v| v.to_string()),
@@ -528,6 +534,19 @@ mod tests {
         let w = Workspace::new(vec![d.path().to_path_buf()]);
         (d, w)
     }
+    #[test]
+    fn todo_tool_saves_a_list_without_asking() {
+        let (_d, ws) = setup();
+        let mut llm = Script(VecDeque::from([call("1", "todo", json!({"items": "[x] read\n[~] edit\n[ ] test"})), call("2", "todo", json!({"items": "  \n"})), say("ok")]), 0);
+        let mut host = TestHost::new(false);
+        let mut m = msgs();
+        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Plan, 5, &mut m).unwrap();
+        assert_eq!(host.asked, 0, "a task list changes nothing, so it is allowed even in Plan mode");
+        let tools: Vec<_> = m.iter().filter(|x| x.role == "tool").map(|x| x.content.clone()).collect();
+        assert!(tools[0].contains("3 tasks, 1 done"), "{tools:?}");
+        assert!(tools[1].contains("Invalid tool call"), "{tools:?}");
+    }
+
     #[test]
     fn image_markers_are_split_from_text() {
         let (t, n) = split_image_markers("look [[image: a1.jpg]] and\n[[image: b2.jpg]]\nwhat is it?");

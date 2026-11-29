@@ -3,6 +3,8 @@ import { Composer } from "../components/Composer";
 import { AiMsg, ErrorRow, SourcesRow, ThinkBlock, UserMsg } from "../components/Messages";
 import { ModelPicker } from "../components/ModelPicker";
 import { PosturePicker } from "../components/PosturePicker";
+import { TodoStrip } from "../components/TodoStrip";
+import { latestTodo } from "../lib/todo";
 import { RightPanel, type PanelTab } from "../components/RightPanel";
 import type { AgentRun } from "../components/Terminal";
 import { ToolCardView } from "../components/ToolCardView";
@@ -218,6 +220,21 @@ export function ChatScreen(p: Props) {
     } catch (e) { toast.error(cleanError(e)); }
   }, [t]);
 
+  const todos = useMemo(() => latestTodo(items), [items]);
+
+  // Undo every applied edit of this session, newest first, so files return to how they were before the agent started.
+  const undoAll = useCallback(async () => {
+    const cid = idRef.current;
+    if (cid === null) return;
+    const ids = items.flatMap((it) => (it.kind === "tool" && it.card.status === "done" && (it.card.name === "edit_file" || it.card.name === "write_file") ? [it.card.id] : [])).reverse();
+    let ok = 0;
+    for (const id of ids) {
+      try { await backend.undoEdit(cid, id); ok++; setItems((x) => x.map((it) => (it.kind === "tool" && it.card.id === id ? { ...it, card: { ...it.card, status: "undone" as const } } : it))); }
+      catch (e) { toast.error(cleanError(e)); break; }
+    }
+    if (ok) toast.ok(t("changes.undoAll.done", { n: ok }));
+  }, [items, t]);
+
   const slash = useCallback((id: string) => {
     if (id === "plan" || id === "ask" || id === "accept_edits" || id === "full") setSetting("posture", id);
     else if (id === "clear") p.onNewChat();
@@ -323,11 +340,12 @@ export function ChatScreen(p: Props) {
                 {busy && items[items.length - 1]?.kind !== "ai" && items[items.length - 1]?.kind !== "tool" && <div className="thinking"><span /><span /><span /></div>}
               </div>
             </div>
+            {isCode && <TodoStrip items={todos} />}
             {composer}
           </>
         )}
       </div>
-      {isCode && s.rightPanel && <RightPanel roots={p.workspaces} changes={changes} refreshKey={items.length} tab={panelTab} onTab={setPanelTab} agentRuns={agentRuns} cmdTimeout={Number(s.cmdTimeout) || 120} />}
+      {isCode && s.rightPanel && <RightPanel roots={p.workspaces} changes={changes} refreshKey={items.length} tab={panelTab} onTab={setPanelTab} agentRuns={agentRuns} cmdTimeout={Number(s.cmdTimeout) || 120} onUndoAll={() => void undoAll()} />}
     </div>
   );
 }

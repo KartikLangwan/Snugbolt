@@ -69,10 +69,14 @@ interface Props {
   onTab: (t: PanelTab) => void;
   agentRuns: AgentRun[];
   cmdTimeout: number;
+  /** Undo every edit of this session, newest first. */
+  onUndoAll?: () => void;
 }
 
-export function RightPanel({ roots, changes, refreshKey, tab, onTab, agentRuns, cmdTimeout }: Props) {
+export function RightPanel({ roots, changes, refreshKey, tab, onTab, agentRuns, cmdTimeout, onUndoAll }: Props) {
   const t = useT();
+  const [sure, setSure] = useState(false);
+  useEffect(() => { if (!sure) return; const id = setTimeout(() => setSure(false), 4000); return () => clearTimeout(id); }, [sure]);
   const primary = roots[0] ?? null;
   return (
     <aside className="rightpanel">
@@ -94,6 +98,7 @@ export function RightPanel({ roots, changes, refreshKey, tab, onTab, agentRuns, 
             {changes.length === 0 ? <div className="empty-note">{t("code.noChanges")}</div> : changes.map((c) => (
               <div key={c.path} className="change-row"><Icon name="file" size={14} /><span className="tn">{c.path}</span><span className="add">+{c.added}</span><span className="del">−{c.removed}</span></div>
             ))}
+            {changes.length > 0 && onUndoAll && <button className={"btn sm" + (sure ? " danger" : "")} style={{ margin: "8px 0" }} onClick={() => { if (sure) { setSure(false); onUndoAll(); } else setSure(true); }}><Icon name="refresh" size={13} />{sure ? t("changes.undoAll.sure") : t("changes.undoAll")}</button>}
             {primary && (<><div className="rp-sub">{t("changes.git")}</div><GitSection root={primary} refreshKey={refreshKey} /></>)}
           </>
         )}

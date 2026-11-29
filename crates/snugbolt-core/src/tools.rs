@@ -71,6 +71,7 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec { name: "grep", params: &["pattern"], help: "search text in all files", kind: ToolKind::Read, modes: CODE },
     ToolSpec { name: "edit_file", params: &["path", "old", "new"], help: "replace one exact text snippet in a file", kind: ToolKind::Write, modes: CODE },
     ToolSpec { name: "write_file", params: &["path", "content"], help: "create or overwrite a file", kind: ToolKind::Write, modes: CODE },
+    ToolSpec { name: "todo", params: &["items"], help: "save your task list, one task per line starting with [ ] to do, [~] doing or [x] done", kind: ToolKind::Pure, modes: CODE },
     ToolSpec { name: "run_command", params: &["command"], help: "run a shell command in the workspace", kind: ToolKind::Exec, modes: CODE },
 ];
 
@@ -229,6 +230,29 @@ pub fn validate_schema_args(schema: &Value, args: &Value) -> Result<(), String> 
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TodoState { Todo, Doing, Done }
+
+pub const MAX_TODOS: usize = 12;
+
+/// Parse the model's task list: one task per line, `[ ]`, `[~]` or `[x]` first (a leading `-` is fine).
+/// Lines without a marker count as to-do. Empty lines are skipped; long lines are cut.
+pub fn parse_todo(text: &str) -> Vec<(TodoState, String)> {
+    text.lines()
+        .filter_map(|l| {
+            let l = l.trim().trim_start_matches(['-', '*']).trim();
+            if l.is_empty() { return None; }
+            let (state, rest) = if let Some(r) = l.strip_prefix("[x]").or_else(|| l.strip_prefix("[X]")) { (TodoState::Done, r) }
+                else if let Some(r) = l.strip_prefix("[~]") { (TodoState::Doing, r) }
+                else if let Some(r) = l.strip_prefix("[ ]") { (TodoState::Todo, r) }
+                else { (TodoState::Todo, l) };
+            let t: String = rest.trim().chars().take(120).collect();
+            if t.is_empty() { None } else { Some((state, t)) }
+        })
+        .take(MAX_TODOS)
+        .collect()
+}
+
 pub fn check_call_budget(already_made: usize) -> Result<(), ToolError> {
     if already_made >= MAX_TOOL_CALLS_PER_MESSAGE {
         Err(ToolError::TooMany)
@@ -240,6 +264,24 @@ pub fn check_call_budget(already_made: usize) -> Result<(), ToolError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn todo_lists_parse_states_and_limits() {
+        let t = parse_todo("- [x] read the parser\n[~] fix empty tokens\n[ ] run tests\nwrite notes\n\n[ ]\n");
+        assert_eq!(t.len(), 4);
+        assert_eq!((t[0].0, t[0].1.as_str()), (TodoState::Done, "read the parser"));
+        assert_eq!(t[1].0, TodoState::Doing);
+        assert_eq!((t[3].0, t[3].1.as_str()), (TodoState::Todo, "write notes"));
+        assert_eq!(parse_todo(&"[ ] x\n".repeat(30)).len(), MAX_TODOS);
+        assert_eq!(parse_todo(&format!("[ ] {}", "y".repeat(500)))[0].1.len(), 120);
+        assert!(parse_todo("").is_empty());
+    }
+
+    #[test]
+    fn todo_is_a_code_mode_tool_only() {
+        assert!(tools_for_mode(Mode::Code).any(|t| t.name == "todo"));
+        assert!(!tools_for_mode(Mode::Chat).any(|t| t.name == "todo"));
+    }
 
     #[test]
     fn accepts_good_search_call() {
