@@ -210,11 +210,14 @@ fn stream(app: AppHandle, req: tiny_http::Request, cmd: String, args: Value) {
     head.push_str("\r\n");
     if w.write_all(head.as_bytes()).and_then(|_| w.flush()).is_err() { return; }
     for chunk in rx {
+        let last = chunk.starts_with(b"event: end");
         if w.write_all(&chunk).and_then(|_| w.flush()).is_err() {
             // The browser tab went away: stop the answer instead of computing it for nobody.
             if let Some(st) = APP_FOR_CANCEL.get() { st.state::<AppState>().cancel.store(true, Ordering::Relaxed); }
             break;
         }
+        // The command has finished: close now (a copy of the event sender may still be alive elsewhere).
+        if last { break; }
     }
 }
 

@@ -22,7 +22,7 @@ await p.waitForSelector(".composer textarea", { timeout: 20000 });
 await p.waitForTimeout(2000); // the model list arrives a moment later
 
 // 1. Load a real model from the picker; the quick tool check starts by itself.
-await p.click(".model-chip"); await p.click(".menu-item:has-text(process.env.MODEL ?? 'qwen35 4b')");
+await p.click(".model-chip"); await p.click(`.menu-item:has-text('${process.env.MODEL ?? "qwen35 4b"}')`);
 await p.waitForSelector(".model-chip .dot.on", { timeout: 120000 });
 ok(true, "a real model loads from the picker");
 const testing = await p.waitForSelector(".cf-hint:has-text('Checking how well')", { timeout: 8000 }).then(() => true).catch(() => false);

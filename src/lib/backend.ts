@@ -98,6 +98,7 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
       const parsed = JSON.parse(data);
       if (isEnd) end = parsed; else stream.cb?.(parsed);
     }
+    if (end) { void reader.cancel().catch(() => {}); break; } // finished: do not wait for the connection to close
   }
   if (!end) throw new Error("The connection to Snugbolt was lost.");
   if (!end.ok) throw new Error(end.error ?? "failed");
