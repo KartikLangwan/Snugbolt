@@ -67,7 +67,7 @@ export function ThinkBlock({ text, live }: { text: string; live?: boolean }) {
 }
 
 /** Assistant text rendered as markdown. Copy buttons inside code blocks are handled by delegation. */
-export const AiMsg = memo(function AiMsg({ text, live, stats, onRetry }: { text: string; live?: boolean; stats?: { tps: number; tokens: number }; onRetry?: () => void }) {
+export const AiMsg = memo(function AiMsg({ text, live, stats, onRetry, origin }: { text: string; live?: boolean; stats?: { tps: number; tokens: number }; onRetry?: () => void; origin?: string }) {
   const t = useT();
   const s = useSettings();
   const [copied, setCopied] = useState(false);
@@ -89,7 +89,7 @@ export const AiMsg = memo(function AiMsg({ text, live, stats, onRetry }: { text:
         <div className={"md" + (live ? " live" : "")} onClick={onClick} dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }} />
         {!live && (
           <div className="msg-actions">
-            <span className="pill ok">{t("badge.local")}</span>
+            {origin?.startsWith("cloud") ? <span className="pill blue" title={t("badge.cloud.help", { name: origin.slice(6) })}><Icon name="globe" size={12} />{t("badge.cloud")}{origin.length > 6 ? ` · ${origin.slice(6)}` : ""}</span> : <span className="pill ok">{t("badge.local")}</span>}
             <button className="link-btn" onClick={() => void copy(text, true)}><Icon name="copy" size={13} />{copied ? t("chat.copied") : t("chat.copy")}</button>
             {onRetry && <button className="link-btn" onClick={onRetry}><Icon name="refresh" size={13} />{t("chat.retry")}</button>}
             {s.showTps && stats && stats.tps > 0 && <span className="muted">{t("chat.tps", { tps: stats.tps.toFixed(1) })}</span>}

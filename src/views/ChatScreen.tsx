@@ -14,6 +14,8 @@ import { chatToMarkdown, safeFileName } from "../lib/exportChat";
 import { cleanError, toast } from "../lib/toast";
 import { Icon } from "../lib/icons";
 import { setSetting, useSettings } from "../lib/settings";
+import { CloudWarning } from "../components/CloudWarning";
+import { parseActive, resolveActive, type ProviderInfo } from "../lib/cloud";
 import { applyEvent, changesFromItems, itemsFromMessages } from "../lib/stream";
 import type { EngineStatus, Hardware, Item, LocalModel, Mode, Posture } from "../lib/types";
 import type { Key } from "../i18n";
@@ -52,6 +54,14 @@ export function ChatScreen(p: Props) {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [pictures, setPictures] = useState<{ name: string; url: string }[]>([]);
   const picCount = useRef(0);
+  const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  const [cloudAsk, setCloudAsk] = useState<{ provider: string; model: string; resolve: (ok: boolean) => void } | null>(null);
+  useEffect(() => { void backend.cloudList().then(setProviders).catch(() => {}); }, []);
+  const cloudSel = useMemo(() => resolveActive(parseActive(s.activeCloud), providers), [s.activeCloud, providers]);
+  // A cloud model whose provider or key is gone is dropped here, out loud, instead of being used or replaced silently.
+  useEffect(() => {
+    if (providers.length > 0 || !s.activeCloud) { if (s.activeCloud && !cloudSel && providers.length > 0) { setSetting("activeCloud", ""); toast.info(t("cloud.dropped")); } }
+  }, [providers, cloudSel, s.activeCloud, t]);
   const [focusTick, setFocusTick] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -149,6 +159,13 @@ export function ChatScreen(p: Props) {
     const lastUser = [...items].reverse().find((i) => i.kind === "user");
     const sendText = regenerate ? (lastUser?.kind === "user" ? lastUser.text : "") : text;
     if (regenerate && !sendText) return;
+    if (cloudSel && s.cloudWarn && !s.cloudWarned) {
+      // Warn once, before anything leaves this PC.
+      const ok = await new Promise<boolean>((resolve) => setCloudAsk({ provider: cloudSel.info.provider.name, model: cloudSel.model, resolve }));
+      setCloudAsk(null);
+      if (!ok) return;
+      setSetting("cloudWarned", true);
+    }
     stick.current = true;
     busyRef.current = true;
     setBusy(true);
@@ -177,8 +194,8 @@ export function ChatScreen(p: Props) {
       }
       if (cid === null) return;
       await backend.chatSend(
-        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: Number(s.temperature) || 0.7, web: s.webSearch, searchEngine: String(s.searchEngine), regenerate, editFrom: opts.edit?.from, maxSteps: Number(s.maxSteps) || 20, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, think: (["auto", "on", "off"].includes(s.thinking) ? s.thinking : "auto") as "auto" | "on" | "off", interpreter: !!s.interpreter, customInstructions: buildInstructions({ customInstructions: String(s.customInstructions || ""), personas: String(s.personas || ""), activePersona: String(s.activePersona || ""), memoryOn: !!s.memoryOn, memory: String(s.memory || "[]") }) },
-        (ev) => live(() => setItems((x) => applyEvent(x, ev))),
+        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: Number(s.temperature) || 0.7, web: s.webSearch, searchEngine: String(s.searchEngine), regenerate, editFrom: opts.edit?.from, maxSteps: Number(s.maxSteps) || 20, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, think: (["auto", "on", "off"].includes(s.thinking) ? s.thinking : "auto") as "auto" | "on" | "off", interpreter: !!s.interpreter, cloud: cloudSel ? { provider: cloudSel.info.provider.id, model: cloudSel.model } : undefined, customInstructions: buildInstructions({ customInstructions: String(s.customInstructions || ""), personas: String(s.personas || ""), activePersona: String(s.activePersona || ""), memoryOn: !!s.memoryOn, memory: String(s.memory || "[]") }) },
+        (ev) => live(() => setItems((x) => applyEvent(x, ev, cloudSel ? `cloud:${cloudSel.info.provider.name}` : "local"))),
       );
     } catch (e) {
       live(() => setItems((x) => applyEvent(x, { type: "error", message: cleanError(e) })));
@@ -187,7 +204,7 @@ export function ChatScreen(p: Props) {
       await p.onChanged();
       await p.refreshEngine(); // the engine may have stopped; keep the model indicator honest
     }
-  }, [input, items, attachments, pictures, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, s.thinking, s.interpreter, s.customInstructions, s.personas, s.activePersona, s.memoryOn, s.memory, posture, p, t]);
+  }, [input, items, attachments, pictures, cloudSel, s.cloudWarn, s.cloudWarned, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, s.thinking, s.interpreter, s.customInstructions, s.personas, s.activePersona, s.memoryOn, s.memory, posture, p, t]);
 
   const agentRuns = useMemo<AgentRun[]>(() => items.flatMap((i) => (i.kind === "tool" && i.card.name === "run_command" && (i.card.status === "done" || i.card.status === "error") ? [{ id: i.card.id, command: i.card.args.command ?? "", output: i.card.output ?? "", ok: i.card.status === "done" }] : [])), [items]);
 
@@ -232,7 +249,7 @@ export function ChatScreen(p: Props) {
       personas={personas} activePersona={String(s.activePersona || "")} onPersona={(id) => setSetting("activePersona", id)}
       attachments={attachments} pictures={pictures} onPictures={(f) => void addPictures(f)} onRemovePicture={(i) => { setPictures((a) => a.filter((_, j) => j !== i)); picCount.current = Math.max(0, picCount.current - 1); }} onAttach={() => void attach()} onRemoveAttachment={(i) => setAttachments((a) => a.filter((_, j) => j !== i))}
       left={isCode ? <PosturePicker value={posture} onChange={(v) => setSetting("posture", v)} /> : undefined}
-      right={<ModelPicker engine={p.engine} models={p.models} hw={p.hw} loadingId={p.loadingId} onLoad={p.onLoad} onUnload={p.onUnload} onManage={p.onManage} />}
+      right={<ModelPicker engine={p.engine} models={p.models} hw={p.hw} loadingId={p.loadingId} onLoad={(m) => { setSetting("activeCloud", ""); if (!(p.engine.running && p.engine.model === m.id)) p.onLoad(m); }} onUnload={p.onUnload} onManage={p.onManage} cloud={providers} activeCloud={cloudSel ? String(s.activeCloud) : ""} onPickCloud={(pr, m) => { setSetting("activeCloud", `${pr}|${m}`); }} />}
       disabledReason={p.loadingId !== null ? t("picker.loading") : noFolder ? t("code.needFolder") : undefined}
       sendDisabled={p.loadingId !== null}
       focusTick={focusTick}
@@ -243,6 +260,7 @@ export function ChatScreen(p: Props) {
 
   return (
     <div className="chat-layout">
+      {cloudAsk && <CloudWarning provider={cloudAsk.provider} model={cloudAsk.model} onResult={cloudAsk.resolve} />}
       <div className="chat-main">
         <div className="main-top">
           <div className="mt-title">{p.title}</div>
@@ -295,7 +313,7 @@ export function ChatScreen(p: Props) {
                 {items.map((it, i) => {
                   switch (it.kind) {
                     case "user": return <UserMsg key={it.key} text={it.text} onEdit={it.id !== undefined && !busy ? (nt) => editMessage(it, nt) : undefined} />;
-                    case "ai": return <AiMsg key={it.key} text={it.text} live={it.live} stats={it.stats} onRetry={i === lastAiIdx && !busy ? () => void send({ regenerate: true }) : undefined} />;
+                    case "ai": return <AiMsg key={it.key} text={it.text} live={it.live} stats={it.stats} origin={it.origin} onRetry={i === lastAiIdx && !busy ? () => void send({ regenerate: true }) : undefined} />;
                     case "think": return <ThinkBlock key={it.key} text={it.text} live={it.live} />;
                     case "tool": return <ToolCardView key={it.key} card={it.card} onDecide={(id, allow) => void backend.approveTool(id, allow)} onUndo={isCode ? (id) => void undo(id) : undefined} />;
                     case "sources": return <SourcesRow key={it.key} items={it.items} />;

@@ -15,11 +15,20 @@ pub struct ChatClient {
     pub cancel: Arc<AtomicBool>,
     /// `Some(false)` asks reasoning models not to think; `Some(true)` asks them to; `None` = model default.
     pub thinking: Option<bool>,
+    /// Path appended to `base_url`. The local engine serves `/v1/...`; cloud base URLs already end in the version.
+    pub path: String,
+    /// Shown in network activity for cloud requests.
+    pub purpose: Option<String>,
 }
 
 impl ChatClient {
     pub fn local(base_url: String, cancel: Arc<AtomicBool>) -> Self {
-        Self { base_url, api_key: None, model: "local".into(), temperature: 0.7, cancel, thinking: None }
+        Self { base_url, api_key: None, model: "local".into(), temperature: 0.7, cancel, thinking: None, path: "/v1/chat/completions".into(), purpose: None }
+    }
+
+    /// A cloud (or other remote) OpenAI-compatible endpoint with the user's own key.
+    pub fn cloud(base_url: &str, key: String, model: String, cancel: Arc<AtomicBool>) -> Self {
+        Self { base_url: base_url.trim_end_matches('/').to_string(), api_key: Some(key), model, temperature: 0.7, cancel, thinking: None, path: "/chat/completions".into(), purpose: Some("Cloud chat".into()) }
     }
 }
 
@@ -106,13 +115,15 @@ impl Llm for ChatClient {
         if let Some(t) = tools {
             body["tools"] = t.clone();
         }
-        if let Some(on) = self.thinking {
+        if let (Some(on), None) = (self.thinking, &self.api_key) {
             // Chat templates of reasoning models (Qwen3 and others) read this switch; others ignore it.
             body["chat_template_kwargs"] = json!({ "enable_thinking": on });
         }
         // The local engine must never be reached through a proxy; cloud providers may be.
         let agent = if crate::is_local_url(&self.base_url) { crate::http_local() } else { crate::http() };
-        let mut req = agent.post(&format!("{}/v1/chat/completions", self.base_url)).set("Content-Type", "application/json");
+        let url = format!("{}{}", self.base_url, self.path);
+        if let Some(p) = &self.purpose { crate::netlog::record(p, &url); }
+        let mut req = agent.post(&url).set("Content-Type", "application/json");
         if let Some(k) = &self.api_key {
             req = req.set("Authorization", &format!("Bearer {k}"));
         }
@@ -121,8 +132,17 @@ impl Llm for ChatClient {
             Err(ureq::Error::Status(code, r)) => {
                 let text = r.into_string().unwrap_or_default();
                 let msg = serde_json::from_str::<Value>(&text).ok().and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(String::from)).unwrap_or(text);
+                if self.api_key.is_some() {
+                    return Err(match code {
+                        401 | 403 => "The provider rejected the API key. Check it in Settings > Cloud.".to_string(),
+                        404 => format!("The provider did not recognise the address or model \"{}\". {}", self.model, msg.chars().take(160).collect::<String>()),
+                        429 => "The provider says you are out of quota or sending too fast (rate limit). Try again later or check your plan.".to_string(),
+                        _ => format!("The provider answered {code}: {}", msg.chars().take(300).collect::<String>()),
+                    });
+                }
                 return Err(format!("engine returned {code}: {}", msg.chars().take(300).collect::<String>()));
             }
+            Err(e) if self.api_key.is_some() => return Err(format!("Could not reach the provider ({e}). Check your internet connection and the address in Settings > Cloud.")),
             Err(e) => return Err(format!("could not reach the engine: {e}")),
         };
         parse_sse(BufReader::new(resp.into_reader()), on_delta, &self.cancel)
@@ -203,6 +223,61 @@ mod tests {
         let mut shown = String::new();
         let r = parse_sse(Cursor::new(s.to_string()), &mut |d| if let Delta::Text(t) = d { shown.push_str(t) }, &AtomicBool::new(false)).unwrap();
         (r, shown)
+    }
+
+    /// One-shot HTTP server: answers with `status` and `body`, returns the raw request it received.
+    fn serve_once(status: &str, ctype: &str, body: String) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/v1", l.local_addr().unwrap().port());
+        let (status, ctype) = (status.to_string(), ctype.to_string());
+        let h = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut data = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = s.read(&mut chunk).unwrap_or(0);
+                data.extend_from_slice(&chunk[..n]);
+                let t = String::from_utf8_lossy(&data).to_string();
+                if let Some(i) = t.find("\r\n\r\n") {
+                    let len = t[..i].to_lowercase().split("content-length:").nth(1).and_then(|r| r.lines().next()).and_then(|l| l.trim().parse::<usize>().ok()).unwrap_or(0);
+                    if data.len() >= i + 4 + len { break; }
+                }
+                if n == 0 { break; }
+            }
+            let resp = format!("HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = s.write_all(resp.as_bytes());
+            String::from_utf8_lossy(&data).to_string()
+        });
+        (url, h)
+    }
+
+    #[test]
+    fn cloud_client_uses_the_key_the_right_path_and_no_local_only_fields() {
+        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"hi from cloud\"}}]}\n\ndata: [DONE]\n\n".to_string();
+        let (url, h) = serve_once("200 OK", "text/event-stream", sse);
+        let mut c = ChatClient::cloud(&url, "sk-test-key-123".into(), "gpt-test".into(), Arc::new(AtomicBool::new(false)));
+        c.thinking = Some(true); // must not be sent to a cloud provider
+        let mut got = String::new();
+        let r = c.complete(&[ChatMsg::new("user", "hello")], None, &mut |d| if let Delta::Text(t) = d { got.push_str(t) }).unwrap();
+        assert_eq!(r.content, "hi from cloud");
+        let req = h.join().unwrap();
+        assert!(req.starts_with("POST /v1/chat/completions"), "{}", req.lines().next().unwrap_or(""));
+        assert!(req.to_lowercase().contains("authorization: bearer sk-test-key-123"));
+        assert!(req.contains("\"model\":\"gpt-test\""));
+        assert!(!req.contains("chat_template_kwargs"), "local-only field must not leak to a provider");
+    }
+
+    #[test]
+    fn cloud_errors_are_explained_in_plain_words() {
+        for (status, want) in [("401 Unauthorized", "rejected the API key"), ("429 Too Many Requests", "rate limit"), ("404 Not Found", "model")] {
+            let (url, h) = serve_once(status, "application/json", "{\"error\":{\"message\":\"nope\"}}".into());
+            let mut c = ChatClient::cloud(&url, "sk-test-key-123".into(), "m".into(), Arc::new(AtomicBool::new(false)));
+            let e = c.complete(&[ChatMsg::new("user", "x")], None, &mut |_| {}).unwrap_err();
+            let _ = h.join();
+            assert!(e.contains(want), "{status}: {e}");
+            assert!(!e.contains("sk-test-key"), "the key must never appear in an error");
+        }
     }
 
     #[test]

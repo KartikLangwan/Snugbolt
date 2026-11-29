@@ -15,6 +15,7 @@ sysinfo = { version = "0.32", default-features = false, features = ["system"] }
 boa_engine = "0.20"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 pdf-extract = "0.12"
+keyring = { version = "3", default-features = false, features = ["windows-native", "apple-native", "linux-native"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }

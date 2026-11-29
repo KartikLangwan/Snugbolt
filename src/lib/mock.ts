@@ -5,6 +5,7 @@ import type {
 } from "./types";
 import type { AppInfo, Chat, Message } from "./backend";
 import type { Attachment } from "./attachments";
+import type { CloudProvider, ProviderInfo } from "./cloud";
 import type { McpConfig, McpServerInfo } from "./mcp";
 
 const GB = 1024 ** 3;
@@ -23,13 +24,15 @@ let models: LocalModel[] = fresh ? [] : [
 let loaded: string | null = null;
 const images = new Map<string, string>();
 let mcpServers: McpConfig[] = [];
+let providers: CloudProvider[] = [];
+const keys = new Set<string>();
 let workspaces: string[] = ["/home/you/projects/snugbolt-demo"];
 const approvals = new Map<string, (ok: boolean) => void>();
 let cancelled = false;
 let termCancelled = false;
 
-const push = (chat_id: number, role: string, content: string): Message => {
-  const m = { id: db.nm++, chat_id, role, content, origin: "local", created_at: nowS() };
+const push = (chat_id: number, role: string, content: string, origin = "local"): Message => {
+  const m = { id: db.nm++, chat_id, role, content, origin, created_at: nowS() };
   db.messages.push(m);
   const c = db.chats.find((x) => x.id === chat_id);
   if (c) c.updated_at = nowS();
@@ -117,6 +120,15 @@ export const mock = {
   async netLog() { return [{ at: Math.floor(Date.now() / 1000) - 5, purpose: "Web search (Exa)", host: "mcp.exa.ai" }, { at: Math.floor(Date.now() / 1000) - 60, purpose: "Hugging Face (model lists)", host: "huggingface.co" }]; },
   async clearNetLog() {},
   async checkUpdate() { return { current: "0.2.0", latest: "v0.3.0", newer: true, url: "https://github.com/KartikLangwan/Snugbolt/releases" }; },
+  async cloudList(): Promise<ProviderInfo[]> { return providers.map((provider) => ({ provider, has_key: keys.has(provider.id) })); },
+  async cloudSave(list: CloudProvider[]): Promise<ProviderInfo[]> {
+    for (const p of list) if (!/^https:\/\//.test(p.base_url)) throw new Error("Use https:// for servers on the internet, so your key and chats are encrypted.");
+    providers = list; for (const k of [...keys]) if (!list.some((p) => p.id === k)) keys.delete(k);
+    return mock.cloudList();
+  },
+  async cloudSetKey(id: string, key: string) { if (key.trim().length < 8) throw new Error("That does not look like an API key (too short)."); keys.add(id); },
+  async cloudClearKey(id: string) { keys.delete(id); },
+  async cloudFetchModels(id: string): Promise<string[]> { if (!keys.has(id)) throw new Error("Add this provider's API key first."); return ["demo-large", "demo-mini"]; },
   async mcpList(): Promise<McpServerInfo[]> { return mock.mcpState(); },
   mcpState(): McpServerInfo[] {
     return mcpServers.map((config) => ({ config, running: config.enabled && !config.command.includes("broken"), error: config.enabled && config.command.includes("broken") ? `could not run "${config.command}": program not found` : null,
@@ -163,6 +175,7 @@ export const mock = {
   async chatSend(a: ChatSendArgs, on: (e: StreamEvent) => void): Promise<void> {
     cancelled = false;
     (window as unknown as { __lastSend?: ChatSendArgs }).__lastSend = a; // read by the browser tests
+    const viaCloud = !!a.cloud;
     if (a.regenerate) {
       const lastUser = [...db.messages].reverse().find((m) => m.chat_id === a.chatId && m.role === "user");
       db.messages = db.messages.filter((m) => m.chat_id !== a.chatId || !lastUser || m.id <= lastUser.id);
@@ -171,7 +184,7 @@ export const mock = {
       const saved = push(a.chatId, "user", a.text);
       on({ type: "saved", id: saved.id });
     }
-    if (!loaded) { on({ type: "error", message: "No model is loaded. Pick a model at the bottom of the chat (or open Models to download one)." }); return; }
+    if (!loaded && !viaCloud) { on({ type: "error", message: "No model is loaded. Pick a model at the bottom of the chat (or open Models to download one)." }); return; }
     const say = async (text: string) => { for (const w of text.split(/(\s+)/)) { if (cancelled) return; on({ type: "token", text: w }); await sleep(14); } };
     const tool = async (card: ToolCard, needsApproval: boolean): Promise<boolean> => {
       let ok = true;
@@ -224,6 +237,6 @@ export const mock = {
     await say(text);
     if (!cancelled) on({ type: "done", tokens: text.split(/\s+/).length, tps: 41.3, ms: 1800 });
     // Persist the same shape the Rust side stores, so reopening a chat works in the preview.
-    push(a.chatId, "assistant", text);
+    push(a.chatId, "assistant", text, viaCloud ? `cloud:${providers.find((p) => p.id === a.cloud!.provider)?.name ?? "Cloud"}` : "local");
   },
 };

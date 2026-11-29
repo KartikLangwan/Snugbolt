@@ -4,6 +4,8 @@
 use serde::Serialize;
 use snugbolt_core::agent::{ExternalTool, Host, Source, StreamEvent, ToolCard};
 use snugbolt_runtime::mcp::{self, McpClient, ServerConfig};
+use snugbolt_runtime::secrets::{Keychain, SecretStore};
+use snugbolt_runtime::cloud::{self, Provider};
 use snugbolt_core::workspace::WritePlan;
 use snugbolt_core::search::{format_for_model, trim_results, QueryCache, SearchProvider};
 use snugbolt_core::store::Store;
@@ -38,6 +40,7 @@ pub struct AppState {
     pub term_busy: AtomicBool,
     pub term_cancel: AtomicBool,
     pub term_cwd: Mutex<HashMap<String, PathBuf>>,
+    pub secrets: Arc<dyn SecretStore>,
     pub mcp: Mutex<HashMap<String, Arc<Mutex<McpClient>>>>,
     pub mcp_errors: Mutex<HashMap<String, String>>,
 }
@@ -48,8 +51,14 @@ impl AppState {
             store: Mutex::new(store), data_dir, portable, hardware: Mutex::new(None), engine: Mutex::new(None), opts: Mutex::new(EngineOpts::default()),
             loading: AtomicBool::new(false), busy: AtomicBool::new(false), installing: AtomicBool::new(false), cancel: Arc::new(AtomicBool::new(false)), install_cancel: AtomicBool::new(false),
             approvals: Mutex::new(HashMap::new()), downloads: Mutex::new(HashMap::new()), search_cache: Mutex::new(QueryCache::default()), term_busy: AtomicBool::new(false), term_cancel: AtomicBool::new(false), term_cwd: Mutex::new(HashMap::new()),
-            mcp: Mutex::new(HashMap::new()), mcp_errors: Mutex::new(HashMap::new()),
+            secrets: Arc::new(Keychain), mcp: Mutex::new(HashMap::new()), mcp_errors: Mutex::new(HashMap::new()),
         }
+    }
+    pub fn providers(&self) -> Vec<Provider> {
+        std::fs::read_to_string(self.data_dir.join("providers.json")).map(|t| cloud::parse_providers(&t)).unwrap_or_default()
+    }
+    pub fn save_providers(&self, v: &[Provider]) -> Result<(), String> {
+        std::fs::write(self.data_dir.join("providers.json"), serde_json::to_string_pretty(v).unwrap()).map_err(|e| e.to_string())
     }
     pub fn mcp_configs(&self) -> Vec<ServerConfig> {
         std::fs::read_to_string(self.data_dir.join("mcp.json")).map(|t| mcp::parse_config(&t)).unwrap_or_default()
@@ -148,6 +157,7 @@ pub struct TauriHost {
     web: bool,
     engine: String,
     cmd_timeout: Duration,
+    pub origin: String,
     seg: String,
     think_seg: String,
     card_msgs: HashMap<String, i64>,
@@ -155,7 +165,7 @@ pub struct TauriHost {
 
 impl TauriHost {
     pub fn new(app: AppHandle, chat_id: i64, channel: Channel<StreamEvent>, root: Option<PathBuf>, web: bool, engine: String, cmd_timeout: Duration) -> Self {
-        Self { app, chat_id, channel, root, web, engine, cmd_timeout, seg: String::new(), think_seg: String::new(), card_msgs: HashMap::new() }
+        Self { app, chat_id, channel, root, web, engine, cmd_timeout, origin: "local".into(), seg: String::new(), think_seg: String::new(), card_msgs: HashMap::new() }
     }
     fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) }
 
@@ -164,11 +174,11 @@ impl TauriHost {
         let st = self.app.state::<AppState>();
         // The model's reasoning is stored first, so history reads in the same order as it streamed.
         if !self.think_seg.trim().is_empty() {
-            let _ = st.store.lock().unwrap().add_message(self.chat_id, "think", &self.think_seg, "local", Self::now());
+            let _ = st.store.lock().unwrap().add_message(self.chat_id, "think", &self.think_seg, &self.origin, Self::now());
         }
         self.think_seg.clear();
         if !self.seg.trim().is_empty() {
-            let _ = st.store.lock().unwrap().add_message(self.chat_id, "assistant", &self.seg, "local", Self::now());
+            let _ = st.store.lock().unwrap().add_message(self.chat_id, "assistant", &self.seg, &self.origin, Self::now());
         }
         self.seg.clear();
     }
@@ -180,7 +190,7 @@ impl TauriHost {
         match self.card_msgs.get(&card.id) {
             Some(id) => { let _ = store.update_message(*id, &json); }
             None => {
-                if let Ok(m) = store.add_message(self.chat_id, "tool", &json, "local", Self::now()) { self.card_msgs.insert(card.id.clone(), m.id); }
+                if let Ok(m) = store.add_message(self.chat_id, "tool", &json, &self.origin, Self::now()) { self.card_msgs.insert(card.id.clone(), m.id); }
             }
         }
     }
@@ -197,7 +207,7 @@ impl Host for TauriHost {
             StreamEvent::Tool { card } => self.persist_card(card),
             StreamEvent::Sources { items } => {
                 let st = self.app.state::<AppState>();
-                let _ = st.store.lock().unwrap().add_message(self.chat_id, "sources", &serde_json::to_string(items).unwrap_or_default(), "local", Self::now());
+                let _ = st.store.lock().unwrap().add_message(self.chat_id, "sources", &serde_json::to_string(items).unwrap_or_default(), &self.origin, Self::now());
             }
             _ => {}
         }

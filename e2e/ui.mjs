@@ -300,6 +300,45 @@ await p.click("button:has-text('Import')"); await p.waitForSelector(".mcp-row:ha
 ok((await p.locator(".mcp-row:has-text('git') .pill").innerText()).includes("Off"), "an imported server starts turned off");
 await p.keyboard.press("Control+1"); await p.waitForSelector(".modeswitch");
 
+// Cloud: own key, picker section, one-time warning, badge, no silent use
+await p.keyboard.press("Control+4"); await p.waitForSelector(".settings"); await p.click(".nav-item:has-text('Cloud')");
+ok((await p.locator(".settings-pane").innerText()).includes("No providers yet"), "cloud starts empty");
+await p.click("button:has-text('OpenAI')"); await p.waitForSelector(".mcp-row:has-text('OpenAI') .pill:has-text('No key')");
+await p.fill("input[aria-label='API key for OpenAI']", "short"); await p.click("button:has-text('Save key')");
+await p.waitForSelector(".toast:has-text('too short')"); ok(true, "a bad key is refused with a reason");
+await p.fill("input[aria-label='API key for OpenAI']", "sk-test-1234567890"); await p.click("button:has-text('Save key')");
+await p.waitForSelector(".mcp-row:has-text('OpenAI') .pill:has-text('Key saved')");
+ok((await p.locator("input[type='password']").count()) === 0, "the key field disappears after saving: a key is never shown again");
+await p.click("button:has-text('Get list')"); await p.waitForSelector(".file-chip:has-text('demo-large')");
+ok(true, "models can be fetched from the provider");
+await p.click("button:has-text('Other (OpenAI-compatible)')"); await p.fill("input[aria-label='Name']", "Gateway"); await p.fill("input[aria-label='Server address']", "http://example.com/v1");
+await p.click(".mcp-form button:has-text('Add')"); await p.waitForSelector(".toast:has-text('https')");
+ok(true, "plain http to an internet server is refused");
+await p.click(".mcp-form button:has-text('Cancel')");
+await p.keyboard.press("Control+1"); await p.waitForSelector(".modeswitch");
+await p.click("text=New chat");
+await p.click(".model-chip"); await p.click(".menu-item:has-text('demo-mini')");
+ok((await p.locator(".model-chip").innerText()).includes("Cloud"), "picking a cloud model marks the model chip as Cloud");
+const before = await p.evaluate(() => JSON.stringify(window.__lastSend ?? null));
+await send("hello from the cloud"); await p.waitForSelector(".modal");
+ok((await p.locator(".modal").innerText()).includes("not running on your PC"), "a warning appears before the first cloud message");
+await p.click(".modal button:has-text('Stay local')");
+ok(before === (await p.evaluate(() => JSON.stringify(window.__lastSend ?? null))), "nothing is sent when the warning is declined");
+await p.fill("textarea", "hello from the cloud"); await p.keyboard.press("Enter"); await p.waitForSelector(".modal");
+await p.click(".modal button:has-text('Send to the cloud')"); await p.waitForSelector(".msg-actions .pill:has-text('Cloud')", { timeout: 15000 }); await idle();
+const sent = await p.evaluate(() => window.__lastSend);
+ok(sent.cloud && sent.cloud.provider === "openai" && sent.cloud.model === "demo-mini", "the message is sent with the chosen provider and model");
+ok((await p.locator(".msg-actions .pill:has-text('OpenAI')").count()) === 1, "the answer shows a Cloud badge with the provider");
+await p.waitForTimeout(400); await send("second message"); await p.waitForFunction(() => document.querySelectorAll(".msg-actions").length >= 2, null, { timeout: 15000 }); await idle();
+ok((await p.locator(".modal").count()) === 0, "the warning is shown only once");
+await p.click(".model-chip"); await p.click(".menu-item:has-text('Qwen3-4B')"); await p.waitForSelector(".model-chip:has-text('Qwen3-4B'):not(:has-text('Cloud'))");
+await p.fill("textarea", "local again"); await p.keyboard.press("Enter"); await p.waitForFunction(() => window.__lastSend && window.__lastSend.text === "local again", null, { timeout: 15000 }); await idle();
+ok(!(await p.evaluate(() => window.__lastSend)).cloud, "choosing a local model goes back to local only");
+await p.keyboard.press("Control+4"); await p.waitForSelector(".settings"); await p.click(".nav-item:has-text('Cloud')");
+await p.click("button:has-text('Remove key')"); await p.waitForSelector(".mcp-row:has-text('OpenAI') .pill:has-text('No key')");
+await p.keyboard.press("Control+1"); await p.waitForSelector(".modeswitch");
+await p.click(".model-chip"); ok((await p.locator(".menu-head:has-text('OpenAI')").count()) === 0, "a provider without a key offers no models"); await p.keyboard.press("Escape");
+
 // keyboard + settings + language + theme
 await p.keyboard.press("Control+4"); await p.waitForSelector(".settings");
 await p.selectOption("select[aria-label='Language']", "hi");

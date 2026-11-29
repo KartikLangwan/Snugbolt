@@ -3,6 +3,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { mock } from "./mock";
 import type { Attachment } from "./attachments";
+import type { CloudProvider, ProviderInfo } from "./cloud";
 import type { McpConfig, McpServerInfo } from "./mcp";
 import type {
   Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, StreamEvent, TermEvent,
@@ -70,7 +71,7 @@ export const backend = {
   cancelChat: (): Promise<void> => (inTauri ? invoke("cancel_chat") : mock.cancelChat()),
   chatSend(a: ChatSendArgs, on: (e: StreamEvent) => void): Promise<void> {
     if (!inTauri) return mock.chatSend(a, on);
-    return invoke("chat_send", { opts: { chatId: a.chatId, mode: a.mode, text: a.text, posture: a.posture, date: a.date, temperature: a.temperature, web: a.web, searchEngine: a.searchEngine, regenerate: !!a.regenerate, editFrom: a.editFrom ?? null, maxSteps: a.maxSteps, cmdTimeoutSecs: a.cmdTimeoutSecs, projectInstructions: !!a.projectInstructions, think: a.think ?? "auto", interpreter: a.interpreter !== false, customInstructions: a.customInstructions ?? "" }, onEvent: chan(on) });
+    return invoke("chat_send", { opts: { chatId: a.chatId, mode: a.mode, text: a.text, posture: a.posture, date: a.date, temperature: a.temperature, web: a.web, searchEngine: a.searchEngine, regenerate: !!a.regenerate, editFrom: a.editFrom ?? null, maxSteps: a.maxSteps, cmdTimeoutSecs: a.cmdTimeoutSecs, projectInstructions: !!a.projectInstructions, think: a.think ?? "auto", interpreter: a.interpreter !== false, customInstructions: a.customInstructions ?? "", cloud: a.cloud ?? null }, onEvent: chan(on) });
   },
 
   termRun: (root: string, command: string, timeoutSecs: number, on: (e: TermEvent) => void): Promise<void> =>
@@ -88,6 +89,11 @@ export const backend = {
   netLog: (): Promise<NetEvent[]> => (inTauri ? invoke("net_log") : mock.netLog()),
   clearNetLog: (): Promise<void> => (inTauri ? invoke("clear_net_log") : mock.clearNetLog()),
   checkUpdate: (): Promise<UpdateInfo | null> => (inTauri ? invoke("check_update") : mock.checkUpdate()),
+  cloudList: (): Promise<ProviderInfo[]> => (inTauri ? invoke("cloud_list") : mock.cloudList()),
+  cloudSave: (providers: CloudProvider[]): Promise<ProviderInfo[]> => (inTauri ? invoke("cloud_save", { providers }) : mock.cloudSave(providers)),
+  cloudSetKey: (id: string, key: string): Promise<void> => (inTauri ? invoke("cloud_set_key", { id, key }) : mock.cloudSetKey(id, key)),
+  cloudClearKey: (id: string): Promise<void> => (inTauri ? invoke("cloud_clear_key", { id }) : mock.cloudClearKey(id)),
+  cloudFetchModels: (id: string): Promise<string[]> => (inTauri ? invoke("cloud_fetch_models", { id }) : mock.cloudFetchModels(id)),
   mcpList: (): Promise<McpServerInfo[]> => (inTauri ? invoke("mcp_list") : mock.mcpList()),
   mcpSave: (servers: McpConfig[]): Promise<McpServerInfo[]> => (inTauri ? invoke("mcp_save", { servers }) : mock.mcpSave(servers)),
   mcpImport: (text: string): Promise<McpConfig[]> => (inTauri ? invoke("mcp_import", { text }) : mock.mcpImport(text)),

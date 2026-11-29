@@ -13,6 +13,8 @@ export interface Settings {
   showTps: boolean;
   autoTitle: boolean;
   cloudWarn: boolean;
+  cloudWarned: boolean;
+  activeCloud: string;
   temperature: number;
   context: number;
   idleUnload: number;
@@ -52,6 +54,8 @@ export const DEFAULTS: Settings = {
   showTps: true,
   autoTitle: true,
   cloudWarn: true,
+  cloudWarned: false,
+  activeCloud: "",
   temperature: 0.7,
   context: 8192,
   idleUnload: 10,

@@ -5,6 +5,7 @@ import { Icon } from "../lib/icons";
 import { LANGUAGES, type Key, type Lang } from "../i18n";
 import { setSetting, useSettings, type Settings, type Theme } from "../lib/settings";
 import type { Hardware } from "../lib/types";
+import { CloudEditor } from "./CloudEditor";
 import { McpEditor } from "./McpEditor";
 import { DEFAULT_PERSONAS, parseMemory, parsePersonas, type Persona } from "../lib/instructions";
 import { toast } from "../lib/toast";
@@ -18,7 +19,7 @@ type Field =
   | { kind: "text" | "password"; setting: string; label: Key; help?: Key; phase?: number }
   | { kind: "textarea"; setting: string; label: Key; help?: Key; max?: number; phase?: undefined };
 
-interface Section { id: string; title: Key; fields?: Field[]; special?: "privacy" | "shortcuts" | "advanced" | "hardware" | "diagnostics" | "personas" | "memory" | "mcp" }
+interface Section { id: string; title: Key; fields?: Field[]; special?: "privacy" | "shortcuts" | "advanced" | "hardware" | "diagnostics" | "personas" | "memory" | "mcp" | "cloud" }
 
 const SECTIONS: Section[] = [
   { id: "general", title: "settings.general", fields: [
@@ -51,11 +52,7 @@ const SECTIONS: Section[] = [
     { kind: "toggle", setting: "webSearch", label: "set.searchEnabled" },
     { kind: "select", setting: "searchEngine", label: "set.searchEngine", help: "set.searchEngine.help", options: [{ value: "exa", label: "Exa (no key needed)" }, { value: "duckduckgo", label: "DuckDuckGo" }] },
   ] },
-  { id: "api", title: "settings.api", fields: [
-    { kind: "text", setting: "apiBaseUrl", label: "set.apiBaseUrl", phase: 5 },
-    { kind: "password", setting: "apiKey", label: "set.apiKey", phase: 5 },
-    { kind: "toggle", setting: "cloudWarn", label: "set.cloudWarn", phase: 5 },
-  ] },
+  { id: "api", title: "settings.api", special: "cloud" },
   { id: "hf", title: "settings.hf", fields: [{ kind: "password", setting: "hfToken", label: "set.hfToken", help: "set.hfToken.help" }] },
   { id: "privacy", title: "settings.privacy", special: "privacy" },
   { id: "code", title: "settings.code", fields: [
@@ -222,6 +219,7 @@ export function SettingsScreen({ info, hw, initialSection, onBack, onCleared }: 
               {section.special === "personas" && <PersonasEditor />}
               {section.special === "memory" && <MemoryEditor />}
               {section.special === "mcp" && <McpEditor />}
+              {section.special === "cloud" && <CloudEditor />}
               {section.special === "hardware" && (
                 <>
                   <div className="setting"><span className="label">{t("set.hw.cpu")}</span><span>{hw ? `${hw.cpu_name || "CPU"} · ${hw.cpu_threads} threads` : "…"}</span></div>

@@ -9,7 +9,7 @@ export function itemsFromMessages(msgs: Message[]): Item[] {
   const out: Item[] = [];
   for (const m of msgs) {
     if (m.role === "user") out.push({ kind: "user", key: `m${m.id}`, text: m.content, id: m.id });
-    else if (m.role === "assistant") out.push({ kind: "ai", key: `m${m.id}`, text: m.content });
+    else if (m.role === "assistant") out.push({ kind: "ai", key: `m${m.id}`, text: m.content, origin: m.origin });
     else if (m.role === "think") out.push({ kind: "think", key: `m${m.id}`, text: m.content });
     else if (m.role === "tool") {
       try {
@@ -25,7 +25,8 @@ export function itemsFromMessages(msgs: Message[]): Item[] {
   return out;
 }
 
-export function applyEvent(items: Item[], ev: StreamEvent): Item[] {
+/** `origin` marks new answer text as "local" or "cloud:Name" (shown as a badge). */
+export function applyEvent(items: Item[], ev: StreamEvent, origin = "local"): Item[] {
   const last = items[items.length - 1];
   switch (ev.type) {
     case "saved": {
@@ -43,7 +44,7 @@ export function applyEvent(items: Item[], ev: StreamEvent): Item[] {
       if (l0 && l0.kind === "think" && l0.live) base = [...base.slice(0, -1), { ...l0, live: false }];
       const l = base[base.length - 1];
       if (l && l.kind === "ai" && l.live) return [...base.slice(0, -1), { ...l, text: l.text + ev.text }];
-      return [...base, { kind: "ai", key: nextKey("a"), text: ev.text, live: true }];
+      return [...base, { kind: "ai", key: nextKey("a"), text: ev.text, live: true, origin }];
     }
     case "break":
       return last && (last.kind === "ai" || last.kind === "think") && last.live ? [...items.slice(0, -1), { ...last, live: false }] : items;

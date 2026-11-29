@@ -289,6 +289,57 @@ fn approve_tool(st: tauri::State<AppState>, id: String, allow: bool) {
 #[tauri::command]
 fn cancel_chat(st: tauri::State<AppState>) { st.cancel.store(true, Ordering::Relaxed); }
 
+// ---------- cloud providers (secondary; the user's own key, kept in the OS keychain) ----------
+#[derive(Serialize)]
+struct ProviderInfo { provider: snugbolt_runtime::cloud::Provider, has_key: bool }
+
+fn provider_infos(st: &AppState) -> Vec<ProviderInfo> {
+    st.providers().into_iter().map(|p| {
+        let has_key = st.secrets.get(&snugbolt_runtime::secrets::provider_key_id(&p.id)).ok().flatten().is_some();
+        ProviderInfo { provider: p, has_key }
+    }).collect()
+}
+
+#[tauri::command]
+fn cloud_list(st: tauri::State<AppState>) -> Vec<ProviderInfo> { provider_infos(&st) }
+
+#[tauri::command]
+fn cloud_save(st: tauri::State<AppState>, providers: Vec<snugbolt_runtime::cloud::Provider>) -> Res<Vec<ProviderInfo>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut clean = Vec::new();
+    for mut p in providers {
+        p.models.retain(|m| !m.trim().is_empty());
+        p.models.iter_mut().for_each(|m| *m = m.trim().to_string());
+        snugbolt_runtime::cloud::validate(&p)?;
+        if !seen.insert(p.id.clone()) { return Err(format!("Two providers share the name \"{}\".", p.id)); }
+        clean.push(p);
+    }
+    // A removed provider takes its key with it.
+    for old in st.providers() {
+        if !clean.iter().any(|p| p.id == old.id) { let _ = st.secrets.delete(&snugbolt_runtime::secrets::provider_key_id(&old.id)); }
+    }
+    st.save_providers(&clean).map_err(err)?;
+    Ok(provider_infos(&st))
+}
+
+/// Store the key in the keychain. It is never returned to the page and never written anywhere else.
+#[tauri::command]
+fn cloud_set_key(st: tauri::State<AppState>, id: String, key: String) -> Res<()> {
+    if !st.providers().iter().any(|p| p.id == id) { return Err("Unknown provider.".into()); }
+    let k = snugbolt_runtime::secrets::clean_key(&key)?;
+    st.secrets.set(&snugbolt_runtime::secrets::provider_key_id(&id), &k)
+}
+
+#[tauri::command]
+fn cloud_clear_key(st: tauri::State<AppState>, id: String) -> Res<()> { st.secrets.delete(&snugbolt_runtime::secrets::provider_key_id(&id)) }
+
+#[tauri::command(async)]
+fn cloud_fetch_models(st: tauri::State<AppState>, id: String) -> Res<Vec<String>> {
+    let p = st.providers().into_iter().find(|p| p.id == id).ok_or("Unknown provider.")?;
+    let key = st.secrets.get(&snugbolt_runtime::secrets::provider_key_id(&id))?.ok_or("Add this provider's API key first.")?;
+    snugbolt_runtime::cloud::fetch_models(&p.base_url, &key)
+}
+
 // ---------- MCP servers ----------
 #[derive(Serialize)]
 struct McpServerInfo { config: snugbolt_runtime::mcp::ServerConfig, running: bool, error: Option<String>, tools: Vec<McpToolInfo> }
@@ -403,7 +454,13 @@ struct SendOpts {
     interpreter: bool,
     #[serde(default)]
     custom_instructions: Option<String>,
+    /// Send this answer to a cloud provider instead of the local engine (only when the user chose so).
+    #[serde(default)]
+    cloud: Option<CloudSel>,
 }
+
+#[derive(serde::Deserialize, Clone)]
+struct CloudSel { provider: String, model: String }
 
 fn yes() -> bool { true }
 
@@ -429,18 +486,37 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
             let _ = on_event.send(StreamEvent::Saved { id: saved.id });
         }
     }
-    let base = st.engine.lock().unwrap().as_mut().and_then(|e| if e.is_running() { Some(e.base_url()) } else { None });
-    let Some(base) = base else {
-        let _ = on_event.send(StreamEvent::Error { message: "No model is loaded. Pick a model at the bottom of the chat (or open Models to download one).".into() });
-        return Ok(());
-    };
+    // Local engine unless the user explicitly chose a cloud model for this message. There is no automatic
+    // switch between the two: a failure is shown, never silently retried somewhere else.
+    let mut cloud_client: Option<(ChatClient, String)> = None;
+    let mut base = String::new();
+    if let Some(sel) = &opts.cloud {
+        let Some(p) = st.providers().into_iter().find(|p| p.id == sel.provider) else {
+            let _ = on_event.send(StreamEvent::Error { message: "That cloud provider was removed. Pick a model again.".into() });
+            return Ok(());
+        };
+        let key = match st.secrets.get(&snugbolt_runtime::secrets::provider_key_id(&p.id)) {
+            Ok(Some(k)) => k,
+            Ok(None) => { let _ = on_event.send(StreamEvent::Error { message: format!("No API key saved for {}. Add it in Settings > Cloud.", p.name) }); return Ok(()); }
+            Err(e) => { let _ = on_event.send(StreamEvent::Error { message: e }); return Ok(()); }
+        };
+        cloud_client = Some((ChatClient::cloud(&p.base_url, key, sel.model.clone(), st.cancel.clone()), p.name));
+    } else {
+        let b = st.engine.lock().unwrap().as_mut().and_then(|e| if e.is_running() { Some(e.base_url()) } else { None });
+        let Some(b) = b else {
+            let _ = on_event.send(StreamEvent::Error { message: "No model is loaded. Pick a model at the bottom of the chat (or open Models to download one).".into() });
+            return Ok(());
+        };
+        base = b;
+    }
+    let is_cloud = cloud_client.is_some();
 
     // History: user/assistant text only, newest kept, trimmed to ~60% of the context window.
-    let ctx = st.opts.lock().unwrap().ctx as usize;
+    let ctx = if is_cloud { 64_000 } else { st.opts.lock().unwrap().ctx as usize };
     let history = st.store.lock().unwrap().messages(opts.chat_id).map_err(err)?;
     let mut msgs: Vec<ChatMsg> = history.iter().filter(|h| h.role == "user" || h.role == "assistant").map(|h| ChatMsg::new(&h.role, &h.content)).collect();
     // Pictures: only the newest few are sent (each costs context); older ones become a short note.
-    let engine_sees = st.engine.lock().unwrap().as_ref().map(|e| snugbolt_runtime::engine::mmproj_for(&e.model).is_some()).unwrap_or(false);
+    let engine_sees = is_cloud || st.engine.lock().unwrap().as_ref().map(|e| snugbolt_runtime::engine::mmproj_for(&e.model).is_some()).unwrap_or(false);
     let mut pics_left = MAX_PICTURES_SENT;
     let mut image_cost = 0usize;
     for m in msgs.iter_mut().rev() {
@@ -480,10 +556,11 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     convo.extend(msgs.drain(start..));
 
     let ws = if m == Mode::Code { Workspace::new(st.workspaces().into_iter().map(PathBuf::from).collect()) } else { Workspace::default() };
-    let mut client = ChatClient::local(base, st.cancel.clone());
+    let (mut client, origin) = match cloud_client.take() { Some((c, name)) => (c, format!("cloud:{name}")), None => (ChatClient::local(base, st.cancel.clone()), "local".to_string()) };
     client.temperature = opts.temperature.clamp(0.0, 2.0);
-    client.thinking = match opts.think.as_deref() { Some("on") => Some(true), Some("off") => Some(false), _ => None };
+    if !is_cloud { client.thinking = match opts.think.as_deref() { Some("on") => Some(true), Some("off") => Some(false), _ => None }; }
     let mut host = host::TauriHost::new(app.clone(), opts.chat_id, on_event.clone(), ws.roots().first().cloned(), opts.web, opts.search_engine.clone(), std::time::Duration::from_secs(opts.cmd_timeout_secs.unwrap_or(120).clamp(5, 1800)));
+    host.origin = origin;
 
     let t0 = std::time::Instant::now();
     let result = run_agent_with(&mut client, &mut host, &ws, m, posture, opts.max_steps.unwrap_or(m.max_steps()), flags, &mut convo);
@@ -697,7 +774,7 @@ fn main() {
             hardware_info, engine_status, engine_install, cancel_install,
             recommend_models, benchmark_model, list_models, import_model, delete_model, hf_search, hf_files, download_model, cancel_download, load_model, unload_model,
             list_workspaces, add_workspace, remove_workspace, workspace_dir,
-            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update
+            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, cloud_list, cloud_save, cloud_set_key, cloud_clear_key, cloud_fetch_models, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Snugbolt");
