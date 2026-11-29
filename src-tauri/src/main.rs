@@ -1115,8 +1115,14 @@ fn undo_edit(st: tauri::State<AppState>, chat_id: i64, card_id: String) -> Res<(
     Ok(())
 }
 
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") { let _ = w.show(); let _ = w.unminimize(); let _ = w.set_focus(); }
+}
+
 fn main() {
     tauri::Builder::default()
+        // Opening Snugbolt again (Start menu, shortcut) shows the running window instead of a second copy.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
@@ -1131,13 +1137,41 @@ fn main() {
             install::prune_old(&data_dir.join("engine")); // engine versions that were still in use at the last update
             let store = Store::open(&data_dir.join("chats.db"))?;
             app.manage(AppState::new(store, data_dir, paths::is_portable(&exe_dir)));
-            // Started with Windows: stay out of the way (minimized) until the user opens it.
+            // System tray: closing the window hides it here; click the icon (or Open) to bring it back.
+            {
+                use tauri::menu::{Menu, MenuItem};
+                use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+                let open = MenuItem::with_id(app, "open", "Open Snugbolt", true, None::<&str>)?;
+                let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+                let menu = Menu::with_items(app, &[&open, &quit])?;
+                let mut tb = TrayIconBuilder::with_id("main").tooltip("Snugbolt").menu(&menu).show_menu_on_left_click(false)
+                    .on_menu_event(|app, ev| match ev.id().as_ref() {
+                        "open" => show_main(app),
+                        "quit" => {
+                            if let Some(st) = app.try_state::<AppState>() {
+                                if let Some(mut e) = st.engine.lock().unwrap().take() { e.stop(); }
+                            }
+                            app.exit(0);
+                        }
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, ev| {
+                        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev { show_main(tray.app_handle()); }
+                    });
+                if let Some(icon) = app.default_window_icon() { tb = tb.icon(icon.clone()); }
+                tb.build(app)?;
+            }
+            // Started with Windows: start hidden in the tray until the user opens it.
             if std::env::args().any(|x| x == "--autostart") {
-                if let Some(w) = app.get_webview_window("main") { let _ = w.minimize(); }
+                if let Some(w) = app.get_webview_window("main") { let _ = w.hide(); }
             }
             Ok(())
         })
         .on_window_event(|w, ev| {
+            // The close button hides to the tray; Quit in the tray menu really exits.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = ev {
+                if w.label() == "main" { api.prevent_close(); let _ = w.hide(); return; }
+            }
             // Stop the engine process when the app closes, so no llama-server is left behind.
             if let tauri::WindowEvent::Destroyed = ev {
                 if let Some(st) = w.try_state::<AppState>() {

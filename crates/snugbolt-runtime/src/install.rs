@@ -113,7 +113,9 @@ pub fn find_build(wanted: Backend) -> Result<(String, Asset, Option<Asset>, Back
         .map_err(|e| e.to_string())
         .and_then(|r| r.into_json::<serde_json::Value>().map_err(|e| e.to_string()))
         .map(|v| v.as_array().map(|a| a.iter()
-            .filter(|r| !r.get("draft").and_then(|d| d.as_bool()).unwrap_or(false) && !r.get("prerelease").and_then(|d| d.as_bool()).unwrap_or(false))
+            // llama.cpp ships its Windows builds in "pre-release" nightly releases (b12774...); the
+            // "latest" release (v1.1.0...) has source code only. So pre-releases are included.
+            .filter(|r| !r.get("draft").and_then(|d| d.as_bool()).unwrap_or(false))
             .filter_map(|r| Some((r.get("tag_name")?.as_str()?.to_string(), parse_assets(r)))).collect()).unwrap_or_default());
     match listed {
         Ok(list) if !list.is_empty() => {
@@ -123,8 +125,20 @@ pub fn find_build(wanted: Backend) -> Result<(String, Asset, Option<Asset>, Back
         Ok(_) => crate::applog::log("WARN", "llama.cpp releases list was empty"),
         Err(e) => crate::applog::log("WARN", &format!("llama.cpp releases list: {e}")),
     }
-    let (tag, assets) = latest_release()?;
-    choose_from_releases(&[(tag, assets)], wanted).ok_or_else(|| "No llama.cpp build for Windows was found in the recent releases. Try again in a few minutes, or choose CPU in Models > Engine.".to_string())
+    // No API: the latest release names its nightly build in nightly-tag.txt; the file names follow a fixed scheme.
+    let mut tried: Vec<(String, Vec<Asset>)> = Vec::new();
+    if let Some(tag) = nightly_tag() { tried.push((tag.clone(), assets_from_scheme(&tag))); }
+    if let Ok(r) = latest_release() { tried.push(r); }
+    choose_from_releases(&tried, wanted).ok_or_else(|| "No llama.cpp build for Windows was found in the recent releases. Try again in a few minutes, or choose CPU in Models > Engine.".to_string())
+}
+
+/// The nightly build the latest release points to (`nightly-tag.txt`, e.g. "b12774").
+pub fn nightly_tag() -> Option<String> {
+    let url = format!("https://github.com/{REPO}/releases/latest/download/nightly-tag.txt");
+    crate::netlog::record("Engine update check", &url);
+    let t = crate::http().get(&url).timeout(std::time::Duration::from_secs(20)).call().ok()?.into_string().ok()?;
+    let t = t.trim().to_string();
+    (!t.is_empty() && t.len() < 40 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')).then_some(t)
 }
 
 fn latest_release_api() -> Result<(String, Vec<Asset>), String> {
@@ -317,6 +331,18 @@ fn search_server_binary(dir: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_llama_cpp_layout_source_only_latest_and_nightly_binaries() {
+        // Checked on GitHub (26 Nov 2026): v1.1.0 has only nightly-tag.txt; b12774 (pre-release) has the builds.
+        let latest = ("v1.1.0".to_string(), vec![a("nightly-tag.txt")]);
+        let nightly = ("b12774".to_string(), ["cudart-llama-bin-win-cuda-12.4-x64.zip", "cudart-llama-bin-win-cuda-13.5-x64.zip", "llama-b12774-bin-win-cpu-arm64.zip", "llama-b12774-bin-win-cpu-x64.zip",
+            "llama-b12774-bin-win-cuda-12.4-x64.zip", "llama-b12774-bin-win-cuda-13.5-x64.zip", "llama-b12774-bin-win-vulkan-x64.zip", "llama-b12774-bin-win-vulkan-arm64.zip", "llama-b12774-bin-ubuntu-x64.tar.gz"].iter().map(|n| a(n)).collect());
+        let (tag, m, rt, b) = choose_from_releases(&[latest, nightly], Backend::Cuda).unwrap();
+        assert_eq!((tag.as_str(), m.name.as_str(), rt.unwrap().name.as_str(), b), ("b12774", "llama-b12774-bin-win-cuda-12.4-x64.zip", "cudart-llama-bin-win-cuda-12.4-x64.zip", Backend::Cuda));
+        let s = assets_from_scheme("b12774");
+        assert_eq!(pick_windows_assets(&s, Backend::Vulkan).unwrap().0.url, "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-vulkan-x64.zip");
+    }
 
     #[test]
     fn a_newest_release_without_windows_files_is_skipped() {

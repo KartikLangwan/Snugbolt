@@ -69,6 +69,7 @@ may ask you to confirm the first time.
 
 **Everything else**
 - Chats in local SQLite, settings in the app's data folder (portable mode keeps them), storage and cache cleaning, chat backup
+- Lives in the system tray: starts hidden with Windows (on by default), closing the window keeps it there
 - Calm light and dark themes, accent colours, text size, reduced motion; English and Hindi
 
 <table>

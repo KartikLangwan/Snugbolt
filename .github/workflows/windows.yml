@@ -46,7 +46,7 @@ jobs:
             - `Snugbolt_*_x64-setup.exe`: installer
             - `Snugbolt-portable.zip`: no install, all data stays next to the app
 
-            **New in 1.4.1:** the engine installs even when the newest llama.cpp release has no Windows files yet (it uses the newest one that has them, and falls back to CPU), a clearer first-run screen (3 models, "I have my own model", engine-only install), Settings rebuilt with icons and one AI & Models page.
+            **New in 1.4.1:** the engine install works again (llama.cpp now ships Windows builds as nightly pre-releases; Snugbolt finds them, with a fallback when the GitHub API is limited), Snugbolt lives in the system tray (starts hidden with Windows, closing the window keeps it running, Quit from the tray menu), opening it again shows the running window instead of a second copy, a clearer first-run screen (3 models, "I have my own model", engine-only install), Settings rebuilt with icons and one AI & Models page.
 
             **In 1.4**
             - New owl look, calmer low-glare light and dark themes, Settings in their own window
