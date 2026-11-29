@@ -35,8 +35,8 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.1.0' }}
-          name: Snugbolt ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.1.0' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.4.0' }}
+          name: Snugbolt ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.4.0' }}
           generate_release_notes: false
           body: |
             ## Snugbolt - Fast AI that stays home.
@@ -46,10 +46,19 @@ jobs:
             - `Snugbolt_*_x64-setup.exe`: installer
             - `Snugbolt-portable.zip`: no install, all data stays next to the app
 
-            **New in this version:** Chat and Code modes, pictures (vision models), PDF/Word/Excel reading, MCP tools, optional cloud with your own key (OS keychain), recommended models for your PC including fast MoE models, task list and undo-all in Code mode, themes and accent colours. English and Hindi.
+            **New in 1.4**
+            - New owl look, calmer low-glare light and dark themes, Settings in their own window
+            - Tool calling that small models handle: forgiving names and arguments, tool calls written as text are understood
+            - Quick tool check when a model is first loaded or imported, with a good / weak / no-tools badge
+            - Recommended models for your PC: light and medium (MoE), each also as an uncensored build
+            - Ollama, LM Studio or llama-server on this PC or your network (no key needed)
+            - Browser access, like Ollama's local server (off by default, token protected)
+            - Accurate context meter from the engine, storage and cache cleaning, chat backup
+            - Stop works instantly, answers keep running when you switch screens, Windows (CRLF) files edit correctly
+            - Engine installer: resumable downloads and a fallback when GitHub's API limit is hit
 
-            First start: open Models, install the engine, download the recommended model. See the README for details.
-            This is a first release and the Windows build is untested by the author on GPU: please report speed and problems as issues.
+            First start: open Models, install the engine, download a recommended model (or import your own .gguf).
+            Made by Kartik Langwan: https://kartiklangwan.runs-on.dev
           files: |
             target/release/bundle/nsis/*.exe
             Snugbolt-portable.zip

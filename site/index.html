@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snugbolt · Fast AI that stays home</title>
+<meta name="description" content="Snugbolt is a private AI chat and coding app for Windows. It runs open models on your own PC: no account, no telemetry.">
+<meta property="og:title" content="Snugbolt · Fast AI that stays home">
+<meta property="og:description" content="Private AI chat and coding on your own PC. Local models, Ollama, tool calling that small models can do.">
+<meta property="og:image" content="img/og.png">
+<link rel="icon" href="img/favicon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700;800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #f4f5f7; --panel: #fbfbfc; --soft: #eceef2; --line: #dfe2e9;
+    --text: #1c2130; --muted: #646d82; --blue: #3d68f2; --blue-soft: #e5ebf9; --amber: #ffa21f;
+    --shadow: 0 1px 2px rgba(20,26,40,.04), 0 10px 30px rgba(20,26,40,.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #121419; --panel: #181b22; --soft: #1d2029; --line: #272c37; --text: #e4e7ee; --muted: #959cad; --blue: #6b95ff; --blue-soft: #1e2840; --shadow: 0 1px 2px rgba(0,0,0,.3), 0 14px 40px rgba(0,0,0,.35); }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+  a { color: inherit; }
+  img { max-width: 100%; display: block; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+  h1, h2, h3 { font-family: Outfit, Inter, sans-serif; letter-spacing: -0.02em; margin: 0; }
+  .mono { font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; font-size: 12.5px; letter-spacing: .02em; }
+
+  /* nav */
+  nav { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--bg) 86%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid transparent; transition: border-color .2s; }
+  nav.scrolled { border-bottom-color: var(--line); }
+  .nav { display: flex; align-items: center; gap: 28px; height: 64px; }
+  .brand { display: flex; align-items: center; gap: 10px; font: 700 21px Outfit, sans-serif; text-decoration: none; letter-spacing: -0.03em; }
+  .brand img { width: 30px; height: 30px; }
+  .brand span { color: var(--blue); }
+  .nav-links { display: flex; gap: 22px; margin-left: auto; font-size: 14.5px; color: var(--muted); }
+  .nav-links a { text-decoration: none; } .nav-links a:hover { color: var(--text); }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 11px 18px; border-radius: 12px; font-weight: 600; font-size: 15px; text-decoration: none; border: 1px solid var(--line); background: var(--panel); transition: transform .15s, box-shadow .15s, background .15s; }
+  .btn:hover { transform: translateY(-1px); box-shadow: var(--shadow); }
+  .btn.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .btn.sm { padding: 8px 14px; font-size: 14px; }
+  @media (max-width: 760px) { .nav-links { display: none; } }
+
+  /* hero */
+  .hero { padding: 84px 0 40px; display: grid; grid-template-columns: 1.15fr .85fr; gap: 40px; align-items: center; }
+  .eyebrow { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; font-size: 13px; color: var(--muted); background: var(--panel); }
+  .eyebrow b { color: var(--text); font-weight: 600; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #22a06b; }
+  .hero h1 { font-size: clamp(44px, 6.4vw, 78px); line-height: 1.02; font-weight: 800; margin: 22px 0 18px; }
+  .hero h1 em { font-style: normal; color: var(--blue); }
+  .lede { font-size: 19px; color: var(--muted); max-width: 540px; margin: 0 0 30px; }
+  .cta { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+  .cta small { color: var(--muted); font-size: 13px; width: 100%; margin-top: 4px; }
+  .mascot { justify-self: center; width: min(360px, 80%); animation: bob 5s ease-in-out infinite; filter: drop-shadow(0 30px 40px rgba(40,70,200,.18)); }
+  @keyframes bob { 50% { transform: translateY(-10px) rotate(-1.5deg); } }
+  @media (max-width: 860px) { .hero { grid-template-columns: 1fr; padding-top: 48px; } .mascot { width: 220px; order: -1; } }
+
+  /* screenshot frame */
+  .shot { margin: 36px 0 0; border-radius: 18px; overflow: hidden; border: 1px solid var(--line); box-shadow: var(--shadow); background: var(--panel); }
+  .shot .bar { display: flex; gap: 7px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .shot .bar i { width: 11px; height: 11px; border-radius: 50%; background: var(--line); }
+  .shot img.dark { display: none; }
+  @media (prefers-color-scheme: dark) { .shot img.light { display: none; } .shot img.dark { display: block; } }
+
+  /* sections */
+  section { padding: 96px 0 0; }
+  .kicker { color: var(--blue); font-weight: 600; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; margin-bottom: 12px; }
+  h2 { font-size: clamp(32px, 4vw, 46px); line-height: 1.1; font-weight: 700; max-width: 760px; }
+  .sub { color: var(--muted); font-size: 18px; max-width: 640px; margin: 16px 0 0; }
+
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; margin-top: 44px; background: var(--line); border: 1px solid var(--line); border-radius: 18px; overflow: hidden; }
+  .cell { background: var(--panel); padding: 28px 26px 30px; }
+  .cell .mono { color: var(--muted); }
+  .cell h3 { font-size: 20px; font-weight: 600; margin: 10px 0 8px; }
+  .cell p { margin: 0; color: var(--muted); font-size: 15px; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 600px) { .grid { grid-template-columns: 1fr; } }
+
+  .split { display: grid; grid-template-columns: .9fr 1.1fr; gap: 48px; align-items: center; margin-top: 8px; }
+  .split.rev { grid-template-columns: 1.1fr .9fr; }
+  .split.rev .text { order: 2; }
+  .list { list-style: none; padding: 0; margin: 26px 0 0; display: grid; gap: 14px; }
+  .list li { display: grid; grid-template-columns: 22px 1fr; gap: 10px; color: var(--muted); }
+  .list li b { color: var(--text); font-weight: 600; }
+  .list li::before { content: ""; width: 8px; height: 8px; margin: 9px 0 0 6px; border-radius: 2px; background: var(--blue); transform: rotate(45deg); }
+  .frame { border-radius: 16px; overflow: hidden; border: 1px solid var(--line); box-shadow: var(--shadow); }
+  @media (max-width: 860px) { .split, .split.rev { grid-template-columns: 1fr; } .split.rev .text { order: 0; } }
+
+  .tiers { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-top: 40px; }
+  .tier { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 20px; }
+  .tier .mono { color: var(--blue); }
+  .tier h3 { font-size: 18px; font-weight: 600; margin: 8px 0 4px; }
+  .tier p { margin: 0; color: var(--muted); font-size: 14px; }
+  .tag { display: inline-block; font-size: 11.5px; padding: 2px 8px; border-radius: 999px; background: var(--blue-soft); color: var(--blue); margin-top: 12px; font-weight: 600; }
+  .tag.unc { background: color-mix(in srgb, #d64575 14%, transparent); color: #c43d6b; }
+  @media (max-width: 900px) { .tiers { grid-template-columns: 1fr 1fr; } }
+
+  .privacy { margin-top: 44px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; border-top: 1px solid var(--line); }
+  .privacy div { padding: 22px 20px 0 0; }
+  .privacy b { display: block; font: 600 30px Outfit, sans-serif; letter-spacing: -0.02em; }
+  .privacy span { color: var(--muted); font-size: 14.5px; }
+  @media (max-width: 760px) { .privacy { grid-template-columns: 1fr 1fr; } }
+
+  .download { margin-top: 44px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .dl { display: flex; flex-direction: column; gap: 6px; padding: 26px; border-radius: 18px; background: var(--panel); border: 1px solid var(--line); text-decoration: none; transition: transform .15s, box-shadow .15s, border-color .15s; }
+  .dl:hover { transform: translateY(-2px); box-shadow: var(--shadow); border-color: var(--blue); }
+  .dl h3 { font-size: 21px; font-weight: 600; }
+  .dl p { margin: 0; color: var(--muted); font-size: 15px; }
+  .dl .go { margin-top: 12px; font-weight: 600; color: var(--blue); }
+  @media (max-width: 700px) { .download { grid-template-columns: 1fr; } }
+  .steps { margin: 28px 0 0; padding: 0; list-style: none; counter-reset: s; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .steps li { counter-increment: s; color: var(--muted); font-size: 15px; }
+  .steps li::before { content: counter(s, decimal-leading-zero); display: block; font: 500 13px "JetBrains Mono", monospace; color: var(--blue); margin-bottom: 6px; }
+  @media (max-width: 700px) { .steps { grid-template-columns: 1fr; } }
+
+  .maker { margin-top: 40px; display: grid; grid-template-columns: auto 1fr auto; gap: 24px; align-items: center; padding: 30px; border: 1px solid var(--line); border-radius: 20px; background: var(--panel); }
+  .avatar { width: 64px; height: 64px; border-radius: 18px; display: grid; place-items: center; background: var(--text); color: var(--bg); font: 700 24px Outfit, sans-serif; }
+  .maker h3 { font-size: 24px; font-weight: 700; }
+  .maker p { margin: 4px 0 0; color: var(--muted); }
+  .links { display: flex; gap: 10px; flex-wrap: wrap; }
+  @media (max-width: 760px) { .maker { grid-template-columns: 1fr; } }
+
+  footer { margin: 96px 0 0; padding: 28px 0 40px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+  footer .wrap { display: flex; gap: 16px; flex-wrap: wrap; justify-content: space-between; }
+
+  .reveal { opacity: 0; transform: translateY(14px); transition: opacity .6s ease, transform .6s cubic-bezier(.2,.8,.3,1); }
+  .reveal.in { opacity: 1; transform: none; }
+  @media (prefers-reduced-motion: reduce) { .reveal { opacity: 1; transform: none; transition: none; } .mascot { animation: none; } html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+
+<nav id="nav"><div class="wrap nav">
+  <a class="brand" href="#"><img src="img/mark.svg" alt=""><b style="font-weight:inherit">snug<span>bolt</span></b></a>
+  <div class="nav-links"><a href="#features">Features</a><a href="#code">Code mode</a><a href="#models">Models</a><a href="#privacy">Privacy</a><a href="#maker">Maker</a></div>
+  <a class="btn sm primary" href="https://github.com/KartikLangwan/snugbolt/releases/latest">Download</a>
+</div></nav>
+
+<header class="wrap">
+  <div class="hero">
+    <div>
+      <span class="eyebrow"><span class="dot"></span><b>Version 1.4</b> for Windows 10 and 11</span>
+      <h1>Fast AI that<br><em>stays home.</em></h1>
+      <p class="lede">A private AI chat and coding app that runs open models on your own PC. No account, no telemetry, no cloud unless you ask for it.</p>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/KartikLangwan/snugbolt/releases/latest">Download for Windows</a>
+        <a class="btn" href="https://github.com/KartikLangwan/snugbolt">View on GitHub</a>
+        <small>Installer or portable zip · free and open source</small>
+      </div>
+    </div>
+    <img class="mascot" src="img/mark.svg" alt="Snugbolt's owl mascot with a lightning-bolt beak">
+  </div>
+  <div class="shot reveal">
+    <div class="bar"><i></i><i></i><i></i></div>
+    <img class="light" src="img/chat.webp" alt="Snugbolt chat with a local model" loading="eager">
+    <img class="dark" src="img/chat-dark.webp" alt="Snugbolt chat in the dark theme" loading="lazy">
+  </div>
+</header>
+
+<main class="wrap">
+  <section id="features" class="reveal">
+    <div class="kicker">What it does</div>
+    <h2>Everything you expect from an AI app, on your own hardware.</h2>
+    <p class="sub">Chat like you would in the big apps, switch to Code mode for real projects, and keep every word on your PC.</p>
+    <div class="grid">
+      <div class="cell"><span class="mono">01 / CHAT</span><h3>Streaming answers</h3><p>Tables, code with colours, edit and retry, "continue" for long answers. Stop works instantly.</p></div>
+      <div class="cell"><span class="mono">02 / TOOLS</span><h3>Tool calling for small models</h3><p>Web search, a calculator and a code sandbox. Near-miss tool names and calls written as text still work.</p></div>
+      <div class="cell"><span class="mono">03 / CHECK</span><h3>Know what a model can do</h3><p>A quick check runs when you import a model and badges it: good with tools, weak, or no tools.</p></div>
+      <div class="cell"><span class="mono">04 / FILES</span><h3>Pictures and documents</h3><p>Attach PDF, Word, Excel, PowerPoint or code. Vision models see your pictures, shrunk on your PC first.</p></div>
+      <div class="cell"><span class="mono">05 / NETWORK</span><h3>Ollama and friends</h3><p>Use models from Ollama, LM Studio or llama-server on this PC or another one at home. No key needed.</p></div>
+      <div class="cell"><span class="mono">06 / BROWSER</span><h3>Open it in a browser</h3><p>Like Ollama's local server: chat from your phone on the same Wi-Fi. Off by default, token protected.</p></div>
+    </div>
+  </section>
+
+  <section id="code" class="reveal">
+    <div class="split">
+      <div class="text">
+        <div class="kicker">Code mode</div>
+        <h2>An agent for your projects, with you in charge.</h2>
+        <ul class="list">
+          <li><span><b>Every change is a diff you approve.</b> Undo one edit or the whole session.</span></li>
+          <li><span><b>Four permission modes</b>: Plan, Ask, Accept edits and Full access.</span></li>
+          <li><span><b>Files, Changes and a Terminal</b> next to the chat, with git status and a live task list.</span></li>
+          <li><span><b>Safe by design.</b> Paths cannot leave the project and dangerous commands never run.</span></li>
+        </ul>
+      </div>
+      <div class="frame"><img src="img/code.webp" alt="Code mode asking to approve an edit" loading="lazy"></div>
+    </div>
+  </section>
+
+  <section id="models" class="reveal">
+    <div class="kicker">Models</div>
+    <h2>Picked for your PC, not for a benchmark.</h2>
+    <p class="sub">Snugbolt looks at your graphics card and memory and suggests four models that run well. Search Hugging Face or import any .gguf too.</p>
+    <div class="tiers">
+      <div class="tier"><span class="mono">LIGHT</span><h3>Everyday</h3><p>Fast on a 6 GB graphics card, good with tools, sees pictures.</p><span class="tag">recommended</span></div>
+      <div class="tier"><span class="mono">LIGHT</span><h3>Uncensored</h3><p>The same size without refusals, clearly marked as such.</p><span class="tag unc">uncensored</span></div>
+      <div class="tier"><span class="mono">MEDIUM</span><h3>Mixture of Experts</h3><p>Big-model answers, only a few billion parameters active per word.</p><span class="tag">MoE</span></div>
+      <div class="tier"><span class="mono">MEDIUM</span><h3>MoE, uncensored</h3><p>The medium tier without refusals, for people who want that.</p><span class="tag unc">uncensored</span></div>
+    </div>
+    <div class="split rev" style="margin-top:48px">
+      <div class="text">
+        <ul class="list">
+          <li><span><b>One-click engine install</b> matched to your GPU (CUDA, Vulkan or CPU), with resumable downloads.</span></li>
+          <li><span><b>Per-model settings</b> for context length and temperature.</span></li>
+          <li><span><b>An honest context meter</b> using the engine's own token counts.</span></li>
+        </ul>
+      </div>
+      <div class="frame"><img src="img/models.webp" alt="Recommended models for this PC" loading="lazy"></div>
+    </div>
+  </section>
+
+  <section id="privacy" class="reveal">
+    <div class="kicker">Privacy</div>
+    <h2>Your chats never leave your PC.</h2>
+    <p class="sub">The network is used only for what you ask: web search, downloads, and cloud providers you add with your own key. Diagnostics lists every connection.</p>
+    <div class="privacy">
+      <div><b>0</b><span>telemetry, analytics or crash reports</span></div>
+      <div><b>Local</b><span>chats in SQLite on your disk</span></div>
+      <div><b>Keychain</b><span>API keys in Windows Credential Manager</span></div>
+      <div><b>Badged</b><span>every answer says where it came from</span></div>
+    </div>
+  </section>
+
+  <section id="download" class="reveal">
+    <div class="kicker">Download</div>
+    <h2>Get Snugbolt 1.4</h2>
+    <div class="download">
+      <a class="dl" href="https://github.com/KartikLangwan/snugbolt/releases/latest"><span class="mono">INSTALLER</span><h3>Setup for Windows</h3><p>Installs Snugbolt with a Start menu entry.</p><span class="go">Download .exe →</span></a>
+      <a class="dl" href="https://github.com/KartikLangwan/snugbolt/releases/latest/download/Snugbolt-portable.zip"><span class="mono">PORTABLE</span><h3>Portable zip</h3><p>No install. All data stays next to the app, ready for a USB stick.</p><span class="go">Download .zip →</span></a>
+    </div>
+    <ol class="steps">
+      <li>Open Models and install the engine. It picks the right build for your graphics card.</li>
+      <li>Download a recommended model, or import a .gguf file you already have.</li>
+      <li>Start chatting. Switch to Code mode when you want help with a project.</li>
+    </ol>
+  </section>
+
+  <section id="maker" class="reveal">
+    <div class="kicker">Made by</div>
+    <div class="maker">
+      <div class="avatar">KL</div>
+      <div><h3>Kartik Langwan</h3><p>Independent developer in Delhi. I make websites, tools, apps and Discord bots that feel good to use, from the first sketch to launch day.</p></div>
+      <div class="links">
+        <a class="btn sm primary" href="https://kartiklangwan.runs-on.dev">Portfolio</a>
+        <a class="btn sm" href="https://github.com/KartikLangwan">GitHub</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer><div class="wrap">
+  <span>© 2026 Kartik Langwan · Snugbolt is free and open source.</span>
+  <span><a href="https://github.com/KartikLangwan/snugbolt">GitHub</a> · <a href="https://github.com/KartikLangwan/snugbolt/releases">Releases</a> · <a href="https://kartiklangwan.runs-on.dev">kartiklangwan.runs-on.dev</a></span>
+</div></footer>
+
+<script>
+  const nav = document.getElementById("nav");
+  addEventListener("scroll", () => nav.classList.toggle("scrolled", scrollY > 8), { passive: true });
+  const io = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); } }), { threshold: 0.12 });
+  document.querySelectorAll(".reveal").forEach((el) => io.observe(el));
+</script>
+</body>
+</html>
