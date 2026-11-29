@@ -1,0 +1,82 @@
+import { useSyncExternalStore } from "react";
+import type { Lang } from "../i18n";
+
+export type Theme = "system" | "light" | "dark";
+
+export interface Settings {
+  lang: Lang;
+  theme: Theme;
+  webSearch: boolean;
+  searchEngine: string;
+  searchResults: number;
+  enterSends: boolean;
+  showTps: boolean;
+  autoTitle: boolean;
+  cloudWarn: boolean;
+  temperature: number;
+  context: number;
+  idleUnload: number;
+  approvals: boolean;
+  startup: boolean;
+  tray: boolean;
+  flash: boolean;
+  threads: number;
+  [k: string]: string | number | boolean;
+}
+
+export const DEFAULTS: Settings = {
+  lang: "en",
+  theme: "system",
+  webSearch: true,
+  searchEngine: "duckduckgo",
+  searchResults: 5,
+  enterSends: true,
+  showTps: true,
+  autoTitle: true,
+  cloudWarn: true,
+  temperature: 0.7,
+  context: 4096,
+  idleUnload: 10,
+  approvals: true,
+  startup: false,
+  tray: false,
+  flash: true,
+  threads: 0,
+};
+
+const KEY = "snugbolt.settings.v1";
+let state: Settings = load();
+const listeners = new Set<() => void>();
+
+function load(): Settings {
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(KEY) : null;
+    return { ...DEFAULTS, ...(raw ? JSON.parse(raw) : {}) };
+  } catch {
+    return { ...DEFAULTS };
+  }
+}
+
+export function getSettings(): Settings {
+  return state;
+}
+
+export function setSetting<K extends keyof Settings>(key: K, value: Settings[K]) {
+  state = { ...state, [key]: value };
+  try {
+    localStorage.setItem(KEY, JSON.stringify(state));
+  } catch {
+    /* storage may be unavailable; settings still apply for this session */
+  }
+  listeners.forEach((l) => l());
+}
+
+export function useSettings(): Settings {
+  return useSyncExternalStore(
+    (cb) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    () => state,
+  );
+}
