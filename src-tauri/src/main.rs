@@ -258,6 +258,12 @@ struct SendOpts {
     /// Re-run the last user message: drop the old answer instead of adding a new user message.
     #[serde(default)]
     regenerate: bool,
+    #[serde(default)]
+    max_steps: Option<usize>,
+    #[serde(default)]
+    cmd_timeout_secs: Option<u64>,
+    #[serde(default)]
+    project_instructions: bool,
 }
 
 #[tauri::command(async)]
@@ -302,7 +308,7 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     let mut host = host::TauriHost::new(app.clone(), opts.chat_id, on_event.clone(), ws.roots().first().cloned(), opts.web, opts.search_engine.clone());
 
     let t0 = std::time::Instant::now();
-    let result = run_agent(&mut client, &mut host, &ws, m, posture, &mut convo);
+    let result = run_agent(&mut client, &mut host, &ws, m, posture, opts.max_steps.unwrap_or(m.max_steps()), &mut convo);
     host.flush_segment();
     match result {
         Ok(out) => {

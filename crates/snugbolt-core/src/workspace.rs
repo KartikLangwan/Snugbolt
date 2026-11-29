@@ -52,6 +52,8 @@ pub struct Entry {
 pub struct WritePlan {
     pub path: PathBuf,
     pub display: String,
+    /// What the file contained before (`None` = the file did not exist). Kept so the edit can be undone.
+    pub before: Option<String>,
     pub new_content: String,
     pub diff: Vec<DiffLine>,
     pub added: usize,
@@ -229,18 +231,18 @@ impl Workspace {
             return Err(WsError::Other(format!("the text to replace appears {count} times; include more surrounding lines so it is unique")));
         }
         let after = before.replacen(old, new, 1);
-        Ok(self.make_plan(path, &before, after))
+        Ok(self.make_plan(path, Some(before), after))
     }
 
     /// Plan creating or overwriting a file.
     pub fn plan_write(&self, p: &str, content: &str) -> R<WritePlan> {
         let path = self.resolve(p)?;
-        let before = fs::read_to_string(&path).unwrap_or_default();
-        Ok(self.make_plan(path, &before, content.to_string()))
+        let before = fs::read_to_string(&path).ok();
+        Ok(self.make_plan(path, before, content.to_string()))
     }
 
-    fn make_plan(&self, path: PathBuf, before: &str, after: String) -> WritePlan {
-        let diff = TextDiff::from_lines(before, &after);
+    fn make_plan(&self, path: PathBuf, before: Option<String>, after: String) -> WritePlan {
+        let diff = TextDiff::from_lines(before.as_deref().unwrap_or(""), &after);
         let mut lines = Vec::new();
         let (mut added, mut removed) = (0, 0);
         for group in diff.grouped_ops(2) {
@@ -258,7 +260,38 @@ impl Workspace {
                 }
             }
         }
-        WritePlan { display: self.display(&path), path, new_content: after, diff: lines, added, removed }
+        WritePlan { display: self.display(&path), path, before, new_content: after, diff: lines, added, removed }
+    }
+
+    /// Undo an applied change. Refuses if the file was changed again since (it would destroy newer work).
+    pub fn undo(&self, path: &Path, before: &Option<String>, after: &str) -> R<()> {
+        let real = self.resolve(&path.to_string_lossy())?;
+        match fs::read_to_string(&real) {
+            Ok(now) if now != after => return Err(WsError::Other("The file changed again after this edit, so undoing it would overwrite newer changes.".into())),
+            Err(_) if before.is_some() => return Err(WsError::Other("The file no longer exists.".into())),
+            _ => {}
+        }
+        match before {
+            Some(text) => fs::write(&real, text).map_err(|e| WsError::Other(e.to_string())),
+            None => fs::remove_file(&real).map_err(|e| WsError::Other(e.to_string())),
+        }
+    }
+
+    /// First of SNUGBOLT.md / AGENTS.md / CLAUDE.md in the main workspace folder, capped in size.
+    /// Gives the model project-specific rules (how to run tests, code style) like Claude Code's CLAUDE.md.
+    pub fn project_instructions(&self, max_chars: usize) -> Option<(String, String)> {
+        let root = self.roots.first()?;
+        for name in ["SNUGBOLT.md", "AGENTS.md", "CLAUDE.md"] {
+            if let Ok(text) = fs::read_to_string(root.join(name)) {
+                let t = text.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                let cut: String = t.chars().take(max_chars).collect();
+                return Some((name.to_string(), if t.chars().count() > max_chars { format!("{cut}\n[cut]") } else { cut }));
+            }
+        }
+        None
     }
 
     pub fn apply(&self, plan: &WritePlan) -> R<()> {
@@ -355,6 +388,43 @@ mod tests {
         assert_eq!((plan.added, plan.removed), (2, 0));
         w.apply(&plan).unwrap();
         assert_eq!(w.read_file("docs/new.txt").unwrap().0, "a\nb\n");
+    }
+
+    #[test]
+    fn undo_restores_the_old_text_or_removes_a_new_file() {
+        let (d, w) = ws();
+        let plan = w.plan_edit("src/main.rs", "\"hi\"", "\"yo\"").unwrap();
+        w.apply(&plan).unwrap();
+        w.undo(&plan.path, &plan.before, &plan.new_content).unwrap();
+        assert!(w.read_file("src/main.rs").unwrap().0.contains("\"hi\""));
+
+        let np = w.plan_write("fresh.txt", "x").unwrap();
+        assert!(np.before.is_none());
+        w.apply(&np).unwrap();
+        w.undo(&np.path, &np.before, &np.new_content).unwrap();
+        assert!(!d.path().join("fresh.txt").exists());
+    }
+
+    #[test]
+    fn undo_refuses_when_the_file_changed_again() {
+        let (d, w) = ws();
+        let plan = w.plan_write("a.txt", "one").unwrap();
+        w.apply(&plan).unwrap();
+        std::fs::write(d.path().join("a.txt"), "someone else edited this").unwrap();
+        assert!(w.undo(&plan.path, &plan.before, &plan.new_content).is_err());
+        assert_eq!(std::fs::read_to_string(d.path().join("a.txt")).unwrap(), "someone else edited this");
+    }
+
+    #[test]
+    fn project_instructions_prefers_snugbolt_md_and_is_capped() {
+        let (d, w) = ws();
+        assert!(w.project_instructions(100).is_none());
+        std::fs::write(d.path().join("CLAUDE.md"), "claude rules").unwrap();
+        assert_eq!(w.project_instructions(100).unwrap().0, "CLAUDE.md");
+        std::fs::write(d.path().join("SNUGBOLT.md"), "x".repeat(50)).unwrap();
+        let (name, text) = w.project_instructions(10).unwrap();
+        assert_eq!(name, "SNUGBOLT.md");
+        assert!(text.starts_with("xxxxxxxxxx") && text.ends_with("[cut]"));
     }
 
     #[test]

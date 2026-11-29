@@ -55,6 +55,8 @@ pub enum CardStatus {
     Done,
     Rejected,
     Error,
+    /// The edit was applied and later undone by the user.
+    Undone,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,6 +97,8 @@ pub trait Host {
     /// Blocks until the user decides. `card` carries the diff or command.
     fn approve(&mut self, card: &ToolCard) -> bool;
     fn cancelled(&self) -> bool;
+    /// Called after a file change was written, so the app can keep what is needed to undo it.
+    fn on_applied(&mut self, _card: &ToolCard, _plan: &WritePlan) {}
     fn run_command(&mut self, command: &str) -> Result<String, String>;
     fn web_search(&mut self, query: &str) -> Result<String, String>;
     fn fetch_page(&mut self, url: &str) -> Result<String, String>;
@@ -140,9 +144,9 @@ fn summary_for(call: &ValidCall) -> String {
     }
 }
 
-pub fn run_agent(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mode: Mode, posture: Posture, msgs: &mut Vec<ChatMsg>) -> Result<Outcome, String> {
+pub fn run_agent(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mode: Mode, posture: Posture, max_steps: usize, msgs: &mut Vec<ChatMsg>) -> Result<Outcome, String> {
     let mut out = Outcome::default();
-    let max_steps = mode.max_steps();
+    let max_steps = max_steps.max(1);
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut invalid_streak = 0usize;
     let tools = openai_tools(mode);
@@ -250,7 +254,13 @@ fn execute_call(host: &mut dyn Host, ws: &Workspace, posture: Posture, id: &str,
         "grep" => Ok(ws.grep(&call.args[0]).join("\n")),
         "edit_file" | "write_file" => {
             let p = plan.as_ref().expect("planned above");
-            ws.apply(p).map(|_| format!("Done: {} (+{} -{})", p.display, p.added, p.removed)).map_err(|e| e.to_string())
+            match ws.apply(p) {
+                Ok(()) => {
+                    host.on_applied(&card, p);
+                    Ok(format!("Done: {} (+{} -{})", p.display, p.added, p.removed))
+                }
+                Err(e) => Err(e.to_string()),
+            }
         }
         "run_command" => host.run_command(&call.args[0]),
         "web_search" => host.web_search(&call.args[0]),
@@ -350,9 +360,10 @@ mod tests {
     }
     fn say(t: &str) -> LlmReply { LlmReply { content: t.into(), tool_calls: vec![], tokens: 1 } }
 
-    struct TestHost { approve: bool, asked: usize, ran: Vec<String>, events: Vec<StreamEvent> }
-    impl TestHost { fn new(approve: bool) -> Self { Self { approve, asked: 0, ran: vec![], events: vec![] } } }
+    struct TestHost { approve: bool, asked: usize, ran: Vec<String>, events: Vec<StreamEvent>, applied: Vec<String> }
+    impl TestHost { fn new(approve: bool) -> Self { Self { approve, asked: 0, ran: vec![], events: vec![], applied: vec![] } } }
     impl Host for TestHost {
+        fn on_applied(&mut self, _c: &ToolCard, p: &WritePlan) { self.applied.push(p.display.clone()); }
         fn emit(&mut self, ev: &StreamEvent) { self.events.push(ev.clone()); }
         fn approve(&mut self, _c: &ToolCard) -> bool { self.asked += 1; self.approve }
         fn cancelled(&self) -> bool { false }
@@ -376,7 +387,7 @@ mod tests {
         let mut llm = Script(VecDeque::from([call("1", "read_file", json!({"path":"a.txt"})), say("done")]), 0);
         let mut host = TestHost::new(false);
         let mut m = msgs();
-        let o = run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, &mut m).unwrap();
+        let o = run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, 20, &mut m).unwrap();
         assert_eq!(o.final_text, "done");
         assert_eq!(host.asked, 0);
         assert!(last_tool(&m).contains("two"));
@@ -388,7 +399,7 @@ mod tests {
         let mut llm = Script(VecDeque::from([call("1", "edit_file", json!({"path":"a.txt","old":"two","new":"2"})), say("ok")]), 0);
         let mut host = TestHost::new(false);
         let mut m = msgs();
-        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, &mut m).unwrap();
+        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, 20, &mut m).unwrap();
         assert_eq!(host.asked, 1);
         assert_eq!(fs::read_to_string(d.path().join("a.txt")).unwrap(), "one\ntwo\nthree\n");
         assert!(last_tool(&m).contains("rejected"));
@@ -400,10 +411,36 @@ mod tests {
         let mut llm = Script(VecDeque::from([call("1", "edit_file", json!({"path":"a.txt","old":"two","new":"2"})), say("ok")]), 0);
         let mut host = TestHost::new(true);
         let mut m = msgs();
-        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, &mut m).unwrap();
+        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, 20, &mut m).unwrap();
         assert_eq!(fs::read_to_string(d.path().join("a.txt")).unwrap(), "one\n2\nthree\n");
         let pending = host.events.iter().find_map(|e| match e { StreamEvent::Tool { card } if card.status == CardStatus::PendingApproval => Some(card.clone()), _ => None }).unwrap();
         assert_eq!(diff_counts(pending.diff.as_ref().unwrap()), (1, 1));
+    }
+
+    #[test]
+    fn applied_edits_are_reported_so_they_can_be_undone() {
+        let (_d, ws) = setup();
+        let mut llm = Script(VecDeque::from([call("1", "edit_file", json!({"path":"a.txt","old":"two","new":"2"})), say("ok")]), 0);
+        let mut host = TestHost::new(true);
+        let mut m = msgs();
+        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, 20, &mut m).unwrap();
+        assert_eq!(host.applied, vec!["a.txt"]);
+        // a rejected edit is never reported
+        let mut llm = Script(VecDeque::from([call("2", "edit_file", json!({"path":"a.txt","old":"one","new":"1"})), say("ok")]), 0);
+        let mut host = TestHost::new(false);
+        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, 20, &mut msgs()).unwrap();
+        assert!(host.applied.is_empty());
+    }
+
+    #[test]
+    fn a_small_step_limit_is_honored() {
+        let (_d, ws) = setup();
+        let many: VecDeque<LlmReply> = (0..10).map(|i| call(&i.to_string(), "list_dir", json!({"path": format!("d{i}")}))).collect();
+        let mut llm = Script(many, 0);
+        let mut host = TestHost::new(true);
+        let o = run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, 2, &mut msgs()).unwrap();
+        assert_eq!(o.final_text, "final");
+        assert!(llm.1 <= 4, "asked the model {} times", llm.1);
     }
 
     #[test]
@@ -412,7 +449,7 @@ mod tests {
         let mut llm = Script(VecDeque::from([call("1", "write_file", json!({"path":"b.txt","content":"x"})), call("2", "run_command", json!({"command":"ls"})), say("ok")]), 0);
         let mut host = TestHost::new(true);
         let mut m = msgs();
-        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Plan, &mut m).unwrap();
+        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Plan, 20, &mut m).unwrap();
         assert!(!d.path().join("b.txt").exists());
         assert!(host.ran.is_empty());
         assert_eq!(host.asked, 0);
@@ -424,7 +461,7 @@ mod tests {
         let mut llm = Script(VecDeque::from([call("1", "write_file", json!({"path":"b.txt","content":"x"})), call("2", "run_command", json!({"command":"cargo build"})), say("ok")]), 0);
         let mut host = TestHost::new(true);
         let mut m = msgs();
-        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::AcceptEdits, &mut m).unwrap();
+        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::AcceptEdits, 20, &mut m).unwrap();
         assert!(d.path().join("b.txt").exists());
         assert_eq!(host.asked, 1, "only the command asked");
         assert_eq!(host.ran, vec!["cargo build"]);
@@ -436,7 +473,7 @@ mod tests {
         let mut llm = Script(VecDeque::from([call("1", "run_command", json!({"command":"rm -rf /"})), say("ok")]), 0);
         let mut host = TestHost::new(true);
         let mut m = msgs();
-        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Full, &mut m).unwrap();
+        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Full, 20, &mut m).unwrap();
         assert!(host.ran.is_empty());
         assert!(last_tool(&m).starts_with("Denied"));
     }
@@ -447,7 +484,7 @@ mod tests {
         let mut llm = Script(VecDeque::from([call("1", "read_file", json!({"path":"../../etc/passwd"})), say("ok")]), 0);
         let mut host = TestHost::new(true);
         let mut m = msgs();
-        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Full, &mut m).unwrap();
+        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Full, 20, &mut m).unwrap();
         assert!(last_tool(&m).contains("outside the workspace"));
     }
 
@@ -457,7 +494,7 @@ mod tests {
         let mut llm = Script(VecDeque::from([call("1", "rm_rf", json!({})), call("2", "read_file", json!({"path":"a.txt"})), say("fine")]), 0);
         let mut host = TestHost::new(true);
         let mut m = msgs();
-        let o = run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, &mut m).unwrap();
+        let o = run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, 20, &mut m).unwrap();
         assert_eq!(o.final_text, "fine");
         assert!(m.iter().any(|x| x.role == "tool" && x.content.starts_with("Invalid tool call")));
     }
@@ -468,7 +505,7 @@ mod tests {
         let mut llm = Script(VecDeque::from([call("1", "nope", json!({})), call("2", "nope2", json!({}))]), 0);
         let mut host = TestHost::new(true);
         let mut m = msgs();
-        let o = run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, &mut m).unwrap();
+        let o = run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, 20, &mut m).unwrap();
         assert_eq!(o.final_text, "final");
     }
 
@@ -479,7 +516,7 @@ mod tests {
         let mut llm = Script(many, 0);
         let mut host = TestHost::new(true);
         let mut m = msgs();
-        let o = run_agent(&mut llm, &mut host, &ws, Mode::Chat, Posture::Ask, &mut m).unwrap();
+        let o = run_agent(&mut llm, &mut host, &ws, Mode::Chat, Posture::Ask, Mode::Chat.max_steps(), &mut m).unwrap();
         assert_eq!(o.final_text, "final");
         assert!(llm.1 <= Mode::Chat.max_steps() + 2);
     }
@@ -491,7 +528,7 @@ mod tests {
         let mut llm = Script(rep, 0);
         let mut host = TestHost::new(true);
         let mut m = msgs();
-        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, &mut m).unwrap();
+        run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, 20, &mut m).unwrap();
         assert!(m.iter().any(|x| x.content.contains("already did this")));
     }
 
