@@ -12,7 +12,7 @@ import type { Attachment } from "./attachments";
 import type { CloudProvider, ProviderInfo } from "./cloud";
 import type { McpConfig, McpServerInfo } from "./mcp";
 import type {
-  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, SelfTestEvent, StreamEvent, SystemUsage, TermEvent,
+  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, SelfTestEvent, StreamEvent, SystemUsage, BrowserState, PageInfo, TermEvent,
 } from "./types";
 
 export interface Chat { id: number; title: string; mode: string; updated_at: number; pinned?: boolean }
@@ -162,7 +162,7 @@ export const backend = {
   cancelChat: (): Promise<void> => (live ? invoke("cancel_chat") : mock.cancelChat()),
   chatSend(a: ChatSendArgs, on: (e: StreamEvent) => void): Promise<void> {
     if (!live) return mock.chatSend(a, on);
-    return invoke("chat_send", { opts: { chatId: a.chatId, mode: a.mode, text: a.text, posture: a.posture, date: a.date, temperature: a.temperature, web: a.web, searchEngine: a.searchEngine, regenerate: !!a.regenerate, editFrom: a.editFrom ?? null, maxSteps: a.maxSteps, cmdTimeoutSecs: a.cmdTimeoutSecs, projectInstructions: !!a.projectInstructions, think: a.think ?? "auto", interpreter: a.interpreter !== false, maxRetries: a.maxRetries ?? 3, customInstructions: a.customInstructions ?? "", cloud: a.cloud ?? null }, onEvent: chan(on) });
+    return invoke("chat_send", { opts: { chatId: a.chatId, mode: a.mode, text: a.text, posture: a.posture, date: a.date, temperature: a.temperature, web: a.web, searchEngine: a.searchEngine, regenerate: !!a.regenerate, editFrom: a.editFrom ?? null, maxSteps: a.maxSteps, cmdTimeoutSecs: a.cmdTimeoutSecs, projectInstructions: !!a.projectInstructions, think: a.think ?? "auto", interpreter: a.interpreter !== false, browser: !!a.browser, helperModel: a.helperModel ?? null, browserWindow: !!a.browserWindow, maxRetries: a.maxRetries ?? 3, customInstructions: a.customInstructions ?? "", cloud: a.cloud ?? null }, onEvent: chan(on) });
   },
 
   termRun: (root: string, command: string, timeoutSecs: number, on: (e: TermEvent) => void): Promise<void> =>
@@ -190,6 +190,14 @@ export const backend = {
   setCloseToTray: (on: boolean): Promise<void> => (inTauri ? invoke("set_close_to_tray", { on }) : Promise.resolve()),
   setTrayStatus: (text: string): Promise<void> => (inTauri ? invoke("set_tray_status", { text }) : Promise.resolve()),
   quitApp: (): Promise<void> => (inTauri ? invoke("quit_app") : Promise.resolve()),
+  browserState: (): Promise<BrowserState> => (live ? invoke("browser_state") : mock.browserState()),
+  browserShot: (): Promise<string | null> => (live ? invoke("browser_shot") : mock.browserShot()),
+  browserGo: (url: string, showWindow?: boolean): Promise<PageInfo> => (live ? invoke("browser_go", { url, showWindow: showWindow ?? null }) : mock.browserGo(url)),
+  browserBack: (): Promise<PageInfo> => (live ? invoke("browser_back") : mock.browserGo("https://example.com")),
+  browserReload: (): Promise<PageInfo> => (live ? invoke("browser_reload") : mock.browserGo("https://example.com")),
+  browserClose: (): Promise<void> => (live ? invoke("browser_close") : mock.browserClose()),
+  browserExternal: (): Promise<void> => (live ? invoke("browser_external") : Promise.resolve()),
+  browserClearData: (): Promise<void> => (live ? invoke("browser_clear_data") : Promise.resolve()),
   launchedAtLogin: (): Promise<boolean> => (inTauri ? invoke("launched_at_login") : Promise.resolve(false)),
   autostartSet: (on: boolean): Promise<void> => (inTauri ? invoke("autostart_set", { on }) : Promise.resolve()),
   checkUpdate: (): Promise<UpdateInfo | null> => (live ? invoke("check_update") : mock.checkUpdate()),

@@ -1,7 +1,7 @@
 // Browser-only stand-in for the Rust backend: lets the UI be built, previewed and screenshotted
 // without Tauri. Never used inside the desktop app. Behaviour is scripted, not a model.
 import type {
-  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, SelfTestEvent, StreamEvent, TermEvent, ToolCard,
+  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, SelfTestEvent, StreamEvent, TermEvent, ToolCard, BrowserState, PageInfo,
 } from "./types";
 import type { AppInfo, Chat, Message } from "./backend";
 import type { Attachment } from "./attachments";
@@ -22,6 +22,7 @@ let models: LocalModel[] = fresh ? [] : [
   { id: "gemma-3-4b-it-Q4_K_M.gguf", path: "/models/gemma-3-4b-it-Q4_K_M.gguf", size_bytes: 2.5 * GB, external: false, vision: true },
 ];
 let loaded: string | null = null;
+let browserUrl = "";
 const images = new Map<string, string>();
 let mcpServers: McpConfig[] = [];
 let providers: CloudProvider[] = [];
@@ -63,6 +64,14 @@ export const mock = {
   async hardware(): Promise<Hardware> { return { cpu_name: "Demo CPU", cpu_threads: 12, ram_mb: 16384, gpu_name: "Demo GPU 6 GB", vram_mb: 6144 }; },
   async engineStatus(): Promise<EngineStatus> { return { installed: engineInstalled, version: "b-demo (Cuda)", running: loaded !== null, model: loaded, loading: false, load_ms: 640 }; },
   async engineInstall(on: (e: InstallEvent) => void) { on({ stage: "check", done: 0, total: 0 }); await sleep(200); for (let i = 0; i <= 10; i++) { on({ stage: i < 8 ? "engine" : "runtime", done: i * 10, total: 100 }); await sleep(120); } engineInstalled = true; on({ stage: "done", done: 1, total: 1 }); return "b-demo"; },
+  async browserState(): Promise<BrowserState> { return { available: true, running: browserUrl !== "", url: browserUrl, title: browserUrl ? "Example Domain" : "" }; },
+  async browserShot(): Promise<string | null> {
+    if (!browserUrl) return null;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="780"><rect width="100%" height="100%" fill="#f6f7fb"/><text x="60" y="120" font-size="48" font-family="sans-serif" fill="#222">Example Domain</text><text x="60" y="180" font-size="22" font-family="sans-serif" fill="#555">${browserUrl}</text></svg>`;
+    return "data:image/svg+xml;base64," + btoa(svg);
+  },
+  async browserGo(url: string): Promise<PageInfo> { await sleep(150); browserUrl = /^https?:\/\//.test(url) ? url : "https://" + url; return { url: browserUrl, title: "Example Domain" }; },
+  async browserClose() { browserUrl = ""; },
   async engineUninstall() { engineInstalled = false; loaded = null; },
   async listModels(): Promise<LocalModel[]> { return models; },
   async importModel(path: string) { models = [...models, { id: path.split("/").pop() || path, path, size_bytes: 1 * GB, external: true }]; },
@@ -106,7 +115,8 @@ export const mock = {
   async recommendModels(): Promise<RecommendResult> {
     await sleep(300);
     const g = 1_000_000_000;
-    return {
+    const few = typeof location !== "undefined" && new URLSearchParams(location.search).has("few"); // test: a PC that fits almost nothing
+    const r: RecommendResult = {
       hardware: await mock.hardware(), default_repo: "unsloth/Qwen3.5-4B-GGUF",
       standard: ["unsloth/Qwen3.5-4B-GGUF", "unsloth/Qwen3.5-9B-GGUF", "ggml-org/gpt-oss-20b-GGUF"],
       uncensored: ["mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF", null, "bartowski/huihui-ai_Huihui-gpt-oss-20b-BF16-abliterated-GGUF"],
@@ -121,6 +131,8 @@ export const mock = {
         { repo: "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", label: "Qwen3 Coder 30B-A3B (MoE)", note: "Made for programming; needs about 24 GB memory", role: "code", file: "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", size_bytes: 18.6 * g, mmproj: null, fit: "too_big", moe: true, rank: 70, total_b: 30.5, active_b: 3.3, est_tps: null, tools: true },
       ],
     };
+    if (few) { const keep = r.picks.filter((p) => p.repo === "unsloth/Qwen3.5-4B-GGUF"); return { ...r, picks: keep, standard: ["unsloth/Qwen3.5-4B-GGUF", null, null], uncensored: [null, null, null] }; }
+    return r;
   },
   async selfTest(on: (e: SelfTestEvent) => void, quick = false): Promise<void> {
     if (!loaded) throw new Error("Load a model first.");

@@ -67,6 +67,12 @@ export interface ChatSendArgs {
   interpreter?: boolean;
   /** Automatic re-prompts / retries per answer (default 3, 0 = off). */
   maxRetries?: number;
+  /** The AI browser is on (Settings > Connections). */
+  browser?: boolean;
+  /** Path of the helper model file; undefined = the helper is off. */
+  helperModel?: string;
+  /** Show the AI browser in its own window too. */
+  browserWindow?: boolean;
   customInstructions?: string;
   /** Send this answer to a cloud provider (only when the user picked a cloud model). */
   cloud?: { provider: string; model: string };
@@ -88,3 +94,6 @@ export interface SelfTestReport { total: number; correct: number; tool_calls: nu
 export type SelfTestEvent = { type: "progress"; done: number; total: number } | { type: "done"; report: SelfTestReport };
 
 export interface SystemUsage { ram_free_mb: number; ram_total_mb: number; vram_free_mb: number | null }
+
+export interface BrowserState { available: boolean; running: boolean; url: string; title: string }
+export interface PageInfo { url: string; title: string }

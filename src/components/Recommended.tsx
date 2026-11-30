@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { backend } from "../lib/backend";
 import { Icon } from "../lib/icons";
 import { downloadIds, fmtSize, runSetup, savedName, type SetupProgress, type SetupStage } from "../lib/setup";
-import { downloadModel, getEngineState, installEngine, refresh, useEngineStore } from "../lib/engineStore";
+import { downloadModel, getEngineState, importModel, installEngine, refresh, useEngineStore } from "../lib/engineStore";
 import { cleanError, toast } from "../lib/toast";
+import { openExternal } from "../lib/external";
 import type { RecommendResult, RecPick } from "../lib/types";
 import { useT } from "../lib/useT";
 import { ProgressDetails } from "./ProgressDetails";
@@ -17,12 +18,24 @@ interface Props {
   onLoadModel: (fileName: string) => Promise<void>;
   onFinished: () => void;
   compact?: boolean;
+  /** Opens the search for any model on Hugging Face (shown in empty slots when given). */
+  onSearch?: () => void;
 }
+
+type Cat = "fast" | "everyday" | "quality" | "vision" | "coding" | "uncensored";
+const CATS: { id: Cat; label: Key; has: (p: RecPick) => boolean }[] = [
+  { id: "fast", label: "rec.cat.fast", has: (p) => p.role !== "uncensored" && p.role !== "code" && (p.moe || p.role === "fast") },
+  { id: "everyday", label: "rec.cat.everyday", has: (p) => p.role === "general" },
+  { id: "quality", label: "rec.cat.quality", has: (p) => p.role === "quality" },
+  { id: "vision", label: "rec.cat.vision", has: (p) => p.role !== "uncensored" && !!p.mmproj },
+  { id: "coding", label: "rec.cat.coding", has: (p) => p.role === "code" },
+  { id: "uncensored", label: "rec.cat.uncensored", has: (p) => p.role === "uncensored" },
+];
 
 const STAGES: SetupStage[] = ["engine", "model", "vision", "load"];
 
 /** "Recommended for your PC": picks models that fit, and sets one up with a single click. */
-export function Recommended({ engineInstalled, onLoadModel, onFinished, compact }: Props) {
+export function Recommended({ engineInstalled, onLoadModel, onFinished, compact, onSearch }: Props) {
   const t = useT();
   const [rec, setRec] = useState<RecommendResult | null>(null);
   const [error, setError] = useState("");
@@ -31,7 +44,7 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact 
   const [progress, setProgress] = useState<SetupProgress | null>(null);
   const [failed, setFailed] = useState("");
   const [more, setMore] = useState(false);
-  const [filter, setFilter] = useState<"all" | "moe" | "eff" | "dense">("all");
+  const [cat, setCat] = useState<Cat>("fast");
   const [noVision, setNoVision] = useState<Set<string>>(new Set());
   const cancelled = useRef(false);
   const es = useEngineStore();
@@ -105,10 +118,6 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact 
   const slots = (list: (string | null)[]) => [0, 1, 2].map((i) => byRepo(list[i] ?? null));
   const std = slots(rec.standard ?? []);
   const unc = slots(rec.uncensored ?? []);
-  const shown = new Set<string>([...std, ...unc, bestPc].filter((x): x is RecPick => !!x).map((p) => p.repo));
-  const filt = (p: RecPick) => filter === "all" || (filter === "moe" && p.moe) || (filter === "eff" && !!p.efficient) || (filter === "dense" && !p.moe && !p.efficient);
-  const rest = rec.picks.filter((p) => !shown.has(p.repo) && filt(p));
-  const TIER: Key[] = ["rec.tier.lightest", "rec.tier.balanced", "rec.tier.best"];
   const toggleVision = (repo: string) => setNoVision((cur) => { const n = new Set(cur); if (n.has(repo)) n.delete(repo); else n.add(repo); return n; });
   const whyBest = (p: RecPick): string => (p.est_tps != null ? t("rec.why.cpu", { n: Math.max(1, Math.round(p.est_tps)) }) : p.fit === "tight" ? t("rec.why.tight") : t("rec.why.gpu")) + (p.tools ? ` · ${t("rec.why.tools")}` : "");
   const card = (p: RecPick, label: string | null, isBest = false) => {
@@ -132,10 +141,18 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact 
       </div>
     );
   };
-  const empty = (i: number, anyAbove: boolean) => (
-    <div key={"empty" + i} className="rec-card empty" data-testid="rec-empty"><div className="rc-top"><span className="rc-role">{t(TIER[i])}</span></div><div className="muted">{i === 1 && anyAbove ? t("rec.noMiddle") : t("rec.needsStronger")}</div></div>
+  const help = (key: string, label?: string) => (
+    <div key={key} className="rec-card help" data-testid="rec-empty">
+      {label && <div className="rc-top"><span className="rc-role">{label}</span></div>}
+      <div className="rc-name">{t("rec.help.title")}</div>
+      <div className="muted rc-note">{t("rec.help.text")}</div>
+      <div className="row gap" style={{ justifyContent: "flex-start", flexWrap: "wrap" }}>
+        {onSearch && <button className="btn sm" onClick={onSearch}><Icon name="search" size={13} />{t("rec.help.search")}</button>}
+        <button className="btn sm" onClick={() => void importModel().then((f) => { if (f) void refresh(); })}><Icon name="plus" size={13} />{t("rec.help.import")}</button>
+        <button className="link-btn" onClick={() => void openExternal("https://kartiklangwan.runs-on.dev")}>{t("rec.help.site")}</button>
+      </div>
+    </div>
   );
-  const row = (list: (RecPick | undefined)[]) => <div className="rec-grid">{list.map((p, i) => (p ? card(p, t(TIER[i])) : empty(i, list.some(Boolean))))}</div>;
   // First view: only three top models: the best for this PC, a light fast one, and the best uncensored one.
   // The whole catalog (both groups, three tiers each, filters) opens under "More options".
   const top: { p: RecPick; label: string | null; best?: boolean }[] = [];
@@ -146,18 +163,18 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact 
   for (const x of [std[2], std[1], unc[0]]) if (top.length < 3) add(x, null);
   return (
     <div className={"rec" + (compact ? " compact" : "")}>
-      <div className="rec-grid" data-testid="rec-top">{top.map((x) => card(x.p, x.label, !!x.best))}</div>
+      <div className="rec-grid" data-testid="rec-top">{top.map((x) => card(x.p, x.label, !!x.best))}{Array.from({ length: Math.max(0, 3 - top.length) }, (_, i) => help("top-empty" + i))}</div>
       {top.some((x) => x.p.role === "uncensored") && <div className="unc-note"><Icon name="alert" size={15} /><span>{t("rec.uncensored.note")}</span></div>}
       <button className="link-btn more-btn" onClick={() => setMore((m) => !m)} data-testid="rec-more"><Icon name={more ? "chevronDown" : "chevronRight"} size={13} />{t("rec.moreOptions")}</button>
       {more && (
         <div data-testid="rec-all">
-          <div className="rec-group">{t("rec.group.standard")}</div>
-          {row(std)}
-          <div className="rec-group">{t("rec.group.uncensored")}</div>
-          {row(unc)}
-          <div className="rec-group">{t("rec.group.all")}</div>
-          <div className="rec-filters">{(["all", "moe", "eff", "dense"] as const).map((k) => <button key={k} className={"btn sm" + (filter === k ? " on" : "")} onClick={() => setFilter(k)}>{t(`rec.filter.${k}` as Key)}</button>)}</div>
-          <div className="rec-grid">{rest.map((p) => card(p, null))}</div>
+          <div className="rec-cats" role="tablist">{CATS.map((c) => <button key={c.id} role="tab" aria-selected={cat === c.id} className={"btn sm" + (cat === c.id ? " on" : "")} onClick={() => setCat(c.id)} data-testid={"cat-" + c.id}>{t(c.label)} <span className="count">{rec.picks.filter(c.has).length}</span></button>)}</div>
+          <div className="muted rec-cat-help">{t(`rec.cat.${cat}.help` as Key)}</div>
+          {cat === "uncensored" && <div className="unc-note"><Icon name="alert" size={15} /><span>{t("rec.uncensored.note")}</span></div>}
+          <div className="rec-grid">
+            {[...rec.picks.filter((p) => CATS.find((c) => c.id === cat)!.has(p))].sort((a, b) => a.size_bytes - b.size_bytes).map((p) => card(p, null))}
+            {rec.picks.filter((p) => CATS.find((c) => c.id === cat)!.has(p)).length === 0 && help("cat-empty")}
+          </div>
         </div>
       )}
     </div>

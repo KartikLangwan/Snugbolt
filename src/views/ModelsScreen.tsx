@@ -69,11 +69,11 @@ export function ModelsScreen(p: Props) {
 
         <section>
           <div className="sec-head"><h3>{t("welcome.recommended")}</h3></div>
-          <Recommended compact engineInstalled={p.engine.installed} onLoadModel={p.onLoadByName} onFinished={() => void p.refresh()} />
+          <Recommended compact engineInstalled={p.engine.installed} onLoadModel={p.onLoadByName} onFinished={() => void p.refresh()} onSearch={() => document.getElementById("hf-discover")?.scrollIntoView({ behavior: "smooth" })} />
         </section>
 
         <section>
-          <div className="sec-head"><h3>{t("models.discover")}</h3></div>
+          <div className="sec-head" id="hf-discover"><h3>{t("models.discover")}</h3></div>
           <form className="searchrow" onSubmit={(e) => { e.preventDefault(); void search(); }}>
             <label className="searchbox big"><Icon name="search" size={16} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("models.search")} aria-label={t("models.search")} /></label>
             <button className="btn-primary" type="submit" disabled={searching}>{t("models.searchBtn")}</button>

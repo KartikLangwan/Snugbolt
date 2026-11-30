@@ -43,6 +43,8 @@ pub enum ToolKind {
     Write,
     /// Runs a command.
     Exec,
+    /// Clicks or types in a web page of the AI browser (can submit forms): asked first, never in Plan mode.
+    Interact,
     /// Pure computation.
     Pure,
 }
@@ -72,6 +74,12 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec { name: "edit_file", params: &["path", "old", "new"], help: "replace one exact text snippet in a file", kind: ToolKind::Write, modes: CODE },
     ToolSpec { name: "write_file", params: &["path", "content"], help: "create or overwrite a file", kind: ToolKind::Write, modes: CODE },
     ToolSpec { name: "todo", params: &["items"], help: "save your task list, one task per line starting with [ ] to do, [~] doing or [x] done", kind: ToolKind::Pure, modes: CODE },
+    ToolSpec { name: "browser_open", params: &["url"], help: "open a web page in the browser panel and read it; use when web_search or fetch_page are not enough", kind: ToolKind::Net, modes: BOTH },
+    ToolSpec { name: "browser_read", params: &[], help: "read the text of the page that is open in the browser panel", kind: ToolKind::Net, modes: BOTH },
+    ToolSpec { name: "browser_click", params: &["target"], help: "click a link or button in the browser page, named by its visible text", kind: ToolKind::Interact, modes: BOTH },
+    ToolSpec { name: "browser_type", params: &["target", "text"], help: "type into a text field of the browser page (name its label or placeholder); end the text with a newline to press Enter", kind: ToolKind::Interact, modes: BOTH },
+    ToolSpec { name: "browser_screenshot", params: &[], help: "look at the browser page as a picture (vision models) or as text", kind: ToolKind::Net, modes: BOTH },
+    ToolSpec { name: "helper", params: &["task"], help: "ask a small second model to look something up (read files, search) and report back in a few lines; saves your own context", kind: ToolKind::Net, modes: BOTH },
     ToolSpec { name: "run_command", params: &["command"], help: "run a shell command in the workspace", kind: ToolKind::Exec, modes: CODE },
 ];
 
@@ -80,6 +88,10 @@ pub const TOOLS: &[ToolSpec] = &[
 pub struct ToolFlags {
     pub web: bool,
     pub interpreter: bool,
+    /// The AI browser is on (Settings > Connections): only then its tools are sent to the model.
+    pub browser: bool,
+    /// The helper model (sub-agent) is on: only then the `helper` tool is sent.
+    pub helper: bool,
     /// How many times the agent may re-prompt or retry a step that stalled, came back empty, looped or
     /// stopped half way (0 = never).
     pub recoveries: usize,
@@ -87,7 +99,7 @@ pub struct ToolFlags {
 
 impl Default for ToolFlags {
     fn default() -> Self {
-        Self { web: true, interpreter: true, recoveries: 3 }
+        Self { web: true, interpreter: true, browser: false, helper: false, recoveries: 3 }
     }
 }
 
@@ -96,6 +108,8 @@ impl ToolFlags {
         match tool {
             "web_search" | "fetch_page" => self.web,
             "run_code" => self.interpreter,
+            t if t.starts_with("browser_") => self.browser,
+            "helper" => self.helper,
             _ => true,
         }
     }
@@ -169,9 +183,11 @@ pub fn validate_call(mode: Mode, raw: &str) -> Result<ValidCall, ToolError> {
 pub fn canonical_name(name: &str) -> &str {
     let n = name.trim();
     let l = n.to_ascii_lowercase().replace(['-', ' ', '.'], "_");
+    // A real tool name always wins over a forgiving alias (browser_open is a tool of its own).
+    if let Some(t) = TOOLS.iter().find(|t| t.name == l) { return t.name; }
     let mapped = match l.as_str() {
         "search" | "websearch" | "web" | "google" | "google_search" | "internet_search" | "browser_search" | "search_web" | "duckduckgo" => "web_search",
-        "fetch" | "fetch_url" | "open_url" | "browse" | "read_url" | "open_page" | "visit" | "get_page" | "read_page" | "browser_open" => "fetch_page",
+        "fetch" | "fetch_url" | "open_url" | "browse" | "read_url" | "open_page" | "visit" | "get_page" | "read_page" => "fetch_page",
         "calc" | "calculate" | "math" | "eval_math" | "compute" => "calculator",
         "js" | "javascript" | "run_js" | "execute_code" | "code_interpreter" | "run_javascript" | "eval" => "run_code",
         "bash" | "shell" | "terminal" | "exec" | "execute" | "execute_command" | "run_shell" | "cmd" | "powershell" => "run_command",
@@ -239,6 +255,7 @@ pub fn validate_named(mode: Mode, name: &str, args: &Value) -> Result<ValidCall,
             &parsed
         }
         Value::Null if spec.name == "list_dir" => { parsed = json!({"path": "."}); &parsed }
+        Value::Null if spec.params.is_empty() => { parsed = json!({}); &parsed }
         other => other,
     };
     let obj = args.as_object().ok_or_else(|| ToolError::BadArg("arguments".into()))?;
@@ -256,7 +273,7 @@ pub fn validate_named(mode: Mode, name: &str, args: &Value) -> Result<ValidCall,
         }
         out.push(s);
     }
-    if spec.name == "fetch_page" {
+    if spec.name == "fetch_page" || spec.name == "browser_open" {
         let u = out[0].trim().to_string();
         // "example.com/page" is understood as https://example.com/page
         out[0] = if u.starts_with("http://") || u.starts_with("https://") { u } else if !u.contains("://") && u.contains('.') && !u.contains(' ') { format!("https://{u}") } else { return Err(ToolError::BadArg("url must start with http(s)://".into())) };
@@ -510,5 +527,20 @@ mod tests {
         assert!(chat.contains("web_search") && !chat.contains("edit_file"));
         let code = openai_tools(Mode::Code).to_string();
         assert!(code.contains("edit_file") && code.contains("run_command") && !code.contains("calculator"));
+    }
+
+    #[test]
+    fn browser_tools_exist_only_when_the_ai_browser_is_on() {
+        let off = openai_tools_for(Mode::Chat, ToolFlags::default()).to_string();
+        assert!(!off.contains("browser_"), "no browser tools while it is off");
+        let on = openai_tools_for(Mode::Chat, ToolFlags { browser: true, ..ToolFlags::default() }).to_string();
+        for t in ["browser_open", "browser_read", "browser_click", "browser_type", "browser_screenshot"] { assert!(on.contains(t), "{t}"); }
+        assert!(validate_named(Mode::Chat, "browser_read", &Value::Null).is_ok(), "a tool without parameters takes no arguments");
+        assert!(validate_named(Mode::Chat, "browser_read", &json!({})).is_ok());
+        let c = validate_named(Mode::Code, "browser_open", &json!({"url": "example.com/a"})).unwrap();
+        assert_eq!(c.args[0], "https://example.com/a");
+        assert!(validate_named(Mode::Chat, "browser_open", &json!({"url": "file:///etc/passwd"})).is_err());
+        assert!(validate_named(Mode::Chat, "browser_click", &json!({})).is_err(), "click needs a target");
+        assert_eq!(validate_named(Mode::Chat, "browser_click", &json!({"target": "Sign in"})).unwrap().kind, ToolKind::Interact);
     }
 }

@@ -35,3 +35,5 @@ jobs:
           node e2e/engine.mjs
           node e2e/catalog.mjs
           node e2e/context.mjs
+          node e2e/browser.mjs
+          node e2e/csp.mjs

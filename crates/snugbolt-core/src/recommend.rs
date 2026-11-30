@@ -121,20 +121,36 @@ fn runs_well(p: &Pick) -> bool {
     p.fit != Fit::TooBig && (p.fit != Fit::Partial || p.est_tps.unwrap_or(99.0) >= 6.0)
 }
 
-/// Three tiers inside one group: Lightest (smallest useful model), Best (most capable that runs well) and
-/// Balanced (in between, closest to the middle, faster wins a tie). Models under rank 40 are too weak to count as "useful".
+/// Three models inside one group, always filled when the group has enough models: the smallest useful one (Lightest), the
+/// most capable one that runs well (Best), one in between (Balanced, closest to the middle, faster wins a tie). If the PC runs
+/// fewer than three models well, the slots are filled with the next-best ones that still fit (slower, marked so in the app), so
+/// the screen never shows a gap while the catalog has models. Models under rank 40 are too weak to count as "useful".
+/// The result is ordered by capability: Lightest, Balanced, Best.
 pub fn tiers(picks: &[Pick], uncensored: bool) -> Vec<Option<String>> {
-    let mut g: Vec<&Pick> = picks.iter().filter(|p| (p.role == Role::Uncensored) == uncensored && p.role != Role::Code && runs_well(p)).collect();
-    g.sort_by_key(|p| p.rank);
-    let (Some(&best), Some(&first)) = (g.last(), g.first()) else { return vec![None, None, None] };
-    let light: &Pick = g.iter().copied().filter(|p| p.rank >= 40).min_by_key(|p| p.size_bytes).unwrap_or(first);
-    if light.repo == best.repo { return vec![None, None, Some(best.repo.clone())]; }
-    let target = (light.rank as i32 + best.rank as i32) / 2;
-    let balanced = g.iter().copied()
-        .filter(|p| p.rank > light.rank && p.rank < best.rank)
-        .min_by_key(|p| ((p.rank as i32 - target).abs(), std::cmp::Reverse((p.est_tps.unwrap_or(1000.0) * 10.0) as i64)))
-        .map(|p| p.repo.clone());
-    vec![Some(light.repo.clone()), balanced, Some(best.repo.clone())]
+    let group: Vec<&Pick> = picks.iter().filter(|p| (p.role == Role::Uncensored) == uncensored && p.role != Role::Code && p.fit != Fit::TooBig).collect();
+    let mut good: Vec<&Pick> = group.iter().copied().filter(|p| runs_well(p)).collect();
+    good.sort_by_key(|p| p.rank);
+    let mut chosen: Vec<&Pick> = Vec::new();
+    if let (Some(&best), Some(&first)) = (good.last(), good.first()) {
+        let light: &Pick = good.iter().copied().filter(|p| p.rank >= 40).min_by_key(|p| p.size_bytes).unwrap_or(first);
+        chosen.push(light);
+        if light.repo != best.repo {
+            let target = (light.rank as i32 + best.rank as i32) / 2;
+            let mid = good.iter().copied()
+                .filter(|p| p.rank > light.rank && p.rank < best.rank)
+                .min_by_key(|p| ((p.rank as i32 - target).abs(), std::cmp::Reverse((p.est_tps.unwrap_or(1000.0) * 10.0) as i64)));
+            if let Some(m) = mid { chosen.push(m); }
+            chosen.push(best);
+        }
+    }
+    // Fill up to three with what fits next best (most capable first), never twice the same model.
+    let mut rest: Vec<&Pick> = group.iter().copied().filter(|p| !chosen.iter().any(|c| c.repo == p.repo)).collect();
+    rest.sort_by_key(|p| (!runs_well(p), std::cmp::Reverse(p.rank)));
+    for p in rest { if chosen.len() >= 3 { break; } chosen.push(p); }
+    chosen.sort_by_key(|p| p.rank);
+    let mut out: Vec<Option<String>> = chosen.iter().map(|p| Some(p.repo.clone())).collect();
+    while out.len() < 3 { out.push(None); }
+    out
 }
 
 fn is_shard(lower: &str) -> bool {
@@ -335,7 +351,7 @@ mod tests {
             for (group, unc) in [(&r.standard, false), (&r.uncensored, true)] {
                 assert_eq!(group.len(), 3, "{name}");
                 let ps: Vec<Option<&Pick>> = group.iter().map(|o| o.as_ref().map(|repo| r.picks.iter().find(|p| &p.repo == repo).unwrap())).collect();
-                for p in ps.iter().flatten() { assert_eq!(p.role == Role::Uncensored, unc, "{name}: group mixes standard and uncensored"); assert!(runs_well(p), "{name}: {} does not run well", p.label); }
+                for p in ps.iter().flatten() { assert_eq!(p.role == Role::Uncensored, unc, "{name}: group mixes standard and uncensored"); assert!(p.fit != Fit::TooBig, "{name}: {} is too big", p.label); }
                 // Ranks never go down from Lightest to Best, and no model appears twice.
                 let ranks: Vec<u32> = ps.iter().flatten().map(|p| p.rank).collect();
                 assert!(ranks.windows(2).all(|w| w[0] < w[1]), "{name}: tiers out of order {ranks:?}");
@@ -350,6 +366,18 @@ mod tests {
         let tiny = recommend(everything(), 0, 4 * GB);
         let tiny_best = tiny.picks.iter().find(|p| Some(&p.repo) == tiny.standard[2].as_ref()).unwrap();
         assert!(tiny_best.total_b <= 3.0, "4 GB PC: only a small model is offered as Best, got {}", tiny_best.label);
+    }
+
+    #[test]
+    fn the_three_slots_are_filled_whenever_the_catalog_has_models_that_fit() {
+        for (name, vram, ram) in [("6 GB GPU / 16 GB", 6 * GB, 16 * GB), ("CPU only 8 GB", 0, 8 * GB), ("CPU only 6 GB", 0, 6 * GB), ("24 GB GPU", 24 * GB, 64 * GB)] {
+            let r = recommend(everything(), vram, ram);
+            for (g, label) in [(&r.standard, "standard"), (&r.uncensored, "uncensored")] {
+                assert_eq!(g.iter().flatten().count(), 3, "{name}/{label}: no gap expected, got {:?}", names(&r, g));
+                let uniq: std::collections::HashSet<_> = g.iter().flatten().collect();
+                assert_eq!(uniq.len(), 3, "{name}/{label}: a model appears twice");
+            }
+        }
     }
 
     #[test]

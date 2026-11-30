@@ -37,6 +37,12 @@ export interface Settings {
   maxSteps: number;
   maxRetries: number;
   closeToTray: boolean;
+  /** The AI browser (side panel, tools for the model). Off by default. */
+  aiBrowser: boolean;
+  /** The helper model (sub-agent): which installed model file, and whether it is switched on for chats. */
+  helperModel: string;
+  helperOn: boolean;
+  browserWindow: boolean;
   /** The start-up context size was chosen for this PC once; after that it is the user's. */
   contextSet: boolean;
   projectInstructions: boolean;
@@ -95,6 +101,10 @@ export const DEFAULTS: Settings = {
   maxSteps: 20,
   maxRetries: 3,
   closeToTray: false,
+  aiBrowser: false,
+  helperModel: "",
+  helperOn: false,
+  browserWindow: false,
   contextSet: false,
   projectInstructions: true,
   interpreter: true,

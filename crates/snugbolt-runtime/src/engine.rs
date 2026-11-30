@@ -41,11 +41,30 @@ impl Default for EngineOpts {
     }
 }
 
-/// A vision model keeps its projector next to it as `<name>.mmproj.gguf`; the engine needs it to see pictures.
+/// The vision projector a model needs to see pictures. Snugbolt saves it as `<name>.mmproj.gguf`. Files from other places are
+/// found too: `mmproj-<name>.gguf`, `<name>-mmproj*.gguf`, `<name>.mmproj-*.gguf`, or the only projector in a folder that holds
+/// only this one model.
 pub fn mmproj_for(model: &Path) -> Option<PathBuf> {
     let stem = model.file_stem()?.to_string_lossy().into_owned();
-    let p = model.with_file_name(format!("{stem}.mmproj.gguf"));
-    p.is_file().then_some(p)
+    let dir = model.parent()?;
+    let own = model.with_file_name(format!("{stem}.mmproj.gguf"));
+    if own.is_file() { return Some(own); }
+    let lower_stem = stem.to_lowercase();
+    let mut projectors: Vec<PathBuf> = Vec::new();
+    let mut models = 0;
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().to_lowercase();
+        if !p.is_file() || !name.ends_with(".gguf") { continue; }
+        if name.contains("mmproj") { projectors.push(p); } else { models += 1; }
+    }
+    let named = projectors.iter().find(|p| {
+        let n = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        n == format!("mmproj-{lower_stem}.gguf") || n.starts_with(&format!("{lower_stem}-mmproj")) || n.starts_with(&format!("{lower_stem}.mmproj"))
+    });
+    if let Some(p) = named { return Some(p.clone()); }
+    if models == 1 && projectors.len() == 1 { return projectors.pop(); }
+    None
 }
 
 pub fn build_args(model: &Path, port: u16, o: &EngineOpts) -> Vec<String> {
@@ -271,6 +290,22 @@ mod tests {
         let a = build_args(&m, 1, &EngineOpts::default());
         let i = a.iter().position(|x| x == "--mmproj").unwrap();
         assert!(a[i + 1].ends_with("v.mmproj.gguf"));
+    }
+
+    #[test]
+    fn projectors_with_other_names_are_found_but_never_guessed_between_models() {
+        let d = tempfile::tempdir().unwrap();
+        let w = |n: &str| std::fs::write(d.path().join(n), b"x").unwrap();
+        w("Model-A.gguf"); w("mmproj-Model-A.gguf");
+        assert!(mmproj_for(&d.path().join("Model-A.gguf")).unwrap().ends_with("mmproj-Model-A.gguf"), "named after the model");
+        // a second model in the folder: the lone projector is no longer assumed to belong to either one
+        w("Model-B.gguf");
+        assert!(mmproj_for(&d.path().join("Model-B.gguf")).is_none());
+        assert!(mmproj_for(&d.path().join("Model-A.gguf")).is_some(), "but the one named after Model-A still is");
+        let e = tempfile::tempdir().unwrap();
+        std::fs::write(e.path().join("only.gguf"), b"x").unwrap();
+        std::fs::write(e.path().join("mmproj-F16.gguf"), b"x").unwrap();
+        assert!(mmproj_for(&e.path().join("only.gguf")).is_some(), "one model + one projector in a folder belong together");
     }
 
     #[test]

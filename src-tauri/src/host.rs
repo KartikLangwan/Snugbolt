@@ -47,6 +47,11 @@ pub struct AppState {
     pub web: Mutex<Option<crate::web::WebServer>>,
     /// The window's close button hides the app to the tray (true) or minimises it to the taskbar (false, the default).
     pub close_to_tray: AtomicBool,
+    /// The AI browser (started on first use) and whether it shows its own window.
+    pub browser: Mutex<Option<snugbolt_runtime::browser::Browser>>,
+    pub browser_show: AtomicBool,
+    /// The helper model (sub-agent): a small second engine, started on first use when memory allows.
+    pub helper: Mutex<Option<Engine>>,
 }
 
 impl AppState {
@@ -55,7 +60,7 @@ impl AppState {
             store: Mutex::new(store), data_dir, portable, hardware: Mutex::new(None), engine: Mutex::new(None), opts: Mutex::new(EngineOpts::default()),
             loading: AtomicBool::new(false), busy: AtomicBool::new(false), installing: AtomicBool::new(false), cancel: Arc::new(AtomicBool::new(false)), install_cancel: AtomicBool::new(false), load_cancel: AtomicBool::new(false),
             approvals: Mutex::new(HashMap::new()), downloads: Mutex::new(HashMap::new()), search_cache: Mutex::new(QueryCache::default()), term_busy: AtomicBool::new(false), term_cancel: AtomicBool::new(false), term_cwd: Mutex::new(HashMap::new()),
-            secrets: Arc::new(Keychain), mcp: Mutex::new(HashMap::new()), mcp_errors: Mutex::new(HashMap::new()), web: Mutex::new(None), close_to_tray: AtomicBool::new(false),
+            secrets: Arc::new(Keychain), mcp: Mutex::new(HashMap::new()), mcp_errors: Mutex::new(HashMap::new()), web: Mutex::new(None), close_to_tray: AtomicBool::new(false), browser: Mutex::new(None), browser_show: AtomicBool::new(false), helper: Mutex::new(None),
         }
     }
     pub fn providers(&self) -> Vec<Provider> {
@@ -118,6 +123,32 @@ impl AppState {
         let r = cl.lock().unwrap().call(&tool, args, Duration::from_secs(120));
         r
     }
+    pub fn browser_profile(&self) -> PathBuf { self.data_dir.join("browser-profile") }
+    /// Run something with the AI browser, starting it first if it is not running (Edge or Chrome, empty profile).
+    pub fn with_browser<R>(&self, f: impl FnOnce(&mut snugbolt_runtime::browser::Browser) -> Result<R, String>) -> Result<R, String> {
+        use snugbolt_runtime::browser::{find_executable, Browser};
+        let mut g = self.browser.lock().unwrap();
+        if g.as_mut().map(|b| !b.is_running()).unwrap_or(true) {
+            let exe = find_executable().ok_or("No Microsoft Edge or Google Chrome was found on this PC. Install one of them to use the AI browser.")?;
+            *g = None;
+            *g = Some(Browser::start(&exe, &self.browser_profile(), !self.browser_show.load(Ordering::Relaxed))?);
+        }
+        f(g.as_mut().expect("started above"))
+    }
+    /// The second (helper) engine for `model`, started if needed. Refuses when there is not enough free memory.
+    pub fn ensure_helper(&self, model: &std::path::Path) -> Result<String, String> {
+        let mut g = self.helper.lock().unwrap();
+        if let Some(e) = g.as_mut() { if e.is_running() && e.model == model { return Ok(e.base_url()); } }
+        if let Some(mut old) = g.take() { old.stop(); }
+        let bin = self.find_binary().ok_or("The engine is not installed.")?;
+        let size = std::fs::metadata(model).map(|m| m.len()).map_err(|_| "The helper model file was not found.".to_string())?;
+        let free = snugbolt_runtime::hardware::usage().ram_free_mb * 1024 * 1024;
+        if free < size + 1_500 * 1024 * 1024 { return Err(format!("Not enough free memory to run the helper model next to the main one ({} MB free, about {} MB needed). Pick a smaller helper in Settings.", free / 1_048_576, (size + 1_500 * 1024 * 1024) / 1_048_576)); }
+        let e = Engine::start(&bin, model, &EngineOpts { ctx: 8192, threads: 0, flash_attn: true, idle_minutes: 0 }, &self.data_dir.join("logs").join("helper"), 300).map_err(|e| e.to_string())?;
+        let url = e.base_url();
+        *g = Some(e);
+        Ok(url)
+    }
     pub fn models_dir(&self) -> PathBuf { self.data_dir.join("models") }
     pub fn images_dir(&self) -> PathBuf { self.data_dir.join("images") }
     pub fn undo_dir(&self) -> PathBuf { self.data_dir.join("undo") }
@@ -174,11 +205,17 @@ pub struct TauriHost {
     seg: String,
     think_seg: String,
     card_msgs: HashMap<String, i64>,
+    /// The AI browser is on for this request, and the model can see pictures (so screenshots are sent as pictures).
+    pub browser_on: bool,
+    pub vision: bool,
+    /// The model file the helper (sub-agent) runs on, when the helper is on.
+    pub helper_model: Option<PathBuf>,
+    pending_image: Option<String>,
 }
 
 impl TauriHost {
     pub fn new(app: AppHandle, chat_id: i64, channel: Channel<StreamEvent>, root: Option<PathBuf>, web: bool, engine: String, cmd_timeout: Duration) -> Self {
-        Self { app, chat_id, channel, root, web, engine, cmd_timeout, origin: "local".into(), seg: String::new(), think_seg: String::new(), card_msgs: HashMap::new() }
+        Self { app, chat_id, channel, root, web, engine, cmd_timeout, origin: "local".into(), seg: String::new(), think_seg: String::new(), card_msgs: HashMap::new(), browser_on: false, vision: false, helper_model: None, pending_image: None }
     }
     fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) }
 
@@ -209,6 +246,17 @@ impl TauriHost {
             }
         }
     }
+}
+
+/// What the helper model sees: read-only work, nothing is shown in the chat, nothing is changed or run.
+struct MiniHost { cancel: Arc<AtomicBool> }
+impl Host for MiniHost {
+    fn emit(&mut self, _ev: &StreamEvent) {}
+    fn approve(&mut self, _card: &ToolCard) -> bool { false }
+    fn cancelled(&self) -> bool { self.cancel.load(Ordering::Relaxed) }
+    fn run_command(&mut self, _c: &str) -> Result<String, String> { Err("The helper cannot run commands.".into()) }
+    fn web_search(&mut self, _q: &str) -> Result<String, String> { Err("The helper has no web access.".into()) }
+    fn fetch_page(&mut self, _u: &str) -> Result<String, String> { Err("The helper has no web access.".into()) }
 }
 
 impl Host for TauriHost {
@@ -299,4 +347,48 @@ impl Host for TauriHost {
         if !self.web { return Err("Web access is turned off in Settings.".into()); }
         web::fetch_page_text(url, 6000)
     }
+
+    fn browser(&mut self, action: &str, args: &[String]) -> Result<String, String> {
+        if !self.browser_on { return Err("The AI browser is turned off in Settings > Connections.".into()); }
+        let st = self.app.state::<AppState>();
+        match action {
+            "browser_open" => st.with_browser(|b| { b.navigate(&args[0])?; b.read() }),
+            "browser_read" => st.with_browser(|b| b.read()),
+            "browser_click" => st.with_browser(|b| { let r = b.click(&args[0])?; Ok(format!("{r}\n{}", b.read().unwrap_or_default())) }),
+            "browser_type" => st.with_browser(|b| { let r = b.type_text(&args[0], &args[1])?; Ok(format!("{r}\n{}", b.read().unwrap_or_default())) }),
+            "browser_screenshot" => {
+                let vision = self.vision;
+                let (shot, text) = st.with_browser(|b| Ok((if vision { Some(b.screenshot()?) } else { None }, b.read()?)))?;
+                match shot {
+                    Some(img) => { self.pending_image = Some(img); Ok("The screenshot follows as a picture in the next message. The page text is also here:\n".to_string() + &text.chars().take(1500).collect::<String>()) }
+                    None => Ok(format!("This model cannot see pictures, so here is the page as text instead:\n{text}")),
+                }
+            }
+            other => Err(format!("unknown browser action: {other}")),
+        }
+    }
+
+    fn helper(&mut self, task: &str) -> Result<String, String> {
+        use snugbolt_core::{agent::{run_agent_with, ChatMsg}, permissions::Posture, tools::{Mode, ToolFlags}, workspace::Workspace};
+        let model = self.helper_model.clone().ok_or("No helper model is chosen in Settings > AI & Models.")?;
+        let st = self.app.state::<AppState>();
+        let base = st.ensure_helper(&model)?;
+        let ws = match &self.root { Some(r) => Workspace::new(vec![r.clone()]), None => Workspace::default() };
+        let mode = if ws.roots().is_empty() { Mode::Chat } else { Mode::Code };
+        let mut client = snugbolt_runtime::llm::ChatClient::local(base, st.cancel.clone());
+        client.temperature = 0.2;
+        client.thinking = Some(false);
+        client.max_tokens = Some(500);
+        let mut mini = MiniHost { cancel: st.cancel.clone() };
+        let mut msgs = vec![
+            ChatMsg::new("system", "You are a helper for another AI. Do only the task you are given. Use your tools to read files if you need to (you cannot change anything). Reply with at most 8 short lines of facts, no preamble."),
+            ChatMsg::new("user", task),
+        ];
+        let flags = ToolFlags { web: false, interpreter: false, browser: false, helper: false, recoveries: 1 };
+        let out = run_agent_with(&mut client, &mut mini, &ws, mode, Posture::Plan, 6, flags, &mut msgs)?;
+        let text: String = out.final_text.trim().chars().take(1500).collect();
+        Ok(if text.is_empty() { "(the helper had nothing to report)".into() } else { format!("Helper report (from a small model, check anything important):\n{text}") })
+    }
+
+    fn take_browser_image(&mut self) -> Option<String> { self.pending_image.take() }
 }

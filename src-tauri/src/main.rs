@@ -196,7 +196,7 @@ fn list_models(st: tauri::State<AppState>) -> Vec<LocalModel> {
         for e in rd.flatten() {
             let p = e.path();
             let fname = e.file_name().to_string_lossy().into_owned();
-            if fname.to_lowercase().ends_with(".mmproj.gguf") { continue; } // vision projector, shown with its model
+            if fname.to_lowercase().contains("mmproj") { continue; } // vision projector, shown with its model
             if p.extension().map(|x| x.eq_ignore_ascii_case("gguf")).unwrap_or(false) {
                 out.push(LocalModel { id: fname, path: p.display().to_string(), size_bytes: std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0), external: false, vision: snugbolt_runtime::engine::mmproj_for(&p).is_some(), tools: snugbolt_runtime::gguf::read_meta(&p).map(|m| m.tools) });
             }
@@ -367,6 +367,7 @@ fn cancel_load(st: tauri::State<AppState>) { st.load_cancel.store(true, Ordering
 fn unload_model(st: tauri::State<AppState>) -> Res<()> {
     if st.busy.load(Ordering::SeqCst) { return Err("An answer is being written. Press Stop first, then unload the model.".into()); }
     if let Some(mut e) = st.engine.lock().unwrap().take() { e.stop(); }
+    if let Some(mut h) = st.helper.lock().unwrap().take() { h.stop(); } // the helper goes with it
     Ok(())
 }
 
@@ -667,6 +668,15 @@ struct SendOpts {
     think: Option<String>,
     #[serde(default = "yes")]
     interpreter: bool,
+    /// The AI browser (Settings > Connections): its tools are offered to the model.
+    #[serde(default)]
+    browser: bool,
+    /// Helper model (sub-agent): the model file it runs on. None = the helper is off.
+    #[serde(default)]
+    helper_model: Option<String>,
+    /// Show the browser in its own window instead of only in the side panel.
+    #[serde(default)]
+    browser_window: bool,
     /// Automatic re-prompts / retries per answer (None = 3, 0 = off).
     #[serde(default)]
     max_retries: Option<u32>,
@@ -770,7 +780,7 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
         m.content = format!("{note}{text}").trim().to_string();
     }
     if st.mcp_configs().iter().any(|c| c.enabled) { st.mcp_sync(); }
-    let flags = ToolFlags { web: opts.web, interpreter: opts.interpreter, recoveries: opts.max_retries.unwrap_or(3) as usize };
+    let flags = ToolFlags { web: opts.web, interpreter: opts.interpreter, browser: opts.browser, helper: opts.helper_model.is_some(), recoveries: opts.max_retries.unwrap_or(3) as usize };
     // The real model name goes into the prompt, so "which model are you?" gets a true answer.
     let model_name = match &opts.cloud {
         Some(sel) => sel.model.clone(),
@@ -799,6 +809,10 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     if !is_cloud { client.thinking = match opts.think.as_deref() { Some("on") => Some(true), Some("off") => Some(false), _ => None }; }
     let mut host = host::TauriHost::new(app.clone(), opts.chat_id, on_event.clone(), ws.roots().first().cloned(), opts.web, opts.search_engine.clone(), std::time::Duration::from_secs(opts.cmd_timeout_secs.unwrap_or(120).clamp(5, 1800)));
     host.origin = origin;
+    host.browser_on = opts.browser;
+    host.helper_model = opts.helper_model.as_ref().map(PathBuf::from).filter(|p| p.is_file() && (p.parent() == Some(st.models_dir().as_path()) || st.external_models().iter().any(|e| PathBuf::from(e) == *p)));
+    host.vision = engine_sees;
+    st.browser_show.store(opts.browser_window, Ordering::Relaxed);
 
     let t0 = std::time::Instant::now();
     let result = run_agent_with(&mut client, &mut host, &ws, m, posture, if m == Mode::Code { opts.max_steps.unwrap_or(m.max_steps()).clamp(2, 50) } else { m.max_steps() }, flags, &mut convo);
@@ -1072,6 +1086,61 @@ fn autostart_set(on: bool) -> Res<()> {
     Ok(())
 }
 
+// ---------- AI browser (side panel) ----------
+#[derive(Serialize)]
+struct BrowserState { available: bool, running: bool, url: String, title: String }
+
+#[tauri::command(async)]
+fn browser_state(st: tauri::State<AppState>) -> BrowserState {
+    let available = snugbolt_runtime::browser::find_executable().is_some();
+    let mut g = st.browser.lock().unwrap();
+    let live = g.as_mut().map(|b| b.is_running()).unwrap_or(false);
+    match g.as_mut() {
+        Some(b) if live => { let i = b.info().ok(); BrowserState { available, running: true, url: i.as_ref().map(|i| i.url.clone()).unwrap_or_default(), title: i.map(|i| i.title).unwrap_or_default() } }
+        _ => BrowserState { available, running: false, url: String::new(), title: String::new() },
+    }
+}
+
+/// The page as a picture for the panel (None while the browser is not running; this never starts it).
+#[tauri::command(async)]
+fn browser_shot(st: tauri::State<AppState>) -> Option<String> {
+    let mut g = st.browser.lock().unwrap();
+    let b = g.as_mut()?;
+    if !b.is_running() { return None; }
+    b.screenshot().ok()
+}
+
+#[tauri::command(async)]
+fn browser_go(st: tauri::State<AppState>, url: String, show_window: Option<bool>) -> Res<snugbolt_runtime::browser::PageInfo> {
+    if let Some(s) = show_window { st.browser_show.store(s, Ordering::Relaxed); }
+    st.with_browser(|b| b.navigate_as(&url, true))
+}
+#[tauri::command(async)]
+fn browser_back(st: tauri::State<AppState>) -> Res<snugbolt_runtime::browser::PageInfo> { st.with_browser(|b| b.back()) }
+#[tauri::command(async)]
+fn browser_reload(st: tauri::State<AppState>) -> Res<snugbolt_runtime::browser::PageInfo> { st.with_browser(|b| b.reload()) }
+
+/// Close the browser (its pages are gone; the profile folder stays until "Clear browser data").
+#[tauri::command(async)]
+fn browser_close(st: tauri::State<AppState>) { if let Some(mut b) = st.browser.lock().unwrap().take() { b.stop(); } }
+
+/// Open the page that is shown in the panel in the user's own browser.
+#[tauri::command(async)]
+fn browser_external(app: AppHandle) -> Res<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let st = app.state::<AppState>();
+    let url = st.with_browser(|b| b.info().map(|i| i.url))?;
+    if !(url.starts_with("http://") || url.starts_with("https://")) { return Err("There is no page open.".into()); }
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Forget everything the AI browser stored (cookies, cache, history).
+#[tauri::command(async)]
+fn browser_clear_data(st: tauri::State<AppState>) -> Res<()> {
+    if let Some(mut b) = st.browser.lock().unwrap().take() { b.stop(); }
+    snugbolt_runtime::browser::Browser::clear_profile(&st.browser_profile()).map_err(err)
+}
+
 /// Close button behaviour: minimise to the taskbar (default: Windows then shows its normal hover preview) or hide to the tray.
 #[tauri::command]
 fn set_close_to_tray(st: tauri::State<AppState>, on: bool) { st.close_to_tray.store(on, Ordering::Relaxed); }
@@ -1308,7 +1377,7 @@ fn main() {
             hardware_info, system_status, open_path, open_models_folder, engine_status, engine_install, cancel_install, engine_uninstall, reveal_model,
             recommend_models, benchmark_model, self_test, list_models, import_model, delete_model, hf_search, hf_files, hf_token_status, hf_token_set, hf_token_clear, download_model, cancel_download, load_model, cancel_load, unload_model,
             list_workspaces, add_workspace, remove_workspace, workspace_dir,
-            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, cloud_list, cloud_save, cloud_set_key, cloud_clear_key, cloud_fetch_models, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, web_start, web_stop, web_status, storage_info, clear_cache, export_chats, import_chats, settings_read, settings_write, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update, update_install, autostart_set, set_close_to_tray, set_tray_status, quit_app, launched_at_login
+            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, cloud_list, cloud_save, cloud_set_key, cloud_clear_key, cloud_fetch_models, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, web_start, web_stop, web_status, storage_info, clear_cache, export_chats, import_chats, settings_read, settings_write, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update, update_install, autostart_set, set_close_to_tray, set_tray_status, browser_state, browser_shot, browser_go, browser_back, browser_reload, browser_close, browser_external, browser_clear_data, quit_app, launched_at_login
         ])
         .run(tauri::generate_context!())
         .expect("error while running Snugbolt");

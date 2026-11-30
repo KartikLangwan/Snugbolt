@@ -158,6 +158,11 @@ pub fn decide(posture: Posture, kind: ToolKind, command: Option<&str>) -> Decisi
             Posture::Ask => Decision::Ask,
             Posture::AcceptEdits | Posture::Full => Decision::Allow,
         },
+        ToolKind::Interact => match posture {
+            Posture::Plan => Decision::Deny("Plan mode is read-only. Switch the permission mode to click or type in web pages.".into()),
+            Posture::Ask | Posture::AcceptEdits => Decision::Ask,
+            Posture::Full => Decision::Allow,
+        },
         ToolKind::Exec => {
             let class = classify_command(command.unwrap_or(""));
             if class == CmdClass::Blocked {
@@ -202,6 +207,14 @@ mod tests {
             assert_eq!(decide(p, ToolKind::Read, None), Decision::Allow);
             assert_eq!(decide(p, ToolKind::Net, None), Decision::Allow);
         }
+    }
+
+    #[test]
+    fn clicking_and_typing_in_web_pages_is_asked_and_never_in_plan_mode() {
+        assert!(matches!(decide(Posture::Plan, ToolKind::Interact, None), Decision::Deny(_)));
+        assert_eq!(decide(Posture::Ask, ToolKind::Interact, None), Decision::Ask);
+        assert_eq!(decide(Posture::AcceptEdits, ToolKind::Interact, None), Decision::Ask);
+        assert_eq!(decide(Posture::Full, ToolKind::Interact, None), Decision::Allow);
     }
 
     #[test]

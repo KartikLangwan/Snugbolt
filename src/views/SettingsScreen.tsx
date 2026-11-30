@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { useEffect } from "react";
 import { backend, inWeb, type AppInfo, type NetEvent, type StorageItem, type WebStatus } from "../lib/backend";
 import { openExternal } from "../lib/external";
@@ -22,22 +22,23 @@ import { confirmDialog } from "../lib/confirm";
 import { useT } from "../lib/useT";
 
 type Opt = { value: string; label: string; tr?: boolean };
-type Field =
+type Field = FieldBase & { /** A heading shown above this field when it differs from the previous field's. */ sub?: Key };
+type FieldBase =
   | { kind: "toggle"; setting: keyof Settings; label: Key; help?: Key; phase?: number }
   | { kind: "select"; setting: keyof Settings; label: Key; help?: Key; options: Opt[]; phase?: number }
   | { kind: "number"; setting: keyof Settings; label: Key; help?: Key; step?: number; min?: number; max?: number; phase?: number }
   | { kind: "text" | "password"; setting: string; label: Key; help?: Key; phase?: number }
   | { kind: "textarea"; setting: string; label: Key; help?: Key; max?: number; phase?: undefined };
 
-interface Section { id: string; title: Key; group: Key; fields?: Field[]; special?: "privacy" | "shortcuts" | "advanced" | "hardware" | "diagnostics" | "personas" | "memory" | "mcp" | "cloud" | "accent" | "hf" | "storage" | "about" | "web" | "engine" }
+interface Section { id: string; title: Key; group: Key; fields?: Field[]; special?: "privacy" | "shortcuts" | "advanced" | "hardware" | "diagnostics" | "personas" | "memory" | "mcp" | "cloud" | "accent" | "hf" | "storage" | "about" | "web" | "engine" | "browser" }
 
 const SECTIONS: Section[] = [
   { id: "general", title: "settings.general", group: "sg.basics", fields: [
-    { kind: "select", setting: "lang", label: "set.language", help: "set.language.help", options: LANGUAGES.map((l) => ({ value: l.id, label: l.label })) },
-    { kind: "toggle", setting: "autoload", label: "set.autoload" },
-    { kind: "toggle", setting: "updateCheck", label: "set.updateCheck", help: "set.updateCheck.help" },
-    { kind: "toggle", setting: "startup", label: "set.startup", help: "set.startup.help" },
-    { kind: "toggle", setting: "closeToTray", label: "set.closeToTray", help: "set.closeToTray.help" },
+    { kind: "select", setting: "lang", sub: "set.sub.language", label: "set.language", help: "set.language.help", options: LANGUAGES.map((l) => ({ value: l.id, label: l.label })) },
+    { kind: "toggle", setting: "autoload", sub: "set.sub.start", label: "set.autoload" },
+    { kind: "toggle", setting: "updateCheck", sub: "set.sub.updates", label: "set.updateCheck", help: "set.updateCheck.help" },
+    { kind: "toggle", setting: "startup", sub: "set.sub.start", label: "set.startup", help: "set.startup.help" },
+    { kind: "toggle", setting: "closeToTray", sub: "set.sub.start", label: "set.closeToTray", help: "set.closeToTray.help" },
   ] },
   { id: "appearance", title: "settings.appearance", group: "sg.basics", special: "accent", fields: [
     { kind: "select", setting: "theme", label: "set.theme", options: [{ value: "system", label: "set.theme.system", tr: true }, { value: "light", label: "set.theme.light", tr: true }, { value: "dark", label: "set.theme.dark", tr: true }] },
@@ -52,14 +53,14 @@ const SECTIONS: Section[] = [
     { kind: "toggle", setting: "flash", label: "set.flash", help: "set.flash.help" },
   ] },
   { id: "chat", title: "settings.chat", group: "sg.ai", fields: [
-    { kind: "number", setting: "temperature", label: "set.temperature", step: 0.1, min: 0, max: 2 },
-    { kind: "number", setting: "maxRetries", label: "set.maxRetries", help: "set.maxRetries.help", min: 0, max: 10 },
-    { kind: "toggle", setting: "autoTitle", label: "set.autoTitle" },
-    { kind: "toggle", setting: "enterSends", label: "set.enterSends" },
-    { kind: "toggle", setting: "showTps", label: "set.showTps" },
-    { kind: "toggle", setting: "interpreter", label: "set.interpreter" },
-    { kind: "select", setting: "thinking", label: "set.thinking", options: [{ value: "auto", label: "tools.thinking.auto", tr: true }, { value: "on", label: "tools.thinking.on", tr: true }, { value: "off", label: "tools.thinking.off", tr: true }] },
-    { kind: "textarea", setting: "customInstructions", label: "set.customInstructions", help: "set.customInstructions.help", max: 1000 },
+    { kind: "number", setting: "temperature", sub: "set.sub.answers", label: "set.temperature", step: 0.1, min: 0, max: 2 },
+    { kind: "select", setting: "thinking", sub: "set.sub.answers", label: "set.thinking", options: [{ value: "auto", label: "tools.thinking.auto", tr: true }, { value: "on", label: "tools.thinking.on", tr: true }, { value: "off", label: "tools.thinking.off", tr: true }] },
+    { kind: "toggle", setting: "showTps", sub: "set.sub.answers", label: "set.showTps" },
+    { kind: "toggle", setting: "enterSends", sub: "set.sub.window", label: "set.enterSends" },
+    { kind: "toggle", setting: "autoTitle", sub: "set.sub.window", label: "set.autoTitle" },
+    { kind: "number", setting: "maxRetries", sub: "set.sub.reliability", label: "set.maxRetries", help: "set.maxRetries.help", min: 0, max: 10 },
+    { kind: "toggle", setting: "interpreter", sub: "set.sub.tools", label: "set.interpreter" },
+    { kind: "textarea", setting: "customInstructions", sub: "set.sub.instructions", label: "set.customInstructions", help: "set.customInstructions.help", max: 1000 },
   ] },
   { id: "personas", title: "settings.personas", group: "sg.ai", special: "personas" },
   { id: "memory", title: "settings.memory", group: "sg.ai", special: "memory" },
@@ -68,13 +69,14 @@ const SECTIONS: Section[] = [
     { kind: "toggle", setting: "webSearch", label: "set.searchEnabled" },
     { kind: "select", setting: "searchEngine", label: "set.searchEngine", help: "set.searchEngine.help", options: [{ value: "exa", label: "set.searchEngine.exa", tr: true }, { value: "duckduckgo", label: "DuckDuckGo" }] },
   ] },
+  { id: "browser", title: "settings.browser", group: "sg.connections", special: "browser" },
   { id: "mcp", title: "settings.mcp", group: "sg.connections", special: "mcp" },
   { id: "web", title: "settings.web", group: "sg.connections", special: "web" },
   { id: "code", title: "settings.code", group: "sg.code", fields: [
-    { kind: "select", setting: "posture", label: "set.defaultPosture", options: [{ value: "plan", label: "posture.plan", tr: true }, { value: "ask", label: "posture.ask", tr: true }, { value: "accept_edits", label: "posture.accept_edits", tr: true }, { value: "full", label: "posture.full", tr: true }] },
-    { kind: "number", setting: "cmdTimeout", label: "set.cmdTimeout", min: 5, max: 1800 },
-    { kind: "number", setting: "maxSteps", label: "set.maxSteps", help: "set.maxSteps.help", min: 2, max: 50 },
-    { kind: "toggle", setting: "projectInstructions", label: "set.projectInstructions" },
+    { kind: "select", setting: "posture", sub: "set.sub.safety", label: "set.defaultPosture", options: [{ value: "plan", label: "posture.plan", tr: true }, { value: "ask", label: "posture.ask", tr: true }, { value: "accept_edits", label: "posture.accept_edits", tr: true }, { value: "full", label: "posture.full", tr: true }] },
+    { kind: "number", setting: "cmdTimeout", sub: "set.sub.limits", label: "set.cmdTimeout", min: 5, max: 1800 },
+    { kind: "number", setting: "maxSteps", sub: "set.sub.limits", label: "set.maxSteps", help: "set.maxSteps.help", min: 2, max: 50 },
+    { kind: "toggle", setting: "projectInstructions", sub: "set.sub.project", label: "set.projectInstructions" },
   ] },
   { id: "privacy", title: "settings.privacy", group: "sg.data", special: "privacy" },
   { id: "storage", title: "settings.storage", group: "sg.data", special: "storage" },
@@ -87,7 +89,7 @@ const SECTIONS: Section[] = [
 /** One icon per section, shown in the list and above the page. */
 const SECTION_ICON: Record<string, IconName> = {
   general: "settings", appearance: "eye", models: "cpu", chat: "chat", personas: "edit", memory: "pin", api: "globe", search: "search",
-  mcp: "command", web: "send", code: "code", privacy: "shield", storage: "folderOpen", hardware: "bolt", shortcuts: "terminal", diagnostics: "alert", advanced: "dot",
+  mcp: "command", browser: "globe", web: "send", code: "code", privacy: "shield", storage: "folderOpen", hardware: "bolt", shortcuts: "terminal", diagnostics: "alert", advanced: "dot",
 };
 
 /** Sections that work when Snugbolt is opened in a browser (the rest need the desktop app). */
@@ -154,6 +156,43 @@ function ContextSetting() {
   );
 }
 
+/** The browser the AI can use: on/off, a window of its own, clear its data. Off by default. */
+function BrowserSettings() {
+  const t = useT();
+  const s = useSettings();
+  const [avail, setAvail] = useState<boolean | null>(null);
+  useEffect(() => { void backend.browserState().then((b) => setAvail(b.available)).catch(() => setAvail(null)); }, []);
+  const toggle = (key: "aiBrowser" | "browserWindow", label: Key, help: Key) => (
+    <div className="setting"><div><div className="label">{t(label)}</div><div className="help">{t(help)}</div></div>
+      <button role="switch" aria-checked={!!s[key]} aria-label={t(label)} className={"toggle" + (s[key] ? " on" : "")} onClick={() => setSetting(key, !s[key])} data-testid={"sw-" + key} /></div>
+  );
+  return (
+    <>
+      {avail === false && <div className="err-inline">{t("browser.missing")}</div>}
+      {toggle("aiBrowser", "set.browser.on", "set.browser.on.help")}
+      {toggle("browserWindow", "set.browser.window", "set.browser.window.help")}
+      <div className="setting"><div><div className="label">{t("set.browser.clear")}</div><div className="help">{t("set.browser.clear.help")}</div></div>
+        <button className="btn" onClick={() => void confirmDialog(t("set.browser.clear.confirm"), t("set.browser.clear")).then(async (yes) => { if (yes) { try { await backend.browserClearData(); toast.ok(t("set.browser.cleared")); } catch (e) { toast.error(String(e)); } } })}><Icon name="trash" size={14} />{t("set.browser.clear")}</button></div>
+    </>
+  );
+}
+
+/** The helper model (sub-agent): which installed model does lookups for the main one. Off until switched on in a chat. */
+function HelperSetting() {
+  const t = useT();
+  const s = useSettings();
+  const { models } = useEngineStore();
+  return (
+    <div className="setting">
+      <div><div className="label">{t("set.helper")}</div><div className="help">{t("set.helper.help")}</div></div>
+      <select aria-label={t("set.helper")} value={String(s.helperModel || "")} onChange={(e) => { setSetting("helperModel", e.target.value); if (!e.target.value) setSetting("helperOn", false); }} data-testid="helper-select">
+        <option value="">{t("set.helper.none")}</option>
+        {[...models].sort((a, b) => a.size_bytes - b.size_bytes).map((m) => <option key={m.path} value={m.path}>{prettyModel(m.id)} · {fmtBytes(m.size_bytes)}</option>)}
+      </select>
+    </div>
+  );
+}
+
 /** AI & Models: the engine, every model on this PC (downloaded and imported), recommended models and the Hugging Face token. */
 function EnginePane(p: ModelHandlers) {
   const t = useT();
@@ -166,7 +205,7 @@ function EnginePane(p: ModelHandlers) {
       <h3>{t("settings.sec.get")}</h3>
       <section>
         <div className="sec-head"><h3 className="sub">{t("welcome.recommended")}</h3></div>
-        <Recommended compact engineInstalled={engine.installed} onLoadModel={p.onLoadByName} onFinished={() => void refreshStore()} />
+        <Recommended compact engineInstalled={engine.installed} onLoadModel={p.onLoadByName} onFinished={() => void refreshStore()} onSearch={p.onModels} />
       </section>
       <div className="set-card">
         <div className="sc-head"><Icon name="search" size={18} /><div><div className="label">{t("models.discover")}</div><div className="help">{t("models.hint")}</div></div></div>
@@ -175,6 +214,7 @@ function EnginePane(p: ModelHandlers) {
       <div className="set-card"><HfTokenEditor /></div>
       <h3>{t("settings.modelBehaviour")}</h3>
       <ContextSetting />
+      <HelperSetting />
     </>
   );
 }
@@ -391,7 +431,7 @@ export function SettingsScreen({ info, hw, initialSection, onBack, onCleared, on
               <div className="sp-kicker">{t(section.group)}</div>
               <h2><span className="sp-icon"><Icon name={SECTION_ICON[section.id] ?? "dot"} size={20} /></span>{t(section.title)}</h2>
               {section.special === "engine" && <EnginePane onModels={onModels} loadingId={loadingId} onLoad={onLoad} onUnload={onUnload} onLoadByName={onLoadByName} />}
-              {section.fields?.map(renderField)}
+              {section.fields?.map((f, i) => <Fragment key={String(f.setting)}>{f.sub && f.sub !== section.fields![i - 1]?.sub && <h3 className="sub-h">{t(f.sub)}</h3>}{renderField(f)}</Fragment>)}
               {section.special === "privacy" && (
                 <>
                   {(["set.privacy.noTelemetry", "set.privacy.local", "set.privacy.keys", "set.privacy.noFallback", "set.privacy.web"] as const).map((k) => <div className="fact" key={k}>{t(k)}</div>)}
@@ -418,6 +458,7 @@ export function SettingsScreen({ info, hw, initialSection, onBack, onCleared, on
                     {ACCENTS.map((a) => <button key={a.id} role="radio" aria-checked={s.accent === a.id} aria-label={t(`accent.${a.id}` as Key)} title={t(`accent.${a.id}` as Key)} className={"swatch" + (s.accent === a.id ? " on" : "")} style={{ background: a.color }} onClick={() => setSetting("accent", a.id)}>{s.accent === a.id && <Icon name="check" size={14} strokeWidth={3} />}</button>)}
                   </div></div>
               )}
+              {section.special === "browser" && <BrowserSettings />}
               {section.special === "mcp" && <McpEditor />}
               {section.special === "cloud" && <CloudEditor />}
               {section.special === "hardware" && (

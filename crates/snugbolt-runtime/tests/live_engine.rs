@@ -172,7 +172,9 @@ fn real_model_tool_report() {
             let text_calls = if reply.tool_calls.is_empty() { snugbolt_core::tools::parse_text_tool_calls(&reply.content).0 } else { vec![] };
             let first = reply.tool_calls.first().map(|c| (c.name.as_str(), &c.args)).or_else(|| text_calls.first().map(|(n, a)| (n.as_str(), a)));
             let res = judge(case, first, ms);
-            if res.ok { correct += 1; } if res.valid { valid += 1; } if first.is_some() { calls += 1; }
+            correct += usize::from(res.ok);
+            valid += usize::from(res.valid);
+            calls += usize::from(first.is_some());
             eprintln!("  case {:?}: ok={} got={:?} {}ms", case.prompt, res.ok, res.got, ms);
         } else { eprintln!("  case {:?}: ERROR {:?}", case.prompt, r.err()); }
     }

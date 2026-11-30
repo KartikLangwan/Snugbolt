@@ -5,7 +5,7 @@ import { ResourceNotice } from "../components/ResourceNotice";
 import { useSystemUsage } from "../lib/useUsage";
 import { setPref } from "../lib/modelPrefs";
 import { InstallInline } from "../components/EngineInstall";
-import { ModelPicker } from "../components/ModelPicker";
+import { ModelPicker, prettyModel } from "../components/ModelPicker";
 import { PosturePicker } from "../components/PosturePicker";
 import { TodoStrip } from "../components/TodoStrip";
 import { Resizer } from "../components/Resizer";
@@ -16,7 +16,7 @@ import { ToolCardView } from "../components/ToolCardView";
 import { MAX_IMAGES, downscale, imageMarkers, withImages } from "../lib/images";
 import { MAX_FILES, MAX_TOTAL_CHARS, attachmentBlocks, attachmentTokens, totalChars, withAttachments, type Attachment } from "../lib/attachments";
 import { buildInstructions, parsePersonas } from "../lib/instructions";
-import { backend, inTauri } from "../lib/backend";
+import { inWeb, backend, inTauri } from "../lib/backend";
 import { chatToMarkdown, safeFileName } from "../lib/exportChat";
 import { cleanError, toast } from "../lib/toast";
 import { Icon } from "../lib/icons";
@@ -66,7 +66,7 @@ export function ChatScreen(p: Props) {
   const idRef = useRef<number | null>(p.chatId);
   const runRef = useRef(0); // identifies the current answer; events from older answers are ignored
   const busyRef = useRef(false);
-  const [panelTab, setPanelTab] = useState<PanelTab>("files");
+  const [panelTab, setPanelTab] = useState<PanelTab>(p.mode === "code" ? "files" : "browser");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [pictures, setPictures] = useState<{ name: string; url: string }[]>([]);
   const picCount = useRef(0);
@@ -133,6 +133,9 @@ export function ChatScreen(p: Props) {
     setPref(loadedModel.id, { ctx: undefined });
     p.onLoad(loadedModel);
   }, [loadedModel, p]);
+  // The helper model: chosen in Settings, switched on here (composer menu or /agents). Only used when it is another model than the main one.
+  const helperM = !inWeb && s.helperModel ? p.models.find((m) => m.path === s.helperModel) : undefined;
+  const helperPath = helperM && s.helperOn && helperM.id !== p.engine.model ? helperM.path : undefined;
   const lastStats = useMemo(() => { const last = [...items].reverse().find((i) => i.kind === "ai"); return last?.kind === "ai" ? last.stats : undefined; }, [items]);
 
   const visionOk = !!p.models.find((m) => m.id === p.engine.model)?.vision;
@@ -241,7 +244,7 @@ export function ChatScreen(p: Props) {
       if (isTesting()) await stopQuickTest(); // the user's message always wins over the background tool check
       p.onBusy(cid);
       await backend.chatSend(
-        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: cloudSel ? Number(s.temperature) || 0.7 : effective(p.engine.model).temp, web: s.webSearch, searchEngine: String(s.searchEngine), regenerate, editFrom: opts.edit?.from, maxSteps: isCode ? Number(s.maxSteps) || 20 : undefined, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, think: (["auto", "on", "off"].includes(s.thinking) ? s.thinking : "auto") as "auto" | "on" | "off", interpreter: !!s.interpreter, maxRetries: Math.max(0, Math.min(10, Number(s.maxRetries) || 0)), cloud: cloudSel ? { provider: cloudSel.info.provider.id, model: cloudSel.model } : undefined, customInstructions: buildInstructions({ customInstructions: String(s.customInstructions || ""), personas: String(s.personas || ""), activePersona: String(s.activePersona || ""), memoryOn: !!s.memoryOn, memory: String(s.memory || "[]") }) },
+        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: cloudSel ? Number(s.temperature) || 0.7 : effective(p.engine.model).temp, web: s.webSearch, searchEngine: String(s.searchEngine), regenerate, editFrom: opts.edit?.from, maxSteps: isCode ? Number(s.maxSteps) || 20 : undefined, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, think: (["auto", "on", "off"].includes(s.thinking) ? s.thinking : "auto") as "auto" | "on" | "off", interpreter: !!s.interpreter, browser: !!s.aiBrowser && !inWeb, helperModel: helperPath, browserWindow: !!s.browserWindow, maxRetries: Math.max(0, Math.min(10, Number(s.maxRetries) || 0)), cloud: cloudSel ? { provider: cloudSel.info.provider.id, model: cloudSel.model } : undefined, customInstructions: buildInstructions({ customInstructions: String(s.customInstructions || ""), personas: String(s.personas || ""), activePersona: String(s.activePersona || ""), memoryOn: !!s.memoryOn, memory: String(s.memory || "[]") }) },
         (ev) => live(() => {
           if (ev.type === "tool" && ev.card.status === "pending_approval" && !activeRef.current) toast.info(t("chat.approvalWaiting"));
           setItems((x) => applyEvent(x, ev, cloudSel ? `${cloudSel.info.lan ? "lan" : "cloud"}:${cloudSel.info.provider.name}` : "local"));
@@ -254,7 +257,7 @@ export function ChatScreen(p: Props) {
       await p.onChanged();
       await p.refreshEngine(); // the engine may have stopped; keep the model indicator honest
     }
-  }, [input, items, attachments, pictures, cloudSel, s.cloudWarn, s.cloudWarned, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, s.thinking, s.interpreter, s.maxRetries, s.customInstructions, s.personas, s.activePersona, s.memoryOn, s.memory, posture, isCode, p, t]);
+  }, [input, items, attachments, pictures, cloudSel, s.cloudWarn, s.cloudWarned, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, s.thinking, s.interpreter, s.aiBrowser, s.browserWindow, helperPath, s.maxRetries, s.customInstructions, s.personas, s.activePersona, s.memoryOn, s.memory, posture, isCode, p, t]);
 
   const agentRuns = useMemo<AgentRun[]>(() => items.flatMap((i) => (i.kind === "tool" && i.card.name === "run_command" && (i.card.status === "done" || i.card.status === "error") ? [{ id: i.card.id, command: i.card.args.command ?? "", output: i.card.output ?? "", ok: i.card.status === "done" }] : [])), [items]);
 
@@ -287,6 +290,8 @@ export function ChatScreen(p: Props) {
     if (id === "plan" || id === "ask" || id === "accept_edits" || id === "full") setSetting("posture", id);
     else if (id === "clear") p.onNewChat();
     else if (id === "terminal") { setSetting("rightPanel", true); setPanelTab("terminal"); }
+    else if (id === "agents") { if (helperM) { setSetting("helperOn", !s.helperOn); toast.info(t(s.helperOn ? "agents.off" : "agents.on")); } else toast.info(t("agents.choose")); }
+    else if (id === "browser") { if (!inWeb) { setSetting("aiBrowser", !s.aiBrowser); } }
   }, [p]);
 
   const personas = useMemo(() => parsePersonas(String(s.personas || "")), [s.personas]);
@@ -305,6 +310,14 @@ export function ChatScreen(p: Props) {
   const changes = useMemo(() => changesFromItems(items), [items]);
   const noFolder = isCode && p.workspaces.length === 0;
   const empty = items.length === 0;
+  // The side panel: Code mode (files, changes, terminal, browser) or, in Chat, just the browser when the AI browser is on.
+  // When the AI starts using the browser, show it: the panel opens on the Browser tab.
+  const lastBrowserCard = useRef("");
+  useEffect(() => {
+    const c = [...items].reverse().find((i) => i.kind === "tool" && i.card.name.startsWith("browser_") && i.card.status === "running");
+    if (c && c.kind === "tool" && c.card.id !== lastBrowserCard.current && p.active) { lastBrowserCard.current = c.card.id; setSetting("rightPanel", true); setPanelTab("browser"); }
+  }, [items, p.active]);
+  const panelOn = s.rightPanel && (isCode || (s.aiBrowser && !inWeb));
   // The local setup card is for people who have no way to answer yet: not when a cloud / network model is chosen.
   const needsSetup = !cloudSel && (!p.engine.installed || p.models.length === 0);
 
@@ -316,6 +329,8 @@ export function ChatScreen(p: Props) {
       placeholder={isCode ? t("chat.placeholderCode") : t("chat.placeholder")}
       webOn={s.webSearch} onToggleWeb={() => setSetting("webSearch", !s.webSearch)}
       interpreterOn={!!s.interpreter} onToggleInterpreter={() => setSetting("interpreter", !s.interpreter)}
+      helper={helperM ? { on: !!s.helperOn, name: prettyModel(helperM.id), onToggle: () => setSetting("helperOn", !s.helperOn) } : undefined}
+      browser={inWeb ? undefined : { on: !!s.aiBrowser, onToggle: () => setSetting("aiBrowser", !s.aiBrowser) }}
       thinking={String(s.thinking)} onThinking={(m) => setSetting("thinking", m)}
       personas={personas} activePersona={String(s.activePersona || "")} onPersona={(id) => setSetting("activePersona", id)}
       attachments={attachments} pictures={pictures} onPictures={(f) => void addPictures(f)} onRemovePicture={(i) => { setPictures((a) => a.filter((_, j) => j !== i)); picCount.current = Math.max(0, picCount.current - 1); }} onAttach={() => void attach()} onRemoveAttachment={(i) => setAttachments((a) => a.filter((_, j) => j !== i))}
@@ -324,7 +339,7 @@ export function ChatScreen(p: Props) {
       disabledReason={p.loadingId !== null ? t("picker.loading") : noFolder ? t("code.needFolder") : toolTest ? t("tooltest.running", { done: toolTest.done, total: toolTest.total }) : undefined}
       sendDisabled={p.loadingId !== null}
       focusTick={focusTick}
-      onSlash={isCode ? slash : undefined}
+      onSlash={slash} slashCode={isCode}
       ctx={ctxWindow > 0 ? { used: ctxUsed, total: ctxWindow, exact: ctxExact > 0, last: lastStats, modelBytes: cloudSel ? undefined : loadedModel?.size_bytes, freeMb: usage?.ram_free_mb, onSet: cloudSel || !loadedModel ? undefined : setCtx } : undefined}
       fileSearch={isCode && p.workspaces.length ? (q) => backend.workspaceFiles(q) : undefined}
     />
@@ -344,7 +359,7 @@ export function ChatScreen(p: Props) {
                   <button className="chip-x" aria-label={t("code.removeFolder")} title={t("code.removeFolder")} onClick={() => p.onRemoveFolder(w)}><Icon name="x" size={12} /></button></span>
               ))}
               {isCode && <button className="chip" onClick={p.onAddFolder}><Icon name="plus" size={14} /><span className="chip-t">{t("code.addFolder")}</span></button>}
-              {isCode && <button className="icon-btn" aria-label={s.rightPanel ? t("code.hidePanel") : t("code.showPanel")} title={s.rightPanel ? t("code.hidePanel") : t("code.showPanel")} onClick={() => setSetting("rightPanel", !s.rightPanel)}><Icon name="panelRight" /></button>}
+              {(isCode || (s.aiBrowser && !inWeb)) && <button className="icon-btn" data-testid="panel-toggle" aria-label={s.rightPanel ? t("code.hidePanel") : t("code.showPanel")} title={s.rightPanel ? t("code.hidePanel") : t("code.showPanel")} onClick={() => setSetting("rightPanel", !s.rightPanel)}><Icon name="panelRight" /></button>}
             </>
           );
           return <div className={"main-top" + (busy ? " busy" : "")}><div className="mt-title" title={p.title}>{empty ? "" : p.title}</div><div className="mt-right">{right}</div></div>;
@@ -404,8 +419,8 @@ export function ChatScreen(p: Props) {
           </>
         )}
       </div>
-      {isCode && s.rightPanel && <Resizer setting="panelWidth" side="right" min={240} max={720} fallback={340} label={t("nav.resize")} />}
-      {isCode && s.rightPanel && <div className="rp-wrap" style={{ width: Number(s.panelWidth) || 340 }}><RightPanel roots={p.workspaces} changes={changes} refreshKey={items.length} tab={panelTab} onTab={setPanelTab} agentRuns={agentRuns} cmdTimeout={Number(s.cmdTimeout) || 120} onUndoAll={() => void undoAll()} /></div>}
+      {panelOn && <Resizer setting="panelWidth" side="right" min={240} max={720} fallback={340} label={t("nav.resize")} />}
+      {panelOn && <div className="rp-wrap" style={{ width: Number(s.panelWidth) || 340 }}><RightPanel browserOnly={!isCode} roots={p.workspaces} changes={changes} refreshKey={items.length} tab={panelTab} onTab={setPanelTab} agentRuns={agentRuns} cmdTimeout={Number(s.cmdTimeout) || 120} onUndoAll={() => void undoAll()} /></div>}
     </div>
   );
 }
