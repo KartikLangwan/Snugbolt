@@ -616,4 +616,5 @@ export const hi: Record<Key, string> = {
   "plan.approve": "मंज़ूर करें और चलाएँ",
   "plan.approve.help": "Ask मोड में बदलता है (हर बदलाव आप मंज़ूर करते हैं) और योजना शुरू करता है।",
   "plan.approveMsg": "योजना मंज़ूर है। अब इसे कदम-दर-कदम पूरा करो।",
+  "models.openFolder": "मॉडल फ़ोल्डर खोलें",
 };

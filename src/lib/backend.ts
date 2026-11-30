@@ -130,6 +130,7 @@ export const backend = {
   engineUninstall: (): Promise<void> => (live ? invoke("engine_uninstall") : mock.engineUninstall()),
   /** Open a file of the project in its default app ("open") or show it in the file manager ("reveal"). */
   openPath: (path: string, how: "open" | "reveal", root?: string): Promise<void> => (live ? invoke("open_path", { root: root ?? null, path, how }) : (window as unknown as { __openFail?: string }).__openFail ? Promise.reject(new Error((window as unknown as { __openFail?: string }).__openFail)) : Promise.resolve()), // browser preview: the test hook makes it fail
+  openModelsFolder: (): Promise<void> => (live ? invoke("open_models_folder") : Promise.resolve()),
   revealModel: (path: string): Promise<void> => (live ? invoke("reveal_model", { path }) : Promise.resolve()),
 
   listModels: (): Promise<LocalModel[]> => (live ? invoke("list_models") : mock.listModels()),

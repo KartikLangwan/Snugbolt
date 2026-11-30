@@ -234,6 +234,15 @@ fn delete_model(st: tauri::State<AppState>, path: String) -> Res<()> {
     std::fs::remove_file(p).map_err(err)
 }
 
+/// Opens the folder where downloaded models are stored (created first if it does not exist yet).
+#[tauri::command(async)]
+fn open_models_folder(app: AppHandle) -> Res<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = app.state::<AppState>().models_dir();
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    app.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(|e| format!("Could not open the folder: {e}"))
+}
+
 /// "Show in folder": opens the file manager at a model file. Only files the app lists are accepted.
 #[tauri::command(async)]
 fn reveal_model(st: tauri::State<AppState>, path: String) -> Res<()> {
@@ -1273,7 +1282,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             app_info, list_chats, create_chat, rename_chat, delete_chat, pin_chat, search_chats, list_messages, clear_all_data, system_prompt, model_fit,
-            hardware_info, system_status, open_path, engine_status, engine_install, cancel_install, engine_uninstall, reveal_model,
+            hardware_info, system_status, open_path, open_models_folder, engine_status, engine_install, cancel_install, engine_uninstall, reveal_model,
             recommend_models, benchmark_model, self_test, list_models, import_model, delete_model, hf_search, hf_files, hf_token_status, hf_token_set, hf_token_clear, download_model, cancel_download, load_model, cancel_load, unload_model,
             list_workspaces, add_workspace, remove_workspace, workspace_dir,
             approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, cloud_list, cloud_save, cloud_set_key, cloud_clear_key, cloud_fetch_models, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, web_start, web_stop, web_status, storage_info, clear_cache, export_chats, import_chats, settings_read, settings_write, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update, update_install, autostart_set, launched_at_login

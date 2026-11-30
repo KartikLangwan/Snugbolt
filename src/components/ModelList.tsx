@@ -120,7 +120,7 @@ export function ModelList(p: Props) {
 
   return (
     <section data-testid="model-list">
-      <div className="sec-head"><h3>{t("models.installed")}</h3><button className="btn sm" onClick={() => void importFile()}><Icon name="plus" size={14} />{t("models.import")}</button></div>
+      <div className="sec-head"><h3>{t("models.installed")}</h3><div className="row gap"><button className="btn sm" data-testid="open-models-folder" onClick={() => void backend.openModelsFolder().catch((e) => toast.error(cleanError(e)))}><Icon name="folderOpen" size={14} />{t("models.openFolder")}</button><button className="btn sm" onClick={() => void importFile()}><Icon name="plus" size={14} />{t("models.import")}</button></div></div>
       <DownloadsNow />
       {p.models.length === 0 && <div className="empty-note">{t("models.noneInstalled")}</div>}
       {p.models.map((m) => {

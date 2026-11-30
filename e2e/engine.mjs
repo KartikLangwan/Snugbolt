@@ -35,6 +35,7 @@ ok((await p.locator(".setup").innerText()).includes("Browse models") && (await p
 await p.keyboard.press("Control+4"); await p.waitForSelector(".settings-overlay");
 await p.click(".nav-item:has-text('AI & Models')");
 ok((await p.locator("[data-testid=model-card]").count()) === 0, "no models yet");
+ok((await p.locator("[data-testid=open-models-folder]").count()) === 1, "the model list has an Open models folder button");
 await p.evaluate(() => { window.__pickGguf = "/home/me/my-own-model.gguf"; });
 await p.click("[data-testid=model-list] .btn.sm:has-text('Import')");
 await p.waitForSelector("[data-testid=model-card]");
