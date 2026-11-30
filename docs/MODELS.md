@@ -34,6 +34,31 @@ bounds; they only show the order between models. GPU speed is **not measured** (
 | Qwen3.5-0.8B | 0.53 GB | **6/6** | passed | 29.5 tok/s |
 | Huihui-Qwen3.5-4B-abliterated | 2.71 GB | **6/6** | passed | 8.1 tok/s |
 
+### MoE candidates checked on 30 Nov 2026 (second round, the owner asked for more fast MoE models)
+Same check, same engine, run while other work was using the machine (speeds are lower bounds).
+
+| Model | Total / active | File | Tool check | Real file task | Result |
+|---|---|---|---|---|---|
+| Ling-mini 2.0 (inclusionAI) | 16B / 1.4B | 9.94 GB (Q4_K_M) | 6/6 | **failed** (read wrong paths, then looped) | not added |
+| LFM2.5 24B-A2B (Liquid AI) | 24B / 2B | 10.95 GB (UD-Q3_K_XL) | **4/6** (skipped the calculator and the code runner) | passed | not added (below the bar) |
+| ERNIE 4.5 21B-A3B Thinking (Baidu) | 21B / 3B | 12.54 GB (Q4_K_S) | **0/6** (the engine could not parse its tool calls) | failed | not added |
+| SmallThinker 21B-A3B (QAT) | 21B / 3B | 12.33 GB (Q4_K_S) | 6/6 | **failed** (read files, answered wrongly) | not added |
+| Nemotron 3.5 Bolt E4B (NVIDIA) | dense, 4B effective | 5.06 GB (UD-Q4_K_XL) | 6/6 | **failed** (stopped after two searches) | not added |
+
+None of the new candidates passed both parts, so the catalog keeps its checked MoE models: Granite 4.0 H-Tiny (6/6 and the file
+task, the fastest), gpt-oss 20B (5/6) and, for 24 to 32 GB PCs, Qwen3 30B-A3B, Nemotron 3 Nano 30B-A3B and Qwen3.6 35B-A3B.
+Note: on the CPU llama.cpp copies the weights into its own memory (the 12 GB models used about 13.5 GB), so a 12 GB model needs a
+PC with clearly more than 16 GB of RAM.
+
+Also looked at and left out without a download: Qwen3.8 Flash Next (177B total, far too big for a PC), "Lythri 4B-A2B" (a
+companion fine-tune of Gemma 4 E2B, not MoE), Nemotron 3.5 Lightning 30B-A3B and Ornith 1.5 35B-A3B (19 GB and more: they do not
+fit this test PC's 15 GB of RAM, so they could not be checked).
+
+The recommender now **prefers MoE models**: on a PC without a suitable graphics card the light slot takes the fastest model
+(estimated words per second) instead of the smallest file, and in the middle slot an MoE model wins over a dense one of similar
+rank. On a 16 GB PC without a GPU the top three are Qwen3.5 2B, Granite 4.0 H-Tiny (MoE, about 4 times faster than the dense 4B)
+and Qwen3.5 4B.
+
 **Failed and removed from the catalog** (they would have given the owner broken tool calls): LFM2.5 8B-A1B (2/6, calls a tool in only 1 of 6
 cases), SmolLM3 3B (1/6), Granite 4.2 3B (4/6), Jan-v1 4B (4/6).
 **Not run on this PC** (files of 17 to 25 GB do not fit its 15 GB RAM / disk): Qwen3 30B-A3B, Nemotron 3 Nano

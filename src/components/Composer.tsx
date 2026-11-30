@@ -200,6 +200,7 @@ export function Composer(p: Props) {
       if (!full && (e.key === "Enter" || e.key === "Tab")) { e.preventDefault(); accept(sug.index); return; }
       if (e.key === "Escape") { e.preventDefault(); closeSug(); return; }
     }
+    if (e.key === "Escape" && p.busy) { e.preventDefault(); p.onStop(); return; } // Esc stops the answer, like Claude Code
     if (e.key !== "Enter") return;
     const send = s.enterSends ? !e.shiftKey : e.ctrlKey || e.metaKey;
     if (send) { e.preventDefault(); if (!p.busy && !p.sendDisabled) p.onSend(); }
@@ -274,7 +275,7 @@ export function Composer(p: Props) {
           <div className="cr-right">
             {p.right}
             {p.busy ? (
-              <button className="send stop" onClick={p.onStop} aria-label={t("chat.stop")} title={t("chat.stop")}><Icon name="stop" size={15} strokeWidth={0} /></button>
+              <button className="send stop" onClick={p.onStop} aria-label={t("chat.stop")} title={t("chat.stop") + " (Esc)"}><Icon name="stop" size={15} strokeWidth={0} /></button>
             ) : (
               <button className="send" onClick={p.onSend} disabled={(!p.value.trim() && p.attachments.length === 0 && p.pictures.length === 0) || p.sendDisabled} aria-label={t("chat.send")} title={t("chat.send")}><Icon name="arrowUp" size={18} strokeWidth={2.6} /></button>
             )}
