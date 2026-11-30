@@ -81,7 +81,7 @@ export function DownloadsNow() {
   );
 }
 
-function ModelCapsFor({ id, vision }: { id: string; vision?: boolean }) { const tools = useToolsOk(id); return <ModelCaps tools={tools} vision={vision} />; }
+function ModelCapsFor({ id, vision, tpl }: { id: string; vision?: boolean; tpl?: boolean | null }) { const tools = useToolsOk(id, tpl); return <ModelCaps tools={tools} vision={vision} />; }
 
 /** Every model on this PC (downloaded and imported): load, unload, speed test, settings, show in folder, delete. */
 export function ModelList(p: Props) {
@@ -128,7 +128,7 @@ export function ModelList(p: Props) {
         return (
           <div key={m.path} className="card model-card" data-testid="model-card">
             <div className="row model-row">
-              <div className="mi-main"><div className="mi-title" title={m.path}>{prettyModel(m.id)}{isUncensored(m.id) && <span className="pill unc tiny">{t("model.uncensored")}</span>}<ModelCapsFor id={m.id} vision={m.vision} /><ToolBadge id={m.id} /></div><div className="muted">{fmtBytes(m.size_bytes)} · {m.external ? t("models.imported") : t("models.downloaded")} · <span className="mono">{m.id}</span></div></div>
+              <div className="mi-main"><div className="mi-title" title={m.path}>{prettyModel(m.id)}{isUncensored(m.id) && <span className="pill unc tiny">{t("model.uncensored")}</span>}<ModelCapsFor id={m.id} vision={m.vision} tpl={m.tools} /><ToolBadge id={m.id} /></div><div className="muted">{fmtBytes(m.size_bytes)} · {m.external ? t("models.imported") : t("models.downloaded")} · <span className="mono">{m.id}</span></div></div>
               <div className="row gap">
                 {active ? <button className="btn sm" onClick={() => void p.onUnload()}>{t("models.unload")}</button>
                   : <button className="btn-primary sm" disabled={!p.engine.installed || p.loadingId !== null} onClick={() => p.onLoad(m)}>{p.loadingId === m.id ? t("picker.loading") : t("models.load")}</button>}

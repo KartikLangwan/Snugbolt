@@ -670,3 +670,4 @@ body.resizing { cursor: col-resize; user-select: none; }
 .fa-err { flex-basis: 100%; margin: 4px 0 6px; }
 .tc-files { display: flex; align-items: center; gap: 8px; padding: 2px 10px 6px; }
 .settings-pane h3.sub { font-size: 14px; opacity: 0.85; }
+.plan-approve { display: flex; align-items: center; gap: 12px; margin: 8px 0; flex-wrap: wrap; }

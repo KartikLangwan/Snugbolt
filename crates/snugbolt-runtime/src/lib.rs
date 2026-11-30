@@ -9,6 +9,7 @@ pub mod secrets;
 pub mod engine;
 pub mod hardware;
 pub mod git;
+pub mod gguf;
 pub mod hf;
 pub mod install;
 pub mod llm;

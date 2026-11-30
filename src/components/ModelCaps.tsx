@@ -4,10 +4,11 @@ import { useSettings } from "../lib/settings";
 import { grade, scoreFor } from "../lib/toolTest";
 
 /** True when the quick tool check showed this model can really call tools (re-renders when a check finishes). */
-export function useToolsOk(id: string): boolean {
+export function useToolsOk(id: string, template?: boolean | null): boolean {
   useSettings();
   const sc = scoreFor(id);
-  return !!sc && grade(sc) !== "none";
+  if (sc) return grade(sc) !== "none"; // a real check beats the file header
+  return !!template;
 }
 
 /** Small capability icons next to a model name (like Jan.ai): can call tools, sees pictures, MoE, efficient architecture. */

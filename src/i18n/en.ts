@@ -611,6 +611,9 @@ export const en = {
   "file.retry": "Retry",
   "settings.sec.engine": "Engine",
   "settings.sec.get": "Get models",
+  "plan.approve": "Approve and run",
+  "plan.approve.help": "Switches to Ask mode (you approve each change) and starts the plan.",
+  "plan.approveMsg": "The plan is approved. Carry it out now, step by step.",
 } as const;
 
 export type Key = keyof typeof en;

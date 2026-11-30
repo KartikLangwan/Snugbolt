@@ -287,6 +287,15 @@ pub fn has_open_todos(items: &str) -> bool {
     items.lines().any(|l| { let l = l.trim_start().trim_start_matches(['-', '*']).trim_start(); l.starts_with("[ ]") || l.starts_with("[~]") })
 }
 
+/// The command that checks a project (tests), found from its files. None when nothing is recognised.
+pub fn detect_check_command(root: &std::path::Path) -> Option<&'static str> {
+    if root.join("Cargo.toml").is_file() { return Some("cargo test"); }
+    if std::fs::read_to_string(root.join("package.json")).map(|t| t.contains("\"test\"")).unwrap_or(false) { return Some("npm test"); }
+    if root.join("pyproject.toml").is_file() || root.join("pytest.ini").is_file() || root.join("setup.py").is_file() { return Some("pytest"); }
+    if root.join("go.mod").is_file() { return Some("go test ./..."); }
+    None
+}
+
 fn is_transient(e: &str) -> bool {
     let l = e.to_lowercase();
     ["stalled", "ended unexpectedly", "timed out", "timeout", "connection", "reset"].iter().any(|k| l.contains(k))
@@ -350,6 +359,10 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
     };
     let mut steps = 0usize;
     let mut open_todos = false;
+    // Self-check: after changing files the agent is asked once to run the project's tests before it finishes.
+    let mut edited = false;
+    let mut verify_asked = false;
+    let check_cmd = if mode == Mode::Code { ws.roots().first().and_then(|r| detect_check_command(r)) } else { None };
     let max_rec = flags.recoveries;
     // One step back: tell the user, count it, and stop when the budget is used up.
     macro_rules! recover {
@@ -409,6 +422,9 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
                 Some(("repeating itself", "You were repeating yourself. Stop, and give a short different answer, or call the next tool.".into()))
             } else if mode == Mode::Code && announces_action(&reply.content) {
                 Some(("said it would act but did not", "You said what you would do but did not do it. Do it now: call the tool.".into()))
+            } else if mode == Mode::Code && edited && !verify_asked && check_cmd.is_some() {
+                verify_asked = true;
+                Some(("checking the changes", format!("You changed files but did not check them. Run `{}` and fix any failure before you finish.", check_cmd.unwrap())))
             } else if mode == Mode::Code && open_todos {
                 Some(("task list not finished", "Your task list still has open items. Continue with the next one (call a tool), or mark it done and answer.".into()))
             } else { None };
@@ -464,6 +480,8 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
                     }
                     Ok(call) => {
                         invalid_streak = 0;
+                        if call.name == "edit_file" || call.name == "write_file" { edited = true; }
+                        if call.name == "run_command" { edited = false; }
                         if call.name == "todo" { open_todos = call.args.first().map(|a| has_open_todos(a)).unwrap_or(false); }
                         let key = format!("{}:{:?}", call.name, call.args);
                         let n = seen.entry(key).or_insert(0);
@@ -715,6 +733,27 @@ mod tests {
         assert!(announces_action("Let me read the file:") && announces_action("I'll open src/main.rs now."));
         assert!(!announces_action("Done. The tests pass.") && !announces_action("Should I open it?"));
         assert!(has_open_todos("[x] a\n[~] b") && has_open_todos("- [ ] c") && !has_open_todos("[x] a\n[x] b"));
+    }
+
+    #[test]
+    fn after_edits_the_agent_is_asked_once_to_run_the_tests() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("Cargo.toml"), "[package]").unwrap();
+        fs::write(d.path().join("a.txt"), "one\ntwo\n").unwrap();
+        assert_eq!(detect_check_command(d.path()), Some("cargo test"));
+        let ws = Workspace::new(vec![d.path().to_path_buf()]);
+        let mut host = TestHost::new(true);
+        let mut m = vec![ChatMsg { role: "user".into(), content: "fix".into(), tool_calls: vec![], tool_call_id: None, images: vec![] }];
+        let mut llm = Script(VecDeque::from(vec![call("1", "edit_file", json!({"path": "a.txt", "old": "one", "new": "1"})), say("Fixed it."), call("2", "run_command", json!({"command": "cargo test"})), say("Tests pass.")]), 0);
+        let o = run_agent_with(&mut llm, &mut host, &ws, Mode::Code, Posture::Full, 8, ToolFlags::default(), &mut m).unwrap();
+        assert_eq!(o.final_text, "Tests pass.");
+        assert_eq!(host.ran, vec!["cargo test".to_string()], "it ran the project's tests");
+        assert!(m.iter().any(|x| x.role == "user" && x.content.contains("cargo test")));
+        // Asked only once: a second "Fixed" reply is accepted.
+        let mut m2 = vec![ChatMsg { role: "user".into(), content: "fix".into(), tool_calls: vec![], tool_call_id: None, images: vec![] }];
+        let mut llm2 = Script(VecDeque::from(vec![call("1", "edit_file", json!({"path": "a.txt", "old": "1", "new": "uno"})), say("Done."), say("Really done.")]), 0);
+        let o2 = run_agent_with(&mut llm2, &mut TestHost::new(true), &ws, Mode::Code, Posture::Full, 8, ToolFlags::default(), &mut m2).unwrap();
+        assert_eq!(o2.final_text, "Really done.");
     }
 
     #[test]

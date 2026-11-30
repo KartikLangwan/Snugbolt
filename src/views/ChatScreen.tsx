@@ -292,6 +292,9 @@ export function ChatScreen(p: Props) {
     void send({ edit: { from: it.id, text: [[newBody.trim(), blocks].filter(Boolean).join("\n\n"), pics].filter(Boolean).join("\n") } });
   }, [send]);
 
+  // Plan mode: after the model has written its plan, one click approves it and lets the agent carry it out.
+  const [approving, setApproving] = useState(false);
+  useEffect(() => { if (approving && posture !== "plan") { setApproving(false); void send({ text: t("plan.approveMsg") }); } }, [approving, posture, send, t]);
   const lastAiIdx = useMemo(() => items.map((i) => i.kind === "ai").lastIndexOf(true), [items]);
   const changes = useMemo(() => changesFromItems(items), [items]);
   const noFolder = isCode && p.workspaces.length === 0;
@@ -385,6 +388,7 @@ export function ChatScreen(p: Props) {
                     case "error": return <ErrorRow key={it.key} text={it.text} />;
                   }
                 })}
+                {isCode && posture === "plan" && !busy && items[items.length - 1]?.kind === "ai" && <div className="plan-approve"><button className="btn-primary" data-testid="plan-approve" onClick={() => { setSetting("posture", "ask"); setApproving(true); }}><Icon name="check" size={15} />{t("plan.approve")}</button><span className="muted">{t("plan.approve.help")}</span></div>}
                 {busy && items[items.length - 1]?.kind !== "ai" && items[items.length - 1]?.kind !== "tool" && items[items.length - 1]?.kind !== "think" && <Working />}
               </div>
             </div>

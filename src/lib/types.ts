@@ -5,7 +5,7 @@ export type Posture = "plan" | "ask" | "accept_edits" | "full";
 
 export interface Hardware { cpu_name: string; cpu_threads: number; ram_mb: number; gpu_name: string | null; vram_mb: number }
 export interface EngineStatus { installed: boolean; version: string | null; running: boolean; model: string | null; loading: boolean; load_ms: number; ctx?: number; /** An install is running right now (survives the page reloading). */ installing?: boolean; /** An install was made earlier but llama-server is gone (antivirus, manual delete). */ broken?: boolean }
-export interface LocalModel { id: string; path: string; size_bytes: number; external: boolean; vision?: boolean }
+export interface LocalModel { id: string; path: string; size_bytes: number; external: boolean; vision?: boolean; /** Chat template knows tools (from the file header). */ tools?: boolean | null }
 export interface HfModel { id: string; downloads: number; likes: number; updated: string }
 export interface HfFile { name: string; size_bytes: number }
 export interface DownloadEvent { id: string; done: number; total: number; state: "running" | "done" | "error" | "cancelled"; error?: string | null; /** Bytes per second over the last seconds (added by the app, not by Rust). */ rate?: number }

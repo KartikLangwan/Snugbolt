@@ -187,7 +187,7 @@ fn engine_uninstall(st: tauri::State<AppState>) -> Res<()> {
 
 // ---------- local models ----------
 #[derive(Serialize)]
-struct LocalModel { id: String, path: String, size_bytes: u64, external: bool, vision: bool }
+struct LocalModel { id: String, path: String, size_bytes: u64, external: bool, vision: bool, /** The model's chat template knows tools (read from its file header); None when unreadable. */ tools: Option<bool> }
 
 #[tauri::command(async)]
 fn list_models(st: tauri::State<AppState>) -> Vec<LocalModel> {
@@ -198,14 +198,14 @@ fn list_models(st: tauri::State<AppState>) -> Vec<LocalModel> {
             let fname = e.file_name().to_string_lossy().into_owned();
             if fname.to_lowercase().ends_with(".mmproj.gguf") { continue; } // vision projector, shown with its model
             if p.extension().map(|x| x.eq_ignore_ascii_case("gguf")).unwrap_or(false) {
-                out.push(LocalModel { id: fname, path: p.display().to_string(), size_bytes: std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0), external: false, vision: snugbolt_runtime::engine::mmproj_for(&p).is_some() });
+                out.push(LocalModel { id: fname, path: p.display().to_string(), size_bytes: std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0), external: false, vision: snugbolt_runtime::engine::mmproj_for(&p).is_some(), tools: snugbolt_runtime::gguf::read_meta(&p).map(|m| m.tools) });
             }
         }
     }
     for p in st.external_models() {
         let pb = PathBuf::from(&p);
         if pb.exists() {
-            out.push(LocalModel { id: pb.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(p.clone()), size_bytes: pb.metadata().map(|m| m.len()).unwrap_or(0), vision: snugbolt_runtime::engine::mmproj_for(&pb).is_some(), path: p, external: true });
+            out.push(LocalModel { id: pb.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(p.clone()), size_bytes: pb.metadata().map(|m| m.len()).unwrap_or(0), vision: snugbolt_runtime::engine::mmproj_for(&pb).is_some(), tools: snugbolt_runtime::gguf::read_meta(&pb).map(|m| m.tools), path: p, external: true });
         }
     }
     out.sort_by_key(|a| a.id.to_lowercase());
