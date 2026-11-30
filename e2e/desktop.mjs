@@ -18,7 +18,11 @@ const waitGone = async (s, ms = 30000) => { await b.waitUntil(async () => !(awai
 const idle = (ms = 240000) => b.waitUntil(async () => (await exists(".composer .send")) && !(await exists(".composer .send.stop")), { timeout: ms, interval: 500 });
 const send = async (text) => { const ta = await $("textarea"); await ta.setValue(text); await b.keys("Enter"); };
 const lastAi = async () => { const els = await b.$$(".msg-ai .md"); return els.length ? await els[els.length - 1].getText() : ""; };
-const pickModel = async (label) => { await (await $(".model-chip")).click(); await (await $(`//button[contains(@class,'menu-item')][.//*[contains(text(),'${label}')]]`)).click(); await waitFor(".model-chip .dot.on", 180000); };
+const pickModel = async (label) => {
+  await (await $(".model-chip")).click(); await (await $(`//button[contains(@class,'menu-item')][.//*[contains(text(),'${label}')]]`)).click();
+  // done when the chip names the new model and nothing is loading any more
+  await b.waitUntil(async () => { const t = await (await $(".model-chip")).getText(); return t.includes(label) && !(await exists(".model-chip .spin")) && (await exists(".model-chip .dot.on")) && !/Loading/i.test(t); }, { timeout: 240000, interval: 1000 });
+};
 const newChat = async () => { await (await $("//button[contains(.,'New chat') or contains(.,'New session')]")).click(); await waitFor(".empty-hero"); };
 const shot = (n) => b.saveScreenshot(`${process.env.SHOTS ?? "/tmp"}/desktop-${n}.png`);
 const ONLY = process.env.ONLY ? process.env.ONLY.split(",") : null;
@@ -44,6 +48,15 @@ await step("ctx", async () => {
 });
 await step("pic-blind", async () => { await newChat(); const inp = await $("[data-testid=pic-input]"); await b.execute((el) => { el.hidden = false; el.style.display = "block"; }, inp); await inp.setValue(`${L}/assets/red.png`); await b.execute((el) => { el.hidden = true; el.style.display = ""; }, inp); await waitFor(".pic-thumb img", 15000); ok(true, "a picture attaches in the desktop app (the old blob: bug is gone)"); await send("What colour is this picture?"); await waitFor(".err-row", 20000); ok((await (await $(".err-row")).getText()).includes("cannot see pictures"), "a text-only model says clearly that it cannot see pictures"); });
 await step("pic-vision", async () => { await pickModel("2B"); await newChat(); const inp = await $("[data-testid=pic-input]"); await b.execute((el) => { el.hidden = false; el.style.display = "block"; }, inp); await inp.setValue(`${L}/assets/red.png`); await b.execute((el) => { el.hidden = true; el.style.display = ""; }, inp); await waitFor(".pic-thumb img", 15000); await send("What colour is this picture? Answer with one word."); await idle(); await shot("vision"); if (await exists(".err-row")) console.log("ERR ROW:", await (await $(".err-row")).getText()); console.log("THREAD:", (await (await $(".thread")).getText()).slice(0, 400)); const a = (await lastAi()).toLowerCase(); ok(a.includes("red"), "the vision model sees the real picture: " + a.slice(0, 60)); });
+await step("queued", async () => {
+  // Pick another model and send at once, while it is still loading: the message must wait, then go out.
+  await newChat(); await (await $(".model-chip")).click(); await (await $(`//button[contains(@class,'menu-item')][.//*[contains(text(),'0.8B')]]`)).click();
+  await send("Reply with exactly the word: apple");
+  const hint = await (await $(".cf-hint")).getText();
+  ok(/when the model is ready/i.test(hint), "a message sent during loading waits: " + hint);
+  await b.waitUntil(async () => (await count(".msg-user")) > 0, { timeout: 240000, interval: 1000 }); await idle();
+  ok((await lastAi()).toLowerCase().includes("apple"), "and goes out by itself once the model is ready: " + (await lastAi()).slice(0, 60));
+});
 await step("docs", async () => {
   const pdf = await b.executeAsync((p, done) => window.__TAURI_INTERNALS__.invoke("read_attachment", { path: p }).then((r) => done(r.text)).catch((e) => done("ERR " + e)), `${L}/assets/kettle.pdf`);
   ok(String(pdf).includes("27 months"), "a real PDF is read: " + String(pdf).slice(0, 60));

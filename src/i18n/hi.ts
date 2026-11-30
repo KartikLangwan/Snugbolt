@@ -53,6 +53,7 @@ export const hi: Record<Key, string> = {
   "setup.done": "हो गया",
   "picker.noModel": "मॉडल चुनें",
   "picker.loading": "मॉडल लोड हो रहा है...",
+  "chat.queued": "मॉडल तैयार होते ही भेजा जाएगा",
   "picker.loaded": "{ms} ms में लोड हुआ",
   "picker.manage": "मॉडल मैनेज करें",
   "picker.unload": "मॉडल हटाएँ",

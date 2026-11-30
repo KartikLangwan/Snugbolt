@@ -192,6 +192,8 @@ export function ChatScreen(p: Props) {
     return () => { dead = true; un?.(); };
   }, [addPaths, p.active]);
 
+  // A message sent while the model is still loading waits and goes out once the model is ready.
+  const [queued, setQueued] = useState(false);
   const exportChat = useCallback(async () => {
     try {
       if (await backend.saveText(safeFileName(p.title), chatToMarkdown(p.title, items))) toast.ok(t("chat.exported"));
@@ -260,6 +262,12 @@ export function ChatScreen(p: Props) {
       await p.refreshEngine(); // the engine may have stopped; keep the model indicator honest
     }
   }, [input, items, attachments, pictures, cloudSel, s.cloudWarn, s.cloudWarned, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, s.thinking, s.interpreter, s.aiBrowser, s.browserWindow, helperPath, s.maxRetries, s.customInstructions, s.personas, s.activePersona, s.memoryOn, s.memory, posture, isCode, p, t]);
+  useEffect(() => {
+    if (!queued || p.loadingId !== null) return;
+    setQueued(false);
+    // Load failed: keep the text in the box so nothing is lost.
+    if (p.engine.running || cloudSel) void send();
+  }, [queued, p.loadingId, p.engine.running, cloudSel, send]);
 
   const agentRuns = useMemo<AgentRun[]>(() => items.flatMap((i) => (i.kind === "tool" && i.card.name === "run_command" && (i.card.status === "done" || i.card.status === "error") ? [{ id: i.card.id, command: i.card.args.command ?? "", output: i.card.output ?? "", ok: i.card.status === "done" }] : [])), [items]);
 
@@ -342,7 +350,7 @@ export function ChatScreen(p: Props) {
     <>
     {!cloudSel && <ResourceNotice usage={usage} thermal={thermal} model={loadedModel} ctx={p.engine.ctx || effective(p.engine.model).ctx} isCode={isCode} onSetCtx={setCtx} onManage={p.onManage} />}
     <Composer
-      value={input} onChange={setInput} onSend={() => void send()} onStop={() => void backend.cancelChat()} busy={busy}
+      value={input} onChange={setInput} onSend={() => { if (p.loadingId !== null) setQueued(true); else void send(); }} onStop={() => void backend.cancelChat()} busy={busy}
       placeholder={isCode ? t("chat.placeholderCode") : t("chat.placeholder")}
       webOn={s.webSearch} onToggleWeb={() => setSetting("webSearch", !s.webSearch)}
       interpreterOn={!!s.interpreter} onToggleInterpreter={() => setSetting("interpreter", !s.interpreter)}
@@ -353,8 +361,8 @@ export function ChatScreen(p: Props) {
       attachments={attachments} pictures={pictures} onPictures={(f) => void addPictures(f)} onRemovePicture={(i) => { setPictures((a) => a.filter((_, j) => j !== i)); picCount.current = Math.max(0, picCount.current - 1); }} onAttach={() => void attach()} onRemoveAttachment={(i) => setAttachments((a) => a.filter((_, j) => j !== i))}
       left={isCode ? <PosturePicker value={posture} onChange={(v) => setSetting("posture", v)} /> : undefined}
       right={<ModelPicker onCancelLoad={p.onCancelLoad} engine={p.engine} models={p.models} hw={p.hw} loadingId={p.loadingId} onLoad={(m) => { setSetting("activeCloud", ""); if (!(p.engine.running && p.engine.model === m.id)) p.onLoad(m); }} onUnload={p.onUnload} onManage={p.onManage} cloud={providers ?? []} activeCloud={cloudSel ? String(s.activeCloud) : ""} onPickCloud={(pr, m) => { setSetting("activeCloud", `${pr}|${m}`); }} />}
-      disabledReason={p.loadingId !== null ? t("picker.loading") : noFolder ? t("code.needFolder") : toolTest ? t("tooltest.running", { done: toolTest.done, total: toolTest.total }) : undefined}
-      sendDisabled={p.loadingId !== null}
+      disabledReason={queued ? t("chat.queued") : p.loadingId !== null ? t("picker.loading") : noFolder ? t("code.needFolder") : toolTest ? t("tooltest.running", { done: toolTest.done, total: toolTest.total }) : undefined}
+      sendDisabled={queued}
       focusTick={focusTick}
       onSlash={slash} slashCode={isCode}
       ctx={ctxWindow > 0 ? { used: ctxUsed, total: ctxWindow, exact: ctxExact > 0, last: lastStats, modelBytes: cloudSel ? undefined : loadedModel?.size_bytes, temp: cloudSel ? undefined : thermal ?? undefined, freeMb: usage?.ram_free_mb, onSet: cloudSel || !loadedModel ? undefined : setCtx } : undefined}

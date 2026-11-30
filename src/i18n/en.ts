@@ -51,6 +51,7 @@ export const en = {
   "setup.done": "Done",
   "picker.noModel": "Choose a model",
   "picker.loading": "Loading model...",
+  "chat.queued": "Will send when the model is ready",
   "picker.loaded": "Loaded in {ms} ms",
   "picker.manage": "Manage models",
   "picker.unload": "Unload model",
