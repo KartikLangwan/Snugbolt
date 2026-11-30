@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Composer } from "../components/Composer";
-import { AiMsg, ErrorRow, SourcesRow, ThinkBlock, UserMsg, Working } from "../components/Messages";
+import { AiMsg, ErrorRow, NoticeRow, SourcesRow, ThinkBlock, UserMsg, Working } from "../components/Messages";
+import { ResourceNotice } from "../components/ResourceNotice";
+import { useSystemUsage } from "../lib/useUsage";
+import { setPref } from "../lib/modelPrefs";
 import { InstallInline } from "../components/EngineInstall";
 import { ModelPicker } from "../components/ModelPicker";
 import { PosturePicker } from "../components/PosturePicker";
@@ -120,6 +123,10 @@ export function ChatScreen(p: Props) {
   // Exact when the engine reported it for the latest answer; otherwise a rough estimate (4 characters a token).
   const ctxExact = useMemo(() => { const last = [...items].reverse().find((i) => i.kind === "ai"); return last?.kind === "ai" && last.stats?.context && items[items.length - 1] === last ? last.stats.context : 0; }, [items]);
   const ctxUsed = useMemo(() => ctxExact || 300 + items.reduce((n, it) => n + (it.kind === "user" || it.kind === "ai" ? estimateTokens(it.text) : 0), 0), [items, ctxExact]);
+  const usage = useSystemUsage(p.active && p.engine.running && !cloudSel);
+  const loadedModel = p.models.find((x) => x.id === p.engine.model);
+  /** Restart the model with another context window size (remembered for this model); the chat stays. */
+  const setCtx = useCallback((n: number) => { if (loadedModel) { setPref(loadedModel.id, { ctx: n }); p.onLoad(loadedModel); } }, [loadedModel, p]);
   const lastStats = useMemo(() => { const last = [...items].reverse().find((i) => i.kind === "ai"); return last?.kind === "ai" ? last.stats : undefined; }, [items]);
 
   const visionOk = !!p.models.find((m) => m.id === p.engine.model)?.vision;
@@ -228,7 +235,7 @@ export function ChatScreen(p: Props) {
       if (isTesting()) await stopQuickTest(); // the user's message always wins over the background tool check
       p.onBusy(cid);
       await backend.chatSend(
-        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: cloudSel ? Number(s.temperature) || 0.7 : effective(p.engine.model).temp, web: s.webSearch, searchEngine: String(s.searchEngine), regenerate, editFrom: opts.edit?.from, maxSteps: isCode ? Number(s.maxSteps) || 20 : undefined, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, think: (["auto", "on", "off"].includes(s.thinking) ? s.thinking : "auto") as "auto" | "on" | "off", interpreter: !!s.interpreter, cloud: cloudSel ? { provider: cloudSel.info.provider.id, model: cloudSel.model } : undefined, customInstructions: buildInstructions({ customInstructions: String(s.customInstructions || ""), personas: String(s.personas || ""), activePersona: String(s.activePersona || ""), memoryOn: !!s.memoryOn, memory: String(s.memory || "[]") }) },
+        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: cloudSel ? Number(s.temperature) || 0.7 : effective(p.engine.model).temp, web: s.webSearch, searchEngine: String(s.searchEngine), regenerate, editFrom: opts.edit?.from, maxSteps: isCode ? Number(s.maxSteps) || 20 : undefined, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, think: (["auto", "on", "off"].includes(s.thinking) ? s.thinking : "auto") as "auto" | "on" | "off", interpreter: !!s.interpreter, maxRetries: Math.max(0, Math.min(10, Number(s.maxRetries) || 0)), cloud: cloudSel ? { provider: cloudSel.info.provider.id, model: cloudSel.model } : undefined, customInstructions: buildInstructions({ customInstructions: String(s.customInstructions || ""), personas: String(s.personas || ""), activePersona: String(s.activePersona || ""), memoryOn: !!s.memoryOn, memory: String(s.memory || "[]") }) },
         (ev) => live(() => {
           if (ev.type === "tool" && ev.card.status === "pending_approval" && !activeRef.current) toast.info(t("chat.approvalWaiting"));
           setItems((x) => applyEvent(x, ev, cloudSel ? `${cloudSel.info.lan ? "lan" : "cloud"}:${cloudSel.info.provider.name}` : "local"));
@@ -241,7 +248,7 @@ export function ChatScreen(p: Props) {
       await p.onChanged();
       await p.refreshEngine(); // the engine may have stopped; keep the model indicator honest
     }
-  }, [input, items, attachments, pictures, cloudSel, s.cloudWarn, s.cloudWarned, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, s.thinking, s.interpreter, s.customInstructions, s.personas, s.activePersona, s.memoryOn, s.memory, posture, isCode, p, t]);
+  }, [input, items, attachments, pictures, cloudSel, s.cloudWarn, s.cloudWarned, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, s.thinking, s.interpreter, s.maxRetries, s.customInstructions, s.personas, s.activePersona, s.memoryOn, s.memory, posture, isCode, p, t]);
 
   const agentRuns = useMemo<AgentRun[]>(() => items.flatMap((i) => (i.kind === "tool" && i.card.name === "run_command" && (i.card.status === "done" || i.card.status === "error") ? [{ id: i.card.id, command: i.card.args.command ?? "", output: i.card.output ?? "", ok: i.card.status === "done" }] : [])), [items]);
 
@@ -293,6 +300,8 @@ export function ChatScreen(p: Props) {
   const needsSetup = !cloudSel && (!p.engine.installed || p.models.length === 0);
 
   const composer = (
+    <>
+    {!cloudSel && <ResourceNotice usage={usage} model={loadedModel} ctx={p.engine.ctx || effective(p.engine.model).ctx} isCode={isCode} onSetCtx={setCtx} onManage={p.onManage} />}
     <Composer
       value={input} onChange={setInput} onSend={() => void send()} onStop={() => void backend.cancelChat()} busy={busy}
       placeholder={isCode ? t("chat.placeholderCode") : t("chat.placeholder")}
@@ -307,9 +316,10 @@ export function ChatScreen(p: Props) {
       sendDisabled={p.loadingId !== null}
       focusTick={focusTick}
       onSlash={isCode ? slash : undefined}
-      ctx={!empty && ctxWindow > 0 ? { used: ctxUsed, total: ctxWindow, exact: ctxExact > 0, last: lastStats } : undefined}
+      ctx={ctxWindow > 0 ? { used: ctxUsed, total: ctxWindow, exact: ctxExact > 0, last: lastStats, modelBytes: cloudSel ? undefined : loadedModel?.size_bytes, freeMb: usage?.ram_free_mb, onSet: cloudSel || !loadedModel ? undefined : setCtx } : undefined}
       fileSearch={isCode && p.workspaces.length ? (q) => backend.workspaceFiles(q) : undefined}
     />
+    </>
   );
 
   return (
@@ -371,6 +381,7 @@ export function ChatScreen(p: Props) {
                     case "think": return <ThinkBlock key={it.key} text={it.text} live={it.live} />;
                     case "tool": return <ToolCardView key={it.key} card={it.card} onDecide={(id, allow) => void backend.approveTool(id, allow)} onUndo={isCode ? (id) => void undo(id) : undefined} />;
                     case "sources": return <SourcesRow key={it.key} items={it.items} />;
+                    case "notice": return <NoticeRow key={it.key} text={it.text} />;
                     case "error": return <ErrorRow key={it.key} text={it.text} />;
                   }
                 })}

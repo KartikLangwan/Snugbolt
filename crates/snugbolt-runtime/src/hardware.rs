@@ -43,6 +43,38 @@ fn nvidia_smi() -> Option<(Option<String>, u64)> {
     Some(parse_nvidia_smi(&String::from_utf8_lossy(&out.stdout)))
 }
 
+/// Memory that is free right now (for the "low memory" warning). VRAM is only known for NVIDIA cards.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Usage {
+    pub ram_free_mb: u64,
+    pub ram_total_mb: u64,
+    pub vram_free_mb: Option<u64>,
+}
+
+pub fn usage() -> Usage {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
+    Usage { ram_free_mb: sys.available_memory() / (1024 * 1024), ram_total_mb: sys.total_memory() / (1024 * 1024), vram_free_mb: nvidia_free_vram() }
+}
+
+fn nvidia_free_vram() -> Option<u64> {
+    let mut cmd = Command::new("nvidia-smi");
+    cmd.args(["--query-gpu=memory.free", "--format=csv,noheader,nounits"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().ok()?;
+    if !out.status.success() { return None; }
+    parse_free_vram(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Free memory of the card with the most free memory. Input: one number (MiB) per line.
+pub fn parse_free_vram(text: &str) -> Option<u64> {
+    text.lines().filter_map(|l| l.trim().parse::<u64>().ok()).max()
+}
+
 /// Picks the GPU with the most memory. Input: lines like `NVIDIA GeForce RTX 3050 Laptop GPU, 6144`.
 pub fn parse_nvidia_smi(text: &str) -> (Option<String>, u64) {
     text.lines()
@@ -70,6 +102,12 @@ mod tests {
     fn empty_or_garbage_means_no_gpu() {
         assert_eq!(parse_nvidia_smi(""), (None, 0));
         assert_eq!(parse_nvidia_smi("No devices were found"), (None, 0));
+    }
+
+    #[test]
+    fn free_vram_is_the_largest_value() {
+        assert_eq!(parse_free_vram("1200\n4096\n"), Some(4096));
+        assert_eq!(parse_free_vram("No devices were found"), None);
     }
 
     #[test]

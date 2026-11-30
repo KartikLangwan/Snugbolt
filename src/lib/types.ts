@@ -36,6 +36,7 @@ export type StreamEvent =
   | { type: "sources"; items: Source[] }
   | { type: "tool"; card: ToolCard }
   | { type: "done"; tokens: number; tps: number; ms: number; truncated?: boolean; context?: number }
+  | { type: "retry"; attempt: number; max: number; reason: string }
   | { type: "error"; message: string };
 
 /** What the chat screen renders. Built from stored messages and live events. */
@@ -45,6 +46,7 @@ export type Item =
   | { kind: "think"; key: string; text: string; live?: boolean }
   | { kind: "tool"; key: string; card: ToolCard }
   | { kind: "sources"; key: string; items: Source[] }
+  | { kind: "notice"; key: string; text: string }
   | { kind: "error"; key: string; text: string };
 
 export interface ChatSendArgs {
@@ -63,6 +65,8 @@ export interface ChatSendArgs {
   projectInstructions?: boolean;
   think?: "auto" | "on" | "off";
   interpreter?: boolean;
+  /** Automatic re-prompts / retries per answer (default 3, 0 = off). */
+  maxRetries?: number;
   customInstructions?: string;
   /** Send this answer to a cloud provider (only when the user picked a cloud model). */
   cloud?: { provider: string; model: string };
@@ -82,3 +86,5 @@ export interface SearchHit { chat_id: number; title: string; mode: string; snipp
 export interface SelfTestResult { prompt: string; expected: string[]; got: string | null; valid: boolean; ok: boolean; ms: number; error: string | null }
 export interface SelfTestReport { total: number; correct: number; tool_calls: number; valid_calls: number; avg_ms: number; results: SelfTestResult[] }
 export type SelfTestEvent = { type: "progress"; done: number; total: number } | { type: "done"; report: SelfTestReport };
+
+export interface SystemUsage { ram_free_mb: number; ram_total_mb: number; vram_free_mb: number | null }

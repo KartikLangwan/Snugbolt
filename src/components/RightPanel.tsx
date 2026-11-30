@@ -4,6 +4,7 @@ import { Icon } from "../lib/icons";
 import type { FileChange } from "../lib/stream";
 import type { DiffLine, Entry, GitStatus } from "../lib/types";
 import { useT } from "../lib/useT";
+import { FileActions } from "./FileActions";
 import { Terminal, type AgentRun } from "./Terminal";
 
 export type PanelTab = "files" | "changes" | "terminal";
@@ -51,9 +52,12 @@ function GitSection({ root, refreshKey }: { root: string; refreshKey: number }) 
       {st.files.length === 0 && <div className="empty-note">{t("changes.clean")}</div>}
       {st.files.map((f) => (
         <div key={f.path}>
-          <button className="change-row btn-row" onClick={() => void toggle(f.path, f.status === "??")}>
-            <span className={"gs " + (f.status === "??" ? "u" : f.status.toLowerCase())}>{f.status === "??" ? "U" : f.status}</span><span className="tn">{f.path}</span>
-          </button>
+          <div className="change-row btn-row">
+            <button className="change-main" onClick={() => void toggle(f.path, f.status === "??")}>
+              <span className={"gs " + (f.status === "??" ? "u" : f.status.toLowerCase())}>{f.status === "??" ? "U" : f.status}</span><span className="tn" title={f.path}>{f.path}</span>
+            </button>
+            <FileActions path={f.path} root={root} />
+          </div>
           {openFile === f.path && <div className="diff small">{diff.map((l, i) => <div key={i} className={"dl " + l.kind}><span className="sign">{l.kind === "add" ? "+" : l.kind === "del" ? "−" : " "}</span><span className="tx">{l.text || " "}</span></div>)}</div>}
         </div>
       ))}
@@ -96,7 +100,7 @@ export function RightPanel({ roots, changes, refreshKey, tab, onTab, agentRuns, 
           <>
             <div className="rp-sub">{t("changes.session")}</div>
             {changes.length === 0 ? <div className="empty-note">{t("code.noChanges")}</div> : changes.map((c) => (
-              <div key={c.path} className="change-row"><Icon name="file" size={14} /><span className="tn">{c.path}</span><span className="add">+{c.added}</span><span className="del">−{c.removed}</span></div>
+              <div key={c.path}><div className="change-row"><Icon name="file" size={14} /><span className="tn" title={c.path}>{c.path}</span><span className="add">+{c.added}</span><span className="del">−{c.removed}</span><FileActions path={c.path} /></div></div>
             ))}
             {changes.length > 0 && onUndoAll && <button className={"btn sm" + (sure ? " danger" : "")} style={{ margin: "8px 0" }} onClick={() => { if (sure) { setSure(false); onUndoAll(); } else setSure(true); }}><Icon name="refresh" size={13} />{sure ? t("changes.undoAll.sure") : t("changes.undoAll")}</button>}
             {primary && (<><div className="rp-sub">{t("changes.git")}</div><GitSection root={primary} refreshKey={refreshKey} /></>)}

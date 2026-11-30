@@ -4,6 +4,18 @@ import type { Item, ToolCard } from "./types";
 
 const card = (over: Partial<ToolCard> = {}): ToolCard => ({ id: "c1", name: "read_file", args: { path: "a" }, status: "running", ...over });
 
+describe("applyEvent: retries", () => {
+  it("shows a retry as a status line and closes the live text before it", () => {
+    let items: Item[] = [];
+    items = applyEvent(items, { type: "token", text: "Let me" });
+    items = applyEvent(items, { type: "retry", attempt: 1, max: 3, reason: "empty reply" });
+    expect(items[0]).toMatchObject({ kind: "ai", live: false });
+    expect(items[1]).toMatchObject({ kind: "notice", text: "retry:1/3:empty reply" });
+    items = applyEvent(items, { type: "token", text: "Done." });
+    expect(items[2]).toMatchObject({ kind: "ai", text: "Done.", live: true });
+  });
+});
+
 describe("applyEvent", () => {
   it("streams tokens into one live assistant item, then closes it on break", () => {
     let items: Item[] = [];

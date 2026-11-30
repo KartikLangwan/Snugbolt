@@ -34,3 +34,4 @@ jobs:
           node e2e/welcome.mjs
           node e2e/engine.mjs
           node e2e/catalog.mjs
+          node e2e/context.mjs

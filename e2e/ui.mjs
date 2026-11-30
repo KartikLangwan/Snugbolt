@@ -292,6 +292,14 @@ await p.click(".rp-tabs button:has-text('Changes')"); await p.waitForSelector(".
 ok((await p.locator(".git-head").innerText()).includes("main"), "Changes tab shows the Git branch");
 await p.click(".change-row:has-text('parser.rs')"); await p.waitForSelector(".diff.small .dl.add");
 ok(true, "clicking a changed file shows its diff");
+ok((await p.locator("[data-testid=file-open]").count()) > 0 && (await p.locator("[data-testid=file-reveal]").count()) > 0, "changed files can be opened or shown in Explorer");
+await p.evaluate(() => { window.__openFail = "That file no longer exists (it may have been deleted, moved or renamed)."; });
+await p.locator("[data-testid=file-open]").first().click(); await p.waitForSelector("[data-testid=file-err]");
+ok((await p.locator("[data-testid=file-err]").innerText()).includes("no longer exists") && (await p.locator("[data-testid=file-err] button").count()) === 2, "a file that cannot be opened shows why, with Open in Explorer and Retry");
+await p.evaluate(() => { window.__openFail = ""; });
+await p.locator("[data-testid=file-err] button:has-text('Retry')").click();
+await p.waitForFunction(() => !document.querySelector("[data-testid=file-err]"), null, { timeout: 3000 });
+ok(true, "Retry opens the file once it works");
 
 // undo an applied edit
 await p.click("text=New session");

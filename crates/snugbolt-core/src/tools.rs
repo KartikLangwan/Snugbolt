@@ -80,11 +80,14 @@ pub const TOOLS: &[ToolSpec] = &[
 pub struct ToolFlags {
     pub web: bool,
     pub interpreter: bool,
+    /// How many times the agent may re-prompt or retry a step that stalled, came back empty, looped or
+    /// stopped half way (0 = never).
+    pub recoveries: usize,
 }
 
 impl Default for ToolFlags {
     fn default() -> Self {
-        Self { web: true, interpreter: true }
+        Self { web: true, interpreter: true, recoveries: 3 }
     }
 }
 
@@ -492,13 +495,13 @@ mod tests {
 
     #[test]
     fn switched_off_tools_are_not_offered() {
-        let off = ToolFlags { web: false, interpreter: false };
+        let off = ToolFlags { web: false, interpreter: false, ..ToolFlags::default() };
         let s = openai_tools_for(Mode::Chat, off).to_string();
         assert!(!s.contains("web_search") && !s.contains("fetch_page") && !s.contains("run_code") && s.contains("calculator"));
         let on = openai_tools_for(Mode::Chat, ToolFlags::default()).to_string();
         assert!(on.contains("web_search") && on.contains("run_code"));
         assert!(validate_named(Mode::Chat, "run_code", &json!({"code": "1+1"})).is_ok());
-        assert!(!ToolFlags { web: true, interpreter: false }.allows("run_code"));
+        assert!(!ToolFlags { web: true, interpreter: false, ..ToolFlags::default() }.allows("run_code"));
     }
 
     #[test]

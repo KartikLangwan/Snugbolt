@@ -87,6 +87,10 @@ fn hardware_info(st: tauri::State<AppState>) -> Hardware {
     st.hardware.lock().unwrap().get_or_insert_with(hardware::detect).clone()
 }
 
+/// Free memory right now, for the low-memory warning (polled only while a model is loaded).
+#[tauri::command(async)]
+fn system_status() -> hardware::Usage { hardware::usage() }
+
 #[derive(Serialize)]
 struct EngineStatus { installed: bool, version: Option<String>, running: bool, model: Option<String>, loading: bool, load_ms: u128, ctx: u32, installing: bool, broken: bool }
 
@@ -248,6 +252,44 @@ fn reveal_model(st: tauri::State<AppState>, path: String) -> Res<()> {
     Ok(())
 }
 
+/// Find a file the agent touched inside one of the project folders (never anywhere else).
+fn resolve_in_workspaces(st: &AppState, root: Option<&str>, path: &str) -> Result<PathBuf, String> {
+    let roots: Vec<PathBuf> = match root { Some(r) => vec![st.check_root(r)?], None => st.workspaces().iter().filter_map(|w| dunce::canonicalize(w).ok()).collect() };
+    if roots.is_empty() { return Err("No project folder is open.".into()); }
+    paths::resolve_under(&roots, path).map_err(|m| match m {
+        paths::Missing::Gone => "That file no longer exists (it may have been deleted, moved or renamed).".to_string(),
+        paths::Missing::Outside => "That file is not inside one of your project folders.".to_string(),
+    })
+}
+
+/// Open a file from the Changes panel in its default app, or show it in the file manager. `how`: "open" | "reveal".
+/// If the file is gone, "reveal" still opens its folder (when that exists) so the user can look around.
+#[tauri::command(async)]
+fn open_path(app: AppHandle, root: Option<String>, path: String, how: String) -> Res<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let st = app.state::<AppState>();
+    match resolve_in_workspaces(&st, root.as_deref(), &path) {
+        Ok(p) => match how.as_str() {
+            "reveal" => app.opener().reveal_item_in_dir(&p).map_err(|e| e.to_string()),
+            _ => app.opener().open_path(p.to_string_lossy(), None::<&str>).map_err(|e| format!("No app could open this file: {e}")),
+        },
+        Err(e) if how == "reveal" => {
+            // Fall back to the nearest existing folder inside the project.
+            let rel = PathBuf::from(&path);
+            let roots: Vec<PathBuf> = match root.as_deref() { Some(r) => st.check_root(r).into_iter().collect(), None => st.workspaces().iter().filter_map(|w| dunce::canonicalize(w).ok()).collect() };
+            for r in roots {
+                let mut cur = if rel.is_absolute() { rel.clone() } else { r.join(&rel) };
+                while cur.pop() {
+                    if let Ok(c) = dunce::canonicalize(&cur) { if c.starts_with(&r) { return app.opener().open_path(c.to_string_lossy(), None::<&str>).map_err(|e| e.to_string()); } }
+                    if cur.as_os_str().is_empty() { break; }
+                }
+            }
+            Err(e)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 // ---------- Hugging Face token (OS keychain only, never returned to the page) ----------
 const HF_TOKEN_ID: &str = "huggingface-token";
 fn hf_token(st: &AppState) -> Option<String> { st.secrets.get(HF_TOKEN_ID).ok().flatten() }
@@ -368,7 +410,7 @@ fn self_test(st: tauri::State<AppState>, quick: Option<bool>, on_event: Channel<
     let _g = FlagGuard(&st.busy);
     st.cancel.store(false, Ordering::SeqCst);
     let base = st.engine.lock().unwrap().as_mut().and_then(|e| if e.is_running() { Some(e.base_url()) } else { None }).ok_or("Load a model first.")?;
-    let flags = ToolFlags { web: true, interpreter: true };
+    let flags = ToolFlags { recoveries: 0, ..ToolFlags::default() };
     let tools = openai_tools_for(Mode::Chat, flags);
     let sys = build_system_prompt_for(&chrono_free_date(), Mode::Chat, flags);
     let mut client = ChatClient::local(base, st.cancel.clone());
@@ -616,6 +658,9 @@ struct SendOpts {
     think: Option<String>,
     #[serde(default = "yes")]
     interpreter: bool,
+    /// Automatic re-prompts / retries per answer (None = 3, 0 = off).
+    #[serde(default)]
+    max_retries: Option<u32>,
     #[serde(default)]
     custom_instructions: Option<String>,
     /// Send this answer to a cloud provider instead of the local engine (only when the user chose so).
@@ -716,7 +761,7 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
         m.content = format!("{note}{text}").trim().to_string();
     }
     if st.mcp_configs().iter().any(|c| c.enabled) { st.mcp_sync(); }
-    let flags = ToolFlags { web: opts.web, interpreter: opts.interpreter };
+    let flags = ToolFlags { web: opts.web, interpreter: opts.interpreter, recoveries: opts.max_retries.unwrap_or(3) as usize };
     // The real model name goes into the prompt, so "which model are you?" gets a true answer.
     let model_name = match &opts.cloud {
         Some(sel) => sel.model.clone(),
@@ -1228,7 +1273,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             app_info, list_chats, create_chat, rename_chat, delete_chat, pin_chat, search_chats, list_messages, clear_all_data, system_prompt, model_fit,
-            hardware_info, engine_status, engine_install, cancel_install, engine_uninstall, reveal_model,
+            hardware_info, system_status, open_path, engine_status, engine_install, cancel_install, engine_uninstall, reveal_model,
             recommend_models, benchmark_model, self_test, list_models, import_model, delete_model, hf_search, hf_files, hf_token_status, hf_token_set, hf_token_clear, download_model, cancel_download, load_model, cancel_load, unload_model,
             list_workspaces, add_workspace, remove_workspace, workspace_dir,
             approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, cloud_list, cloud_save, cloud_set_key, cloud_clear_key, cloud_fetch_models, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, web_start, web_stop, web_status, storage_info, clear_cache, export_chats, import_chats, settings_read, settings_write, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update, update_install, autostart_set, launched_at_login

@@ -145,3 +145,10 @@ export function ErrorRow({ text }: { text: string }) {
   const t = useT();
   return <div className="err-row"><Icon name="alert" size={16} /><div><b>{t("chat.error")}</b><div>{text}</div></div></div>;
 }
+
+/** A status line from the app itself, e.g. "Retrying (2/3): empty reply". */
+export function NoticeRow({ text }: { text: string }) {
+  const t = useT();
+  const m = /^retry:(\d+)\/(\d+):(.*)$/.exec(text);
+  return <div className="notice-row muted" role="status"><Icon name="refresh" size={13} /> {m ? t("chat.retrying", { n: m[1], max: m[2], reason: m[3] }) : text}</div>;
+}

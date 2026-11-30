@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Icon, type IconName } from "../lib/icons";
 import { parseTodo } from "../lib/todo";
 import type { ToolCard } from "../lib/types";
+import { FileActions } from "./FileActions";
 import { useT } from "../lib/useT";
 
 const ICON: Record<string, IconName> = {
@@ -39,6 +40,7 @@ export function ToolCardView({ card, onDecide, onUndo }: { card: ToolCard; onDec
         <span className="tc-status">{status}</span>
         {detail && <Icon name={show ? "chevronDown" : "chevronRight"} size={14} />}
       </button>
+      {(card.name === "edit_file" || card.name === "write_file") && card.status === "done" && card.args.path && <div className="tc-files"><span className="muted tn">{card.args.path}</span><FileActions path={card.args.path} /></div>}
       {show && detail && (
         <div className="tc-body">
           {isCode && <pre className="cmd code">{card.args.code}</pre>}

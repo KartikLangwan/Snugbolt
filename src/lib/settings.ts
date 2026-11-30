@@ -35,6 +35,7 @@ export interface Settings {
   posture: string;
   cmdTimeout: number;
   maxSteps: number;
+  maxRetries: number;
   projectInstructions: boolean;
   interpreter: boolean;
   thinking: string;
@@ -89,6 +90,7 @@ export const DEFAULTS: Settings = {
   posture: "ask",
   cmdTimeout: 120,
   maxSteps: 20,
+  maxRetries: 3,
   projectInstructions: true,
   interpreter: true,
   thinking: "auto",

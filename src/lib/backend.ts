@@ -12,7 +12,7 @@ import type { Attachment } from "./attachments";
 import type { CloudProvider, ProviderInfo } from "./cloud";
 import type { McpConfig, McpServerInfo } from "./mcp";
 import type {
-  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, SelfTestEvent, StreamEvent, TermEvent,
+  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, SelfTestEvent, StreamEvent, SystemUsage, TermEvent,
 } from "./types";
 
 export interface Chat { id: number; title: string; mode: string; updated_at: number; pinned?: boolean }
@@ -121,12 +121,15 @@ export const backend = {
   modelFit: (modelBytes: number, vramBytes: number, ramBytes: number): Promise<Fit> =>
     live ? invoke("model_fit", { modelBytes, vramBytes, ramBytes }) : Promise.resolve(estimateFitMirror(modelBytes, vramBytes, ramBytes)),
 
+  systemStatus: (): Promise<SystemUsage> => (live ? invoke("system_status") : Promise.resolve({ ram_free_mb: (window as unknown as { __freeMb?: number }).__freeMb ?? 9000, ram_total_mb: 16384, vram_free_mb: 4000 })),
   hardware: (): Promise<Hardware> => (live ? invoke("hardware_info") : mock.hardware()),
   engineStatus: (): Promise<EngineStatus> => (live ? invoke("engine_status") : mock.engineStatus()),
   engineInstall: (backendName: string, on: (e: InstallEvent) => void): Promise<string> =>
     live ? invoke("engine_install", { backend: backendName, onEvent: chan(on) }) : mock.engineInstall(on),
   cancelInstall: (): Promise<void> => (live ? invoke("cancel_install") : Promise.resolve()),
   engineUninstall: (): Promise<void> => (live ? invoke("engine_uninstall") : mock.engineUninstall()),
+  /** Open a file of the project in its default app ("open") or show it in the file manager ("reveal"). */
+  openPath: (path: string, how: "open" | "reveal", root?: string): Promise<void> => (live ? invoke("open_path", { root: root ?? null, path, how }) : (window as unknown as { __openFail?: string }).__openFail ? Promise.reject(new Error((window as unknown as { __openFail?: string }).__openFail)) : Promise.resolve()), // browser preview: the test hook makes it fail
   revealModel: (path: string): Promise<void> => (live ? invoke("reveal_model", { path }) : Promise.resolve()),
 
   listModels: (): Promise<LocalModel[]> => (live ? invoke("list_models") : mock.listModels()),
@@ -158,7 +161,7 @@ export const backend = {
   cancelChat: (): Promise<void> => (live ? invoke("cancel_chat") : mock.cancelChat()),
   chatSend(a: ChatSendArgs, on: (e: StreamEvent) => void): Promise<void> {
     if (!live) return mock.chatSend(a, on);
-    return invoke("chat_send", { opts: { chatId: a.chatId, mode: a.mode, text: a.text, posture: a.posture, date: a.date, temperature: a.temperature, web: a.web, searchEngine: a.searchEngine, regenerate: !!a.regenerate, editFrom: a.editFrom ?? null, maxSteps: a.maxSteps, cmdTimeoutSecs: a.cmdTimeoutSecs, projectInstructions: !!a.projectInstructions, think: a.think ?? "auto", interpreter: a.interpreter !== false, customInstructions: a.customInstructions ?? "", cloud: a.cloud ?? null }, onEvent: chan(on) });
+    return invoke("chat_send", { opts: { chatId: a.chatId, mode: a.mode, text: a.text, posture: a.posture, date: a.date, temperature: a.temperature, web: a.web, searchEngine: a.searchEngine, regenerate: !!a.regenerate, editFrom: a.editFrom ?? null, maxSteps: a.maxSteps, cmdTimeoutSecs: a.cmdTimeoutSecs, projectInstructions: !!a.projectInstructions, think: a.think ?? "auto", interpreter: a.interpreter !== false, maxRetries: a.maxRetries ?? 3, customInstructions: a.customInstructions ?? "", cloud: a.cloud ?? null }, onEvent: chan(on) });
   },
 
   termRun: (root: string, command: string, timeoutSecs: number, on: (e: TermEvent) => void): Promise<void> =>

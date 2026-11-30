@@ -2,7 +2,8 @@ import { useMemo, useState } from "react";
 import { useEffect } from "react";
 import { backend, inWeb, type AppInfo, type NetEvent, type StorageItem, type WebStatus } from "../lib/backend";
 import { openExternal } from "../lib/external";
-import { fmtBytes } from "../components/ModelPicker";
+import { fmtBytes, prettyModel } from "../components/ModelPicker";
+import { CTX_OPTIONS, kvBytes } from "../lib/resources";
 import { EngineCard } from "../components/EngineInstall";
 import { ModelList } from "../components/ModelList";
 import { Recommended } from "../components/Recommended";
@@ -44,12 +45,12 @@ const SECTIONS: Section[] = [
   ] },
   { id: "models", title: "settings.models", group: "sg.ai", special: "engine", fields: [
     { kind: "select", setting: "idleUnload", label: "set.idleUnload", help: "set.idleUnload.help", options: [["0", "idle.never"], ["5", "idle.5"], ["10", "idle.10"], ["15", "idle.15"], ["30", "idle.30"], ["60", "idle.60"]].map(([value, label]) => ({ value, label, tr: true })) },
-    { kind: "number", setting: "context", label: "set.context", help: "set.context.help", step: 1024, min: 1024, max: 131072 },
     { kind: "number", setting: "threads", label: "set.threads", help: "set.threads.help", min: 0, max: 128 },
     { kind: "toggle", setting: "flash", label: "set.flash", help: "set.flash.help" },
   ] },
   { id: "chat", title: "settings.chat", group: "sg.ai", fields: [
     { kind: "number", setting: "temperature", label: "set.temperature", step: 0.1, min: 0, max: 2 },
+    { kind: "number", setting: "maxRetries", label: "set.maxRetries", help: "set.maxRetries.help", min: 0, max: 10 },
     { kind: "toggle", setting: "autoTitle", label: "set.autoTitle" },
     { kind: "toggle", setting: "enterSends", label: "set.enterSends" },
     { kind: "toggle", setting: "showTps", label: "set.showTps" },
@@ -135,16 +136,36 @@ function MemoryEditor() {
 
 interface ModelHandlers { loadingId: string | null; onLoad: (m: LocalModel) => void; onUnload: () => Promise<void> | void; onLoadByName: (fileName: string) => Promise<void>; onModels: () => void }
 
+/** Context window size with the memory it costs, for the model that is loaded (or the first one). */
+function ContextSetting() {
+  const t = useT();
+  const s = useSettings();
+  const { engine, models } = useEngineStore();
+  const m = models.find((x) => x.id === engine.model) ?? models[0];
+  const val = Number(s.context) || 8192;
+  const opts = (CTX_OPTIONS as readonly number[]).includes(val) ? [...CTX_OPTIONS] : [...CTX_OPTIONS, val].sort((a, b) => a - b);
+  return (
+    <div className="setting">
+      <div><div className="label">{t("set.context")}</div><div className="help">{t("set.context.help")} {m ? t("set.context.est", { gb: (kvBytes(m.size_bytes, val) / 1024 ** 3).toFixed(1), model: prettyModel(m.id) }) : ""}</div></div>
+      <select value={val} onChange={(e) => setSetting("context", Number(e.target.value))} aria-label={t("set.context")}>
+        {opts.map((n) => <option key={n} value={n}>{Math.round(n / 1024)}k ({n.toLocaleString()})</option>)}
+      </select>
+    </div>
+  );
+}
+
 /** AI & Models: the engine, every model on this PC (downloaded and imported), recommended models and the Hugging Face token. */
 function EnginePane(p: ModelHandlers) {
   const t = useT();
   const { engine, models } = useEngineStore();
   return (
     <>
+      <h3>{t("settings.sec.engine")}</h3>
       <EngineCard />
       <ModelList engine={engine} models={models} loadingId={p.loadingId} onLoad={p.onLoad} onUnload={p.onUnload} />
+      <h3>{t("settings.sec.get")}</h3>
       <section>
-        <div className="sec-head"><h3>{t("welcome.recommended")}</h3></div>
+        <div className="sec-head"><h3 className="sub">{t("welcome.recommended")}</h3></div>
         <Recommended compact engineInstalled={engine.installed} onLoadModel={p.onLoadByName} onFinished={() => void refreshStore()} />
       </section>
       <div className="set-card">
@@ -153,6 +174,7 @@ function EnginePane(p: ModelHandlers) {
       </div>
       <div className="set-card"><HfTokenEditor /></div>
       <h3>{t("settings.modelBehaviour")}</h3>
+      <ContextSetting />
     </>
   );
 }

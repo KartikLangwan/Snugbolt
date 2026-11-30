@@ -207,6 +207,8 @@ pub enum StreamEvent {
         context: u32,
     },
     Error { message: String },
+    /// The agent is re-prompting or retrying a step (stalled, empty, looping or unfinished): shown as a status line.
+    Retry { attempt: u32, max: u32, reason: String },
 }
 
 /// A tool provided from outside the app (an MCP server the user added). Never part of the built-in set;
@@ -260,6 +262,34 @@ pub struct Outcome {
     pub cancelled: bool,
     /// How full the context window is after the last request: its prompt plus what was written.
     pub context_tokens: u32,
+    /// How many times the agent re-prompted or retried a step on its own.
+    pub recoveries: usize,
+}
+
+/// A reply that keeps repeating itself (a model stuck in a loop).
+pub fn is_repetitive(text: &str) -> bool {
+    let chars: Vec<char> = text.trim().chars().collect();
+    if chars.len() < 240 { return false; }
+    let tail: String = chars[chars.len() - 60..].iter().collect();
+    text.matches(tail.as_str()).count() >= 4
+}
+
+/// Text that announces an action instead of doing it ("Let me read the file:") and then stops.
+pub fn announces_action(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() || t.chars().count() > 400 || t.contains('?') { return false; }
+    let l = t.to_lowercase();
+    t.ends_with(':') || ["let me ", "i'll ", "i will ", "now i ", "next, i", "next i ", "i am going to ", "i'm going to ", "first, i"].iter().any(|s| l.starts_with(s))
+}
+
+/// True when a task list written with the `todo` tool still has open items ("[ ]" or "[~]").
+pub fn has_open_todos(items: &str) -> bool {
+    items.lines().any(|l| { let l = l.trim_start().trim_start_matches(['-', '*']).trim_start(); l.starts_with("[ ]") || l.starts_with("[~]") })
+}
+
+fn is_transient(e: &str) -> bool {
+    let l = e.to_lowercase();
+    ["stalled", "ended unexpectedly", "timed out", "timeout", "connection", "reset"].iter().any(|k| l.contains(k))
 }
 
 pub fn truncate_for_context(s: &str) -> String {
@@ -319,6 +349,15 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
         t
     };
     let mut steps = 0usize;
+    let mut open_todos = false;
+    let max_rec = flags.recoveries;
+    // One step back: tell the user, count it, and stop when the budget is used up.
+    macro_rules! recover {
+        ($reason:expr) => {{
+            out.recoveries += 1;
+            host.emit(&StreamEvent::Retry { attempt: out.recoveries as u32, max: max_rec as u32, reason: $reason.to_string() });
+        }};
+    }
 
     loop {
         if host.cancelled() {
@@ -326,14 +365,23 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
             return Ok(out);
         }
         let force_text = steps >= max_steps || invalid_streak >= 2;
-        let reply = {
+        let result = {
             let mut on_delta = |d: Delta| match d {
                 Delta::Text(t) => host.emit(&StreamEvent::Token { text: t.to_string() }),
                 Delta::Think(t) => host.emit(&StreamEvent::Think { text: t.to_string() }),
             };
-            llm.complete(msgs, if force_text { None } else { Some(&tools) }, &mut on_delta)?
+            llm.complete(msgs, if force_text { None } else { Some(&tools) }, &mut on_delta)
         };
-        let mut reply = reply;
+        let mut reply = match result {
+            Ok(r) => r,
+            // A stalled or dropped request is tried again (the model keeps its place: nothing was added to the history).
+            Err(e) if out.recoveries < max_rec && is_transient(&e) && !host.cancelled() => {
+                recover!(format!("the engine stopped answering ({e})"));
+                host.emit(&StreamEvent::Break);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         out.tokens += reply.tokens;
         out.gen_ms += reply.gen_ms;
         out.truncated = reply.truncated;
@@ -353,9 +401,35 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
                 reply.content = rest;
             }
         }
+        // A reply that is going nowhere is not accepted as the answer: say what is wrong and let the model try again.
+        if reply.tool_calls.is_empty() && !force_text && !reply.truncated && out.recoveries < max_rec && !host.cancelled() {
+            let nudge: Option<(&str, String)> = if reply.content.trim().is_empty() {
+                Some(("empty reply", "Your last reply was empty. Continue the task: call a tool, or give your answer in words.".into()))
+            } else if is_repetitive(&reply.content) {
+                Some(("repeating itself", "You were repeating yourself. Stop, and give a short different answer, or call the next tool.".into()))
+            } else if mode == Mode::Code && announces_action(&reply.content) {
+                Some(("said it would act but did not", "You said what you would do but did not do it. Do it now: call the tool.".into()))
+            } else if mode == Mode::Code && open_todos {
+                Some(("task list not finished", "Your task list still has open items. Continue with the next one (call a tool), or mark it done and answer.".into()))
+            } else { None };
+            if let Some((why, text)) = nudge {
+                recover!(why);
+                host.emit(&StreamEvent::Break);
+                let kept: String = reply.content.chars().take(300).collect();
+                msgs.push(ChatMsg { role: "assistant".into(), content: if kept.trim().is_empty() { "…".into() } else { kept }, tool_calls: vec![], tool_call_id: None, images: vec![] });
+                msgs.push(ChatMsg { role: "user".into(), content: text, tool_calls: vec![], tool_call_id: None, images: vec![] });
+                continue;
+            }
+        }
         msgs.push(ChatMsg { role: "assistant".into(), content: reply.content.clone(), tool_calls: reply.tool_calls.clone(), tool_call_id: None, images: vec![] });
 
         if reply.tool_calls.is_empty() || force_text {
+            if reply.content.trim().is_empty() && out.recoveries > 0 {
+                // Retries did not help: say so instead of leaving an empty answer.
+                let msg = "I got stuck and could not continue. Press Retry, or rephrase the request.";
+                host.emit(&StreamEvent::Token { text: msg.into() });
+                reply.content = msg.into();
+            }
             out.final_text = reply.content;
             return Ok(out);
         }
@@ -390,6 +464,7 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
                     }
                     Ok(call) => {
                         invalid_streak = 0;
+                        if call.name == "todo" { open_todos = call.args.first().map(|a| has_open_todos(a)).unwrap_or(false); }
                         let key = format!("{}:{:?}", call.name, call.args);
                         let n = seen.entry(key).or_insert(0);
                         *n += 1;
@@ -634,6 +709,71 @@ mod tests {
         (d, w)
     }
     #[test]
+    fn detectors_find_loops_announcements_and_open_todos() {
+        assert!(is_repetitive(&"I will now check the file again and again. ".repeat(10)));
+        assert!(!is_repetitive("A normal, varied answer that is long enough to count but never repeats a long phrase. "));
+        assert!(announces_action("Let me read the file:") && announces_action("I'll open src/main.rs now."));
+        assert!(!announces_action("Done. The tests pass.") && !announces_action("Should I open it?"));
+        assert!(has_open_todos("[x] a\n[~] b") && has_open_todos("- [ ] c") && !has_open_todos("[x] a\n[x] b"));
+    }
+
+    #[test]
+    fn an_empty_reply_is_re_prompted_and_the_answer_then_accepted() {
+        let (_d, ws) = setup();
+        let mut host = TestHost::new(true);
+        let mut m = vec![ChatMsg { role: "user".into(), content: "hi".into(), tool_calls: vec![], tool_call_id: None, images: vec![] }];
+        let mut llm = Script(VecDeque::from(vec![say(""), say("Here is the answer.")]), 0);
+        let o = run_agent_with(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, 5, ToolFlags::default(), &mut m).unwrap();
+        assert_eq!(o.final_text, "Here is the answer.");
+        assert_eq!(o.recoveries, 1);
+        assert!(host.events.iter().any(|e| matches!(e, StreamEvent::Retry { attempt: 1, max: 3, .. })));
+        assert!(m.iter().any(|x| x.role == "user" && x.content.contains("empty")), "the model was told what was wrong");
+    }
+
+    #[test]
+    fn an_announced_but_not_done_action_and_open_todos_are_nudged_then_bounded() {
+        let (_d, ws) = setup();
+        let mut host = TestHost::new(true);
+        let mut m = vec![ChatMsg { role: "user".into(), content: "do it".into(), tool_calls: vec![], tool_call_id: None, images: vec![] }];
+        // The model keeps announcing and never acts: after 3 retries the last reply is accepted (no endless loop).
+        let mut llm = Script(VecDeque::from(vec![say("Let me read the file:"), say("Let me read the file:"), say("Let me read the file:"), say("Let me read the file:"), say("Let me read the file:")]), 0);
+        let o = run_agent_with(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, 5, ToolFlags::default(), &mut m).unwrap();
+        assert_eq!(o.recoveries, 3);
+        assert_eq!(llm.1, 4, "three retries then it stops");
+        // Chat mode never nudges on "I will": that is a normal sentence there.
+        let mut llm2 = Script(VecDeque::from(vec![say("I will gladly help with that.")]), 0);
+        let mut m2 = vec![ChatMsg { role: "user".into(), content: "hi".into(), tool_calls: vec![], tool_call_id: None, images: vec![] }];
+        let o2 = run_agent_with(&mut llm2, &mut TestHost::new(true), &ws, Mode::Chat, Posture::Ask, 5, ToolFlags::default(), &mut m2).unwrap();
+        assert_eq!(o2.recoveries, 0);
+        // Retries switched off (0): the first reply is taken as it is.
+        let mut llm3 = Script(VecDeque::from(vec![say("")]), 0);
+        let mut m3 = m2.clone();
+        let o3 = run_agent_with(&mut llm3, &mut TestHost::new(true), &ws, Mode::Code, Posture::Ask, 5, ToolFlags { recoveries: 0, ..ToolFlags::default() }, &mut m3).unwrap();
+        assert_eq!((o3.recoveries, llm3.1), (0, 1));
+    }
+
+    #[test]
+    fn a_stalled_request_is_retried_but_a_hard_error_is_not() {
+        struct Flaky(usize);
+        impl Llm for Flaky {
+            fn complete(&mut self, _m: &[ChatMsg], _t: Option<&Value>, on_delta: &mut dyn FnMut(Delta)) -> Result<LlmReply, String> {
+                self.0 += 1;
+                if self.0 == 1 { return Err("the engine stalled: no answer for 60 s".into()); }
+                on_delta(Delta::Text("ok"));
+                Ok(LlmReply { content: "ok".into(), tokens: 1, ..Default::default() })
+            }
+        }
+        let (_d, ws) = setup();
+        let mut m = vec![ChatMsg { role: "user".into(), content: "hi".into(), tool_calls: vec![], tool_call_id: None, images: vec![] }];
+        let mut f = Flaky(0);
+        let o = run_agent_with(&mut f, &mut TestHost::new(true), &ws, Mode::Chat, Posture::Ask, 3, ToolFlags::default(), &mut m).unwrap();
+        assert_eq!((o.final_text.as_str(), o.recoveries, f.0), ("ok", 1, 2));
+        struct Broken;
+        impl Llm for Broken { fn complete(&mut self, _m: &[ChatMsg], _t: Option<&Value>, _d: &mut dyn FnMut(Delta)) -> Result<LlmReply, String> { Err("model file is corrupt".into()) } }
+        assert!(run_agent_with(&mut Broken, &mut TestHost::new(true), &ws, Mode::Chat, Posture::Ask, 3, ToolFlags::default(), &mut m).is_err());
+    }
+
+    #[test]
     fn history_alternates_and_code_mode_remembers_steps() {
         let card = serde_json::to_string(&ToolCard { id: "c1".into(), name: "edit_file".into(), args: BTreeMap::new(), status: CardStatus::Done, summary: Some("Edit src/a.rs".into()), output: None, diff: Some(vec![DiffLine { kind: DiffKind::Add, text: "x".into() }]) }).unwrap();
         let rows: Vec<(String, String)> = [("user", "hi"), ("user", "hello?"), ("assistant", "Let me look."), ("tool", card.as_str()), ("assistant", "Done."), ("sources", "[]"), ("think", "hmm"), ("user", "thanks")]
@@ -677,7 +817,7 @@ mod tests {
     #[test]
     fn todo_tool_saves_a_list_without_asking() {
         let (_d, ws) = setup();
-        let mut llm = Script(VecDeque::from([call("1", "todo", json!({"items": "[x] read\n[~] edit\n[ ] test"})), call("2", "todo", json!({"items": "  \n"})), say("ok")]), 0);
+        let mut llm = Script(VecDeque::from([call("1", "todo", json!({"items": "[x] read\n[~] edit\n[ ] test"})), call("2", "todo", json!({"items": "  \n"})), say("ok"), say("ok"), say("ok"), say("ok")]), 0); // open items: the early "ok"s are nudged, then accepted
         let mut host = TestHost::new(false);
         let mut m = msgs();
         run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Plan, 5, &mut m).unwrap();
@@ -959,7 +1099,7 @@ mod tests {
         let mut llm = Script(VecDeque::from([call("1", "run_code", json!({"code": "6*7"})), say("ok")]), 0);
         let mut host = CodeHost(TestHost::new(true), vec![]);
         let mut m = msgs();
-        run_agent_with(&mut llm, &mut host, &ws, Mode::Chat, Posture::Ask, 3, ToolFlags { web: true, interpreter: false }, &mut m).unwrap();
+        run_agent_with(&mut llm, &mut host, &ws, Mode::Chat, Posture::Ask, 3, ToolFlags { web: true, interpreter: false, ..ToolFlags::default() }, &mut m).unwrap();
         assert!(host.1.is_empty());
         assert!(last_tool(&m).contains("not available in this mode"));
     }

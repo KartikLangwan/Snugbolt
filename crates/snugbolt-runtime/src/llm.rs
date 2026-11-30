@@ -144,15 +144,25 @@ impl Llm for ChatClient {
             });
         }
         let mut partial = String::new();
+        // Stall watchdog: an engine that goes silent is not waited for forever. Reading a long prompt on a CPU can
+        // take minutes before the first word, so the limit before the first piece is long; once words flow, 60 s of silence is a stall.
+        let mut last = std::time::Instant::now();
+        let mut started = false;
         loop {
+            let limit = if started { 60 } else { 600 };
+            if last.elapsed().as_secs() >= limit {
+                req_cancel.store(true, Ordering::Relaxed);
+                return Err(format!("the engine stalled: no answer for {limit} s"));
+            }
             // Checked on every piece, not only when the stream is quiet: a fast stream must stop at once too.
             if self.cancel.load(Ordering::Relaxed) {
                 req_cancel.store(true, Ordering::Relaxed);
                 return Ok(LlmReply { content: partial, ..Default::default() });
             }
             match rx.recv_timeout(std::time::Duration::from_millis(100)) {
-                Ok(Piece::Text(t)) => { partial.push_str(&t); on_delta(Delta::Text(&t)); }
-                Ok(Piece::Think(t)) => on_delta(Delta::Think(&t)),
+                Ok(Piece::Text(t)) => { last = std::time::Instant::now(); started = true; partial.push_str(&t); on_delta(Delta::Text(&t)); }
+                Ok(Piece::Alive) => { last = std::time::Instant::now(); started = true; }
+                Ok(Piece::Think(t)) => { last = std::time::Instant::now(); started = true; on_delta(Delta::Think(&t)) }
                 Ok(Piece::Done(r)) => return r,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err("the answer stream ended unexpectedly".into()),
@@ -162,6 +172,8 @@ impl Llm for ChatClient {
 }
 
 enum Piece {
+    /// The engine sent something (even a tool-call fragment): not stalled.
+    Alive,
     Text(String),
     Think(String),
     Done(Result<LlmReply, String>),
@@ -194,17 +206,24 @@ fn send_and_parse(agent: ureq::Agent, url: &str, key: Option<&str>, model: &str,
     if cancel.load(Ordering::Relaxed) {
         return Ok(LlmReply::default()); // dropping the response closes the connection, which stops generation
     }
-    parse_sse(
+    parse_sse_with_tick(
         BufReader::new(resp.into_reader()),
         &mut |d| {
             let _ = tx.send(match d { Delta::Text(t) => Piece::Text(t.to_string()), Delta::Think(t) => Piece::Think(t.to_string()) });
         },
         cancel,
+        &mut || { let _ = tx.send(Piece::Alive); },
     )
 }
 
 /// Parse an OpenAI-style SSE stream into a reply. Reasoning (`reasoning_content`) is passed on as `Delta::Think`.
 pub fn parse_sse<R: BufRead>(reader: R, on_delta: &mut dyn FnMut(Delta), cancel: &AtomicBool) -> Result<LlmReply, String> {
+    parse_sse_with_tick(reader, on_delta, cancel, &mut || {})
+}
+
+/// Like `parse_sse`; `tick` runs for every line the engine sends (also while it writes a tool call, which has no text),
+/// so the stall watchdog knows the engine is alive.
+pub fn parse_sse_with_tick<R: BufRead>(reader: R, on_delta: &mut dyn FnMut(Delta), cancel: &AtomicBool, tick: &mut dyn FnMut()) -> Result<LlmReply, String> {
     let mut content = String::new();
     let mut calls: Vec<(String, String, String)> = Vec::new(); // id, name, args
     let mut tokens = 0u32;
@@ -218,6 +237,7 @@ pub fn parse_sse<R: BufRead>(reader: R, on_delta: &mut dyn FnMut(Delta), cancel:
             break; // dropping the connection stops generation in llama-server
         }
         let line = line.map_err(|e| format!("stream error: {e}"))?;
+        tick();
         let Some(data) = line.strip_prefix("data:") else { continue };
         let data = data.trim();
         if data == "[DONE]" {
