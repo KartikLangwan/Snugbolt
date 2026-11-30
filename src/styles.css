@@ -792,3 +792,15 @@ body.resizing { cursor: col-resize; user-select: none; }
 .icon-btn.on { color: var(--blue); background: var(--blue-soft); }
 .composer .model-chip { max-width: 220px; } .composer .model-chip .chip-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer .project-chip .chip-t { max-width: 120px; }
+/* While a model answers on a PC without a graphics card every animation frame costs processor time the model needs.
+   Busy indicators therefore move in a few steps per second instead of 60 frames, and the decorative sweep line is gone. */
+.orb { animation-timing-function: steps(10); }
+.shimmer { animation-timing-function: steps(14); }
+.toolcard.running .tc-head { animation-timing-function: steps(12); }
+.spin { animation-timing-function: steps(8); }
+.thinking span { animation-timing-function: steps(5); }
+.main-top.busy::after { display: none; }
+.md-part { display: contents; }
+.md.live > .md-part:last-child > :last-child::after { content: ""; display: inline-block; width: 8px; height: 16px; margin-left: 3px; vertical-align: -2px; border-radius: 2px; background: var(--bolt); animation: blink 1s steps(2) infinite; }
+.md.live > .md-part::after { content: none; display: none; }
+.md.live > :last-child::after, .md.live > .md-part:last-child > :last-child::after { animation: none; opacity: .7; } /* a steady cursor: a blinking one restarts its animation on every redraw */

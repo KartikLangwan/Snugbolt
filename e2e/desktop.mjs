@@ -25,6 +25,8 @@ const pickModel = async (label) => {
   // done when the chip names the new model and nothing is loading any more
   await b.waitUntil(async () => { const t = await chipText(); return t.includes(label) && !(await exists(".model-chip .spin")) && (await exists(".model-chip .dot.on")) && !/Loading/i.test(t); }, { timeout: 240000, interval: 1000 });
 };
+// In a narrow window the side panel is a drawer that starts closed: open it before using its tabs.
+const openPanel = async () => { if (!(await exists(".rp-tabs"))) { await (await $("[data-testid=panel-toggle]")).click(); await waitFor(".rp-tabs", 5000); } };
 const newChat = async () => { await (await $("//button[contains(.,'New chat') or contains(.,'New session')]")).click(); await waitFor(".empty-hero"); };
 const shot = (n) => b.saveScreenshot(`${process.env.SHOTS ?? "/tmp"}/desktop-${n}.png`);
 const ONLY = process.env.ONLY ? process.env.ONLY.split(",") : null;
@@ -99,7 +101,7 @@ await step("project", async () => {
   ok((await b.execute(() => document.querySelector(".proj.on .proj-row .t")?.textContent ?? "")) === "project", "the sidebar shows the session under its project");
 });
 await step("undo-all", async () => {
-  await (await $("//div[contains(@class,'rp-tabs')]//button[contains(.,'Changes')]")).click();
+  await openPanel(); await (await $("//div[contains(@class,'rp-tabs')]//button[contains(.,'Changes')]")).click();
   await (await $("//button[contains(.,'Undo all changes in this session')]")).click();
   await (await $("//button[contains(.,'Click again')]")).click();
   await b.pause(1500);
@@ -107,7 +109,7 @@ await step("undo-all", async () => {
   ok(src.includes("a - b"), "Undo all puts the file back as it was");
 });
 await step("terminal", async () => {
-  await (await $("//div[contains(@class,'rp-tabs')]//button[contains(.,'Terminal')]")).click();
+  await openPanel(); await (await $("//div[contains(@class,'rp-tabs')]//button[contains(.,'Terminal')]")).click();
   const inp = await $(".term-input input"); await inp.click(); await inp.setValue("node test.js"); await b.keys("Enter");
   await b.waitUntil(async () => (await (await $("[data-testid=term-screen]")).getText()).includes("FAIL"), { timeout: 30000 });
   ok(true, "the terminal runs a real command in the project and shows its output");

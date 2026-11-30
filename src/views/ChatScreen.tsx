@@ -267,7 +267,7 @@ export function ChatScreen(p: Props) {
       if (cid === null) return;
       if (isTesting()) await stopQuickTest(); // the user's message always wins over the background tool check
       p.onBusy(cid);
-      // Tokens are drawn at most every 50 ms instead of one re-render per token: on a PC without a graphics card
+      // Tokens are drawn at most every 100 ms instead of one re-render per token: on a PC without a graphics card
       // every screen update takes CPU away from the model. Anything that is not text is drawn at once.
       const origin = cloudSel ? `${cloudSel.info.lan ? "lan" : "cloud"}:${cloudSel.info.provider.name}` : "local";
       let pending: StreamEvent[] = [];
@@ -282,7 +282,7 @@ export function ChatScreen(p: Props) {
         (ev) => {
           if (ev.type === "tool" && ev.card.status === "pending_approval" && !activeRef.current) live(() => toast.info(t("chat.approvalWaiting")));
           pending.push(ev);
-          if (ev.type === "token" || ev.type === "think") { if (timer === null) timer = setTimeout(() => flush(), 50); }
+          if (ev.type === "token" || ev.type === "think") { if (timer === null) timer = setTimeout(() => flush(), 100); }
           else flush();
         },
       );

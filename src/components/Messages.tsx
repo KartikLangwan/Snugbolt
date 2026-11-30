@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { Icon } from "../lib/icons";
 import { splitAttachments } from "../lib/attachments";
 import { splitImages } from "../lib/images";
@@ -90,6 +90,33 @@ export function ThinkBlock({ text, live }: { text: string; live?: boolean }) {
   );
 }
 
+/** Where finished blocks end: the last blank line that is not inside a code fence. */
+export function stableSplit(text: string): number {
+  let fence = false, cut = 0;
+  const lines = text.split("\n");
+  let pos = 0;
+  for (let i = 0; i < lines.length - 1; i++) {
+    const l = lines[i];
+    if (/^\s*(```|~~~)/.test(l)) fence = !fence;
+    pos += l.length + 1;
+    if (!fence && l.trim() === "" && i > 0) cut = pos;
+  }
+  return cut;
+}
+
+/** While an answer streams, finished paragraphs are drawn once; only the paragraph being written is redrawn. */
+function LiveMarkdown({ text, copy, onClick }: { text: string; copy: string; onClick: (e: React.MouseEvent<HTMLDivElement>) => void }) {
+  const cut = stableSplit(text);
+  const head = text.slice(0, cut);
+  const headHtml = useMemo(() => (head ? renderMarkdown(head, { copy }) : ""), [head, copy]);
+  return (
+    <div className="md live" onClick={onClick}>
+      {headHtml && <div className="md-part" dangerouslySetInnerHTML={{ __html: headHtml }} />}
+      <div className="md-part" dangerouslySetInnerHTML={{ __html: renderMarkdown(text.slice(cut), { copy }) }} />
+    </div>
+  );
+}
+
 /** Assistant text rendered as markdown. Copy buttons inside code blocks are handled by delegation. */
 export const AiMsg = memo(function AiMsg({ text, live, stats, onRetry, onContinue, origin }: { text: string; live?: boolean; stats?: { tps: number; tokens: number; truncated?: boolean }; onRetry?: () => void; onContinue?: () => void; origin?: string }) {
   const t = useT();
@@ -112,7 +139,7 @@ export const AiMsg = memo(function AiMsg({ text, live, stats, onRetry, onContinu
     <div className="msg-ai">
       <img className="ai-avatar" src="/logo.png" alt="" />
       <div className="ai-body">
-        <div className={"md" + (live ? " live" : "")} onClick={onClick} dangerouslySetInnerHTML={{ __html: renderMarkdown(text, { copy: t("chat.copy") }) }} />
+        {live ? <LiveMarkdown text={text} copy={t("chat.copy")} onClick={onClick} /> : <div className="md" onClick={onClick} dangerouslySetInnerHTML={{ __html: renderMarkdown(text, { copy: t("chat.copy") }) }} />}
         {!live && (
           <div className="msg-actions">
             {origin?.startsWith("cloud") ? <span className="pill blue" title={t("badge.cloud.help", { name: origin.slice(6) })}><Icon name="globe" size={12} />{t("badge.cloud")}{origin.length > 6 ? ` · ${origin.slice(6)}` : ""}</span>
