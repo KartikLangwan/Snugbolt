@@ -437,8 +437,11 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
             }
         }
         // A reply that is going nowhere is not accepted as the answer: say what is wrong and let the model try again.
-        if reply.tool_calls.is_empty() && !force_text && !reply.truncated && out.recoveries < max_rec && !host.cancelled() {
-            let nudge: Option<(&str, String)> = if reply.content.trim().is_empty() {
+        // After the tool steps run out, only an empty reply is sent back: the model must still answer in words.
+        if reply.tool_calls.is_empty() && (!force_text || reply.content.trim().is_empty()) && !reply.truncated && out.recoveries < max_rec && !host.cancelled() {
+            let nudge: Option<(&str, String)> = if reply.content.trim().is_empty() && force_text {
+                Some(("empty reply", "Your last reply was empty. No more tools now: write your answer in words, from what you already know.".into()))
+            } else if reply.content.trim().is_empty() {
                 Some(("empty reply", "Your last reply was empty. Continue the task: call a tool, or give your answer in words.".into()))
             } else if is_repetitive(&reply.content) {
                 Some(("repeating itself", "You were repeating yourself. Stop, and give a short different answer, or call the next tool.".into()))
@@ -462,7 +465,7 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
         msgs.push(ChatMsg { role: "assistant".into(), content: reply.content.clone(), tool_calls: reply.tool_calls.clone(), tool_call_id: None, images: vec![] });
 
         if reply.tool_calls.is_empty() || force_text {
-            if reply.content.trim().is_empty() && out.recoveries > 0 {
+            if reply.content.trim().is_empty() {
                 // Retries did not help: say so instead of leaving an empty answer.
                 let msg = "I got stuck and could not continue. Press Retry, or rephrase the request.";
                 host.emit(&StreamEvent::Token { text: msg.into() });
@@ -1154,6 +1157,27 @@ mod tests {
         let o = run_agent(&mut llm, &mut host, &ws, Mode::Chat, Posture::Ask, Mode::Chat.max_steps(), &mut m).unwrap();
         assert_eq!(o.final_text, "final");
         assert!(llm.1 <= Mode::Chat.max_steps() + 2);
+    }
+
+    /// Answers with tool calls while tools are offered, then (tools taken away) first an empty reply, then a real one.
+    struct EmptyAtTheEnd(usize, Vec<bool>);
+    impl Llm for EmptyAtTheEnd {
+        fn complete(&mut self, _m: &[ChatMsg], tools: Option<&Value>, _d: &mut dyn FnMut(Delta)) -> Result<LlmReply, String> {
+            self.1.push(tools.is_some());
+            if tools.is_some() { self.0 += 1; return Ok(call(&self.0.to_string(), "list_dir", json!({"path": format!("d{}", self.0)}))); }
+            Ok(if self.1.iter().filter(|t| !**t).count() == 1 { say("") } else { say("banana") })
+        }
+    }
+
+    #[test]
+    fn an_empty_reply_after_the_tool_limit_is_asked_again_never_left_empty() {
+        let (_d, ws) = setup();
+        let mut llm = EmptyAtTheEnd(0, vec![]);
+        let mut host = TestHost::new(true);
+        let mut m = msgs();
+        let o = run_agent(&mut llm, &mut host, &ws, Mode::Chat, Posture::Ask, Mode::Chat.max_steps(), &mut m).unwrap();
+        assert_eq!(o.final_text, "banana", "the model was asked once more and answered");
+        assert!(m.iter().any(|x| x.role == "user" && x.content.contains("No more tools now")));
     }
 
     #[test]

@@ -865,3 +865,11 @@ body.resizing { cursor: col-resize; user-select: none; }
 .goal-bar { display: flex; align-items: center; gap: 8px; max-width: 820px; width: 100%; margin: 0 auto 6px; padding: 6px 8px 6px 12px; border-radius: 12px; background: color-mix(in srgb, var(--blue) 9%, var(--panel)); border: 1px solid color-mix(in srgb, var(--blue) 25%, var(--line)); font-size: 13px; animation: pop .18s ease; }
 .goal-bar > svg { color: var(--blue); flex: none; } .goal-bar b { color: var(--blue); flex: none; }
 .goal-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Message queue (messages sent while an answer is being written), above the message box. */
+.queue { max-width: 820px; width: 100%; margin: 0 auto 6px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); padding: 6px; display: flex; flex-direction: column; gap: 2px; animation: pop .18s ease; }
+.queue-head { display: flex; align-items: center; gap: 8px; padding: 2px 6px 4px; font-size: 12.5px; }
+.queue-head > svg { color: var(--blue); } .queue-head .btn-primary { margin-left: auto; } .queue-head .link-btn { margin-left: auto; } .queue-head .btn-primary + .link-btn { margin-left: 0; }
+.queue-item { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 8px; border-radius: 10px; background: var(--panel-2); color: var(--muted); font-size: 13px; }
+.queue-n { width: 18px; height: 18px; border-radius: 6px; display: grid; place-items: center; background: var(--blue-soft); color: var(--blue); font-size: 11px; font-weight: 700; flex: none; }
+.queue-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.send.queue-btn { margin-right: 6px; background: var(--blue-soft); color: var(--blue); box-shadow: none; }

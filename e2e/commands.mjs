@@ -68,6 +68,32 @@ ok((await p.locator(".msg-ai .md h3").count()) >= 2, "then writes a report with 
 await p.click("[data-testid=research-chip]");
 ok((await p.locator("[data-testid=research-chip]").count()) === 0, "the chip turns it off again");
 
+// Message queue: messages sent while an answer is being written wait and go out one by one.
+await p.click("text=New chat");
+await p.fill(".composer textarea", "Write a long markdown answer with a table and code"); await p.keyboard.press("Enter");
+await p.waitForSelector(".composer .send.stop");
+await p.fill(".composer textarea", "First follow-up"); await p.keyboard.press("Enter");
+await p.fill(".composer textarea", "Second follow-up"); await p.click("[data-testid=queue-add]");
+ok((await p.locator("[data-testid=queue-item]").count()) === 2, "Enter (or the queue button) while answering puts messages in the queue");
+ok((await p.inputValue(".composer textarea")) === "", "the box is free again for the next message");
+ok((await p.locator(".cf-hint").innerText()).includes("2 queued"), "the hint says how many are waiting");
+await p.waitForFunction(() => document.querySelectorAll(".msg-user").length === 3 && !document.querySelector("[data-testid=queue-item]") && !document.querySelector(".composer .send.stop"), null, { timeout: 60000 });
+{ const u = await p.locator(".msg-user").allInnerTexts(); ok(u[1].includes("First") && u[2].includes("Second"), "after the answer they go out by themselves, in order"); }
+// Stop pauses the queue; Send queued goes on.
+await p.fill(".composer textarea", "Write a long markdown answer with a table and code again"); await p.keyboard.press("Enter");
+await p.waitForSelector(".composer .send.stop");
+await p.fill(".composer textarea", "Waiting message"); await p.keyboard.press("Enter");
+await p.keyboard.press("Escape"); await idle();
+await p.waitForSelector("[data-testid=queue-resume]");
+ok((await p.locator("[data-testid=queue-item]").count()) === 1, "Stop (Esc) keeps the queue but pauses it");
+await p.waitForTimeout(800);
+ok((await p.locator(".msg-user").count()) === 4, "a paused queue does not send by itself");
+// Edit puts a queued message back into the box.
+await p.click("[data-testid=queue-item] button[aria-label^='Edit']");
+ok((await p.inputValue(".composer textarea")) === "Waiting message" && (await p.locator("[data-testid=queue-item]").count()) === 0, "Edit puts the queued message back into the box");
+await p.keyboard.press("Enter"); await idle();
+ok((await p.locator(".msg-user").count()) === 5, "and it can be sent from there");
+
 ok(errors.length === 0, "no page errors" + (errors.length ? ": " + errors.slice(0, 3).join(" | ") : ""));
 await b.close();
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");

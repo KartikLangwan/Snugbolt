@@ -207,7 +207,11 @@ export function ChatScreen(p: Props) {
   }, [addPaths, p.active]);
 
   // A message sent while the model is still loading waits and goes out once the model is ready.
-  const [queued, setQueued] = useState(false);
+  // Messages sent while an answer is being written (or the model loads, or another chat answers) wait here and go out one
+  // by one, like Claude Code. Stop or a failed answer pauses the queue, so nothing piles up on a broken engine.
+  const [queue, setQueue] = useState<Queued[]>([]);
+  const [paused, setPaused] = useState(false);
+  const runFailed = useRef(false);
   // Deep research (Chat) stays on until it is switched off, like a mode.
   const [research, setResearch] = useState(false);
   // /goal: a goal kept in view for this chat (saved per chat; a new chat keeps it until it is created).
@@ -231,12 +235,12 @@ export function ChatScreen(p: Props) {
     } catch (e) { toast.error(cleanError(e)); }
   }, [p.title, items, t]);
 
-  const send = useCallback(async (opts: { regenerate?: boolean; edit?: { from: number; text: string }; text?: string } = {}) => {
+  const send = useCallback(async (opts: { regenerate?: boolean; edit?: { from: number; text: string }; text?: string; queued?: Queued } = {}) => {
     const regenerate = !!opts.regenerate;
-    const typed = opts.text ?? input.trim();
+    const typed = opts.queued?.text ?? opts.text ?? input.trim();
     if (busyRef.current || p.loadingId !== null) return;
     if (!regenerate && !opts.edit && !typed && attachments.length === 0 && pictures.length === 0) return;
-    const text = opts.text !== undefined ? opts.text : opts.edit ? opts.edit.text : regenerate ? typed : withImages(withAttachments(typed || (pictures.length ? t("pic.default") : t("attach.default")), attachments), pictures.map((x) => x.name));
+    const text = opts.queued ? opts.queued.text : opts.text !== undefined ? opts.text : opts.edit ? opts.edit.text : regenerate ? typed : withImages(withAttachments(typed || (pictures.length ? t("pic.default") : t("attach.default")), attachments), pictures.map((x) => x.name));
     const lastUser = [...items].reverse().find((i) => i.kind === "user");
     const sendText = regenerate ? (lastUser?.kind === "user" ? lastUser.text : "") : text;
     if (regenerate && !sendText) return;
@@ -249,6 +253,7 @@ export function ChatScreen(p: Props) {
     }
     stick.current = true;
     busyRef.current = true;
+    runFailed.current = false;
     setBusy(true);
     const run = ++runRef.current;
     const live = (fn: () => void) => { if (runRef.current === run) fn(); };
@@ -262,6 +267,15 @@ export function ChatScreen(p: Props) {
         // Drop the old message and everything after it from the screen; Rust drops it from storage.
         setItems((x) => { const i = x.findIndex((y) => y.kind === "user" && y.id === opts.edit!.from); return [...(i >= 0 ? x.slice(0, i) : x), { kind: "user", key: "u" + Date.now(), text }]; });
       } else if (opts.text !== undefined) {
+        setItems((x) => [...x, { kind: "user", key: "u" + Date.now(), text }]);
+      } else if (opts.queued) {
+        // A message from the queue: like a typed one, but what is in the box now (the next message) stays there.
+        if (cid === null) {
+          const c = await backend.createChat(s.autoTitle ? opts.queued.title : t("chat.untitled"), p.mode, isCode ? p.project : undefined);
+          cid = c.id; idRef.current = c.id;
+          if (draftGoal) { setSetting("goals", JSON.stringify({ ...goals, [String(c.id)]: draftGoal })); setDraftGoal(""); }
+          await p.onChatCreated(c.id);
+        }
         setItems((x) => [...x, { kind: "user", key: "u" + Date.now(), text }]);
       } else {
         setInput("");
@@ -296,6 +310,7 @@ export function ChatScreen(p: Props) {
         { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: cloudSel ? Number(s.temperature) || 0.7 : effective(p.engine.model).temp, web: s.webSearch || (research && !isCode), searchEngine: String(s.searchEngine), regenerate, editFrom: opts.edit?.from, maxSteps: isCode ? Number(s.maxSteps) || 20 : undefined, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, think: (["auto", "on", "off"].includes(s.thinking) ? s.thinking : "auto") as "auto" | "on" | "off", interpreter: !!s.interpreter, browser: !!s.aiBrowser && !inWeb, helperModel: helperPath, browserWindow: !!s.browserWindow, maxRetries: Math.max(0, Math.min(10, Number(s.maxRetries) || 0)), cloud: cloudSel ? { provider: cloudSel.info.provider.id, model: cloudSel.model } : undefined, customInstructions: [buildInstructions({ customInstructions: String(s.customInstructions || ""), personas: String(s.personas || ""), activePersona: String(s.activePersona || ""), memoryOn: !!s.memoryOn, memory: String(s.memory || "[]") }), goal ? `The user's goal for this conversation: ${goal}. Work towards it and say when it is reached.` : ""].filter(Boolean).join("\n"), research: research && !isCode },
         (ev) => {
           if (ev.type === "tool" && ev.card.status === "pending_approval" && !activeRef.current) live(() => toast.info(t("chat.approvalWaiting")));
+          if (ev.type === "error") runFailed.current = true;
           pending.push(ev);
           if (ev.type === "token" || ev.type === "think") { if (timer === null) timer = setTimeout(() => flush(), 100); }
           else flush();
@@ -303,6 +318,7 @@ export function ChatScreen(p: Props) {
       );
       flush();
     } catch (e) {
+      runFailed.current = true;
       flush();
       live(() => setItems((x) => applyEvent(x, { type: "error", message: cleanError(e) })));
     } finally {
@@ -312,13 +328,34 @@ export function ChatScreen(p: Props) {
     }
   }, [input, items, attachments, pictures, cloudSel, s.cloudWarn, s.cloudWarned, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, s.thinking, s.interpreter, s.aiBrowser, s.browserWindow, helperPath, s.maxRetries, s.customInstructions, s.personas, s.activePersona, s.memoryOn, s.memory, posture, isCode, p, t, goal, research, draftGoal, goals]);
   useEffect(() => {
-    if (!queued || p.loadingId !== null || p.otherBusy) return;
-    if (p.engine.running || cloudSel) { setQueued(false); void send(); return; }
-    // The engine status can arrive a moment after loading ends; if it never does the load failed,
-    // and the text stays in the box so nothing is lost.
-    const id = setTimeout(() => setQueued(false), 8000);
-    return () => clearTimeout(id);
-  }, [queued, p.loadingId, p.otherBusy, p.engine.running, cloudSel, send]);
+    if (!queue.length || paused || busy || busyRef.current || p.loadingId !== null || p.otherBusy) return;
+    if (runFailed.current) { runFailed.current = false; setPaused(true); return; } // the last answer failed: wait for the user
+    if (!(p.engine.running || cloudSel)) {
+      // The engine status can arrive a moment after loading ends; if it never does, the load failed: pause, nothing is lost.
+      const id = setTimeout(() => setPaused(true), 8000);
+      return () => clearTimeout(id);
+    }
+    const [first, ...rest] = queue;
+    setQueue(rest);
+    void send({ queued: first });
+  }, [queue, paused, busy, p.loadingId, p.otherBusy, p.engine.running, cloudSel, send]);
+  /** Put the message in the box into the queue (with its attachments and pictures). */
+  const enqueue = useCallback(() => {
+    const typed = input.trim();
+    if (!typed && !attachments.length && !pictures.length) return;
+    const text = withImages(withAttachments(typed || (pictures.length ? t("pic.default") : t("attach.default")), attachments), pictures.map((x) => x.name));
+    const title = titleFrom(typed, attachments[0]?.name ?? (pictures.length ? t("pic.default") : t("chat.untitled")));
+    setQueue((q) => [...q, { id: "q" + Date.now() + Math.random().toString(36).slice(2, 6), text, title, typed, attachments, pictures }]);
+    setInput(""); setAttachments([]); setPictures([]); picCount.current = 0;
+    setPaused(false);
+  }, [input, attachments, pictures, t]);
+  /** Edit a queued message: it goes back into the box (if the box is empty) and leaves the queue. */
+  const editQueued = useCallback((q: Queued) => {
+    if (input.trim() || attachments.length || pictures.length) { toast.info(t("queue.boxBusy")); return; }
+    setQueue((x) => x.filter((y) => y.id !== q.id));
+    setInput(q.typed); setAttachments(q.attachments); setPictures(q.pictures); picCount.current = q.pictures.length;
+    setFocusTick((n) => n + 1);
+  }, [input, attachments, pictures, t]);
 
   const agentRuns = useMemo<AgentRun[]>(() => items.flatMap((i) => (i.kind === "tool" && i.card.name === "run_command" && (i.card.status === "done" || i.card.status === "error") ? [{ id: i.card.id, command: i.card.args.command ?? "", output: i.card.output ?? "", ok: i.card.status === "done" }] : [])), [items]);
 
@@ -436,6 +473,22 @@ export function ChatScreen(p: Props) {
 
   const composer = (
     <>
+    {queue.length > 0 && (
+      <div className="queue" data-testid="queue" aria-label={t("queue.title")}>
+        <div className="queue-head"><Icon name="layers" size={13} /><b>{t("queue.title")}</b><span className="muted">{paused ? t("queue.paused") : busy || p.loadingId !== null || p.otherBusy ? t("queue.waiting") : t("queue.next")}</span>
+          {paused && <button className="btn-primary sm" onClick={() => setPaused(false)} data-testid="queue-resume"><Icon name="arrowUp" size={13} />{t("queue.resume", { n: queue.length })}</button>}
+          {queue.length > 1 && <button className="link-btn" onClick={() => setQueue([])}>{t("queue.clear")}</button>}
+        </div>
+        {queue.map((q, i) => (
+          <div key={q.id} className="queue-item" data-testid="queue-item">
+            <span className="queue-n">{i + 1}</span>
+            <span className="queue-t" title={q.typed}>{q.typed || q.title}{(q.attachments.length + q.pictures.length) > 0 && <span className="muted"> · {t("queue.files", { n: q.attachments.length + q.pictures.length })}</span>}</span>
+            <button className="icon-btn sm" onClick={() => editQueued(q)} title={t("queue.edit")} aria-label={t("queue.edit")}><Icon name="edit" size={13} /></button>
+            <button className="icon-btn sm" onClick={() => setQueue((x) => x.filter((y) => y.id !== q.id))} title={t("queue.remove")} aria-label={t("queue.remove")} data-testid="queue-remove"><Icon name="x" size={13} /></button>
+          </div>
+        ))}
+      </div>
+    )}
     {goal && <div className="goal-bar" data-testid="goal-bar"><Icon name="target" size={14} /><b>{t("goal.label")}</b><span className="goal-t" title={goal}>{goal}</span><button className="icon-btn sm" onClick={() => { setGoal(""); toast.info(t("goal.cleared")); }} aria-label={t("goal.remove")} title={t("goal.remove")}><Icon name="x" size={13} /></button></div>}
     {!cloudSel && <ResourceNotice usage={usage} thermal={thermal} model={loadedModel} ctx={p.engine.ctx || effective(p.engine.model).ctx} isCode={isCode} onSetCtx={setCtx} onManage={p.onManage} />}
     <Composer
@@ -447,8 +500,9 @@ export function ChatScreen(p: Props) {
           else if (arg) { setSetting("memory", JSON.stringify([...parseMemory(String(s.memory || "[]")), arg.slice(0, 300)])); setSetting("memoryOn", true); toast.ok(t("memory.saved")); }
           setInput(""); return;
         }
-        if (p.loadingId !== null || p.otherBusy) setQueued(true); else void send();
-      }} onStop={() => void backend.cancelChat()} busy={busy}
+        if (busy || p.loadingId !== null || p.otherBusy) enqueue(); else { setPaused(false); void send(); }
+      }}
+      onQueue={enqueue} onStop={() => { if (queue.length) setPaused(true); void backend.cancelChat(); }} busy={busy}
       placeholder={isCode ? t("chat.placeholderCode") : t("chat.placeholder")}
       webOn={s.webSearch} onToggleWeb={() => setSetting("webSearch", !s.webSearch)}
       interpreterOn={!!s.interpreter} onToggleInterpreter={() => setSetting("interpreter", !s.interpreter)}
@@ -465,8 +519,7 @@ export function ChatScreen(p: Props) {
         <PosturePicker value={posture} onChange={(v) => setSetting("posture", v)} />
       </> : undefined}
       right={<ModelPicker onCancelLoad={p.onCancelLoad} engine={p.engine} models={p.models} hw={p.hw} loadingId={p.loadingId} onLoad={(m) => { setSetting("activeCloud", ""); if (!(p.engine.running && p.engine.model === m.id)) p.onLoad(m); }} onUnload={p.onUnload} onManage={p.onManage} cloud={providers ?? []} activeCloud={cloudSel ? String(s.activeCloud) : ""} onPickCloud={(pr, m) => { setSetting("activeCloud", `${pr}|${m}`); }} />}
-      disabledReason={queued ? (p.otherBusy ? t("chat.queuedOther") : t("chat.queued")) : p.loadingId !== null ? t("picker.loading") : noFolder ? t("code.needFolder") : toolTest ? t("tooltest.running", { done: toolTest.done, total: toolTest.total }) : undefined}
-      sendDisabled={queued}
+      disabledReason={queue.length && paused ? t("queue.pausedHint") : queue.length && p.otherBusy ? t("chat.queuedOther") : queue.length && p.loadingId !== null ? t("chat.queued") : queue.length && busy ? t("queue.hint", { n: queue.length }) : p.loadingId !== null ? t("picker.loading") : noFolder ? t("code.needFolder") : toolTest ? t("tooltest.running", { done: toolTest.done, total: toolTest.total }) : undefined}
       focusTick={focusTick}
       onSlash={slash} slashCode={isCode}
       ctx={ctxWindow > 0 ? { used: ctxUsed, total: ctxWindow, exact: ctxExact > 0, last: lastStats, modelBytes: cloudSel ? undefined : loadedModel?.size_bytes, temp: cloudSel ? undefined : thermal ?? undefined, freeMb: usage?.ram_free_mb, onSet: cloudSel || !loadedModel ? undefined : setCtx } : undefined}
@@ -552,6 +605,9 @@ export function ChatScreen(p: Props) {
     </div>
   );
 }
+
+/** A message waiting in the queue: the text as it will be sent, plus what was typed and attached (to edit it again). */
+interface Queued { id: string; text: string; title: string; typed: string; attachments: Attachment[]; pictures: { name: string; url: string }[] }
 
 /** The window's width, kept up to date. */
 function useWindowWidth(): number {

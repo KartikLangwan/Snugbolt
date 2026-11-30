@@ -13,6 +13,8 @@ interface Props {
   onChange: (v: string) => void;
   onSend: () => void;
   onStop: () => void;
+  /** While an answer is being written: put the message into the queue instead of sending it now. */
+  onQueue?: () => void;
   busy: boolean;
   placeholder: string;
   webOn: boolean;
@@ -203,7 +205,7 @@ export function Composer(p: Props) {
     if (e.key === "Escape" && p.busy) { e.preventDefault(); p.onStop(); return; } // Esc stops the answer, like Claude Code
     if (e.key !== "Enter") return;
     const send = s.enterSends ? !e.shiftKey : e.ctrlKey || e.metaKey;
-    if (send) { e.preventDefault(); if (!p.busy && !p.sendDisabled) p.onSend(); }
+    if (send) { e.preventDefault(); if (p.busy) { if (p.onQueue) p.onQueue(); } else if (!p.sendDisabled) p.onSend(); }
   };
 
   return (
@@ -274,9 +276,10 @@ export function Composer(p: Props) {
           </div>
           <div className="cr-right">
             {p.right}
-            {p.busy ? (
+            {p.busy ? (<>
+              {p.onQueue && (p.value.trim() || p.attachments.length > 0 || p.pictures.length > 0) && <button className="send queue-btn" onClick={p.onQueue} aria-label={t("queue.add")} title={t("queue.add")} data-testid="queue-add"><Icon name="layers" size={16} /></button>}
               <button className="send stop" onClick={p.onStop} aria-label={t("chat.stop")} title={t("chat.stop") + " (Esc)"}><Icon name="stop" size={15} strokeWidth={0} /></button>
-            ) : (
+            </>) : (
               <button className="send" onClick={p.onSend} disabled={(!p.value.trim() && p.attachments.length === 0 && p.pictures.length === 0) || p.sendDisabled} aria-label={t("chat.send")} title={t("chat.send")}><Icon name="arrowUp" size={18} strokeWidth={2.6} /></button>
             )}
           </div>
