@@ -65,7 +65,7 @@ export function ModelsScreen(p: Props) {
         <EngineCard />
         {p.hw && <div className="hw-line muted"><Icon name="cpu" size={14} />{t("models.hardware")}: {p.hw.cpu_name || "CPU"} · {Math.round(p.hw.ram_mb / 1024)} GB RAM · {p.hw.gpu_name ? `${p.hw.gpu_name} (${Math.round(p.hw.vram_mb / 1024)} GB)` : t("models.noGpu")}</div>}
 
-        <ModelList engine={p.engine} models={p.models} loadingId={p.loadingId} onLoad={p.onLoad} onUnload={p.onUnload} onLoadByName={p.onLoadByName} />
+        <ModelList engine={p.engine} models={p.models} loadingId={p.loadingId} onLoad={p.onLoad} onUnload={p.onUnload} onLoadByName={p.onLoadByName} onSearch={() => document.getElementById("hf-discover")?.scrollIntoView({ behavior: "smooth" })} />
 
         <section>
           <div className="sec-head"><h3>{t("welcome.recommended")}</h3></div>

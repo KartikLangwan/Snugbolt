@@ -2,14 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { backend } from "../lib/backend";
 import { Icon } from "../lib/icons";
 import { downloadIds, fmtSize, runSetup, savedName, type SetupProgress, type SetupStage } from "../lib/setup";
-import { downloadModel, getEngineState, importModel, installEngine, refresh, useEngineStore } from "../lib/engineStore";
+import { downloadModel, getEngineState, installEngine, refresh, useEngineStore } from "../lib/engineStore";
 import { cleanError, toast } from "../lib/toast";
-import { openExternal } from "../lib/external";
 import type { RecommendResult, RecPick } from "../lib/types";
 import { useT } from "../lib/useT";
 import { ProgressDetails } from "./ProgressDetails";
 import { fitUi } from "./ModelPicker";
 import { ModelCaps } from "./ModelCaps";
+import { HelpCard } from "./HelpCard";
 import type { Key } from "../i18n";
 
 interface Props {
@@ -108,7 +108,9 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact,
     );
   }
 
-  if (loading) return <div className="rec-loading"><span className="spin" />{t("rec.loading")}</div>;
+  if (loading) return (
+    <div className="rec" aria-busy="true"><div className="rec-grid">{[0, 1, 2].map((i) => <div key={i} className="rec-card skeleton" aria-hidden><i className="sk w40" /><i className="sk w70 tall" /><i className="sk w90" /><i className="sk w60" /><i className="sk btn" /></div>)}</div><div className="muted rec-loading"><span className="spin" />{t("rec.loading")}</div></div>
+  );
   if (error || !rec) return <div className="err-inline">{error || t("rec.error")} <button className="btn sm" onClick={load}>{t("rec.retry")}</button></div>;
 
   // Organised by the app (Rust `recommend`): "Best for your PC", then Standard and Uncensored models in three
@@ -132,7 +134,7 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact,
         <div className="rc-name">{p.label}<ModelCaps tools={p.tools} vision={!!p.mmproj} moe={p.moe} efficient={p.efficient} /></div>
         <div className="muted rc-note">{p.note}</div>
         {isBest && <div className="rec-why">{whyBest(p)}</div>}
-        <div className="rc-meta">{installed && <span className="pill ok"><Icon name="check" size={12} />{t("rec.installed")}</span>}<span className={"pill " + f.cls}>{t(f.key)}</span>{p.role === "uncensored" && <span className="pill unc">{t("model.uncensored")}</span>}<span className="muted">{t("rec.size", { size: fmtSize(size) })}</span></div>
+        <div className="rc-meta">{installed && <span className="pill ok"><Icon name="check" size={12} />{t("rec.installed")}</span>}<span className={"pill " + f.cls}>{t(f.key)}</span>{p.checked && <span className="pill ok" title={t("rec.checked.help")}><Icon name="wrench" size={11} />{t("rec.checked", { score: p.checked })}</span>}{p.role === "uncensored" && <span className="pill unc">{t("model.uncensored")}</span>}<span className="muted">{t("rec.size", { size: fmtSize(size) })}</span></div>
         <div className="rc-speed muted">{p.est_tps != null ? t("rec.speed.cpu", { n: Math.max(1, Math.round(p.est_tps)) }) : p.fit === "too_big" ? t("rec.speed.none") : t("rec.speed.gpu")}</div>
         {p.mmproj && <label className="rc-vision"><input type="checkbox" checked={withVision} onChange={() => toggleVision(p.repo)} /> {t("rec.vision", { size: fmtSize(p.mmproj.size) })}</label>}
         {installed
@@ -141,18 +143,8 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact,
       </div>
     );
   };
-  const help = (key: string, label?: string) => (
-    <div key={key} className="rec-card help" data-testid="rec-empty">
-      {label && <div className="rc-top"><span className="rc-role">{label}</span></div>}
-      <div className="rc-name">{t("rec.help.title")}</div>
-      <div className="muted rc-note">{t("rec.help.text")}</div>
-      <div className="row gap" style={{ justifyContent: "flex-start", flexWrap: "wrap" }}>
-        {onSearch && <button className="btn sm" onClick={onSearch}><Icon name="search" size={13} />{t("rec.help.search")}</button>}
-        <button className="btn sm" onClick={() => void importModel().then((f) => { if (f) void refresh(); })}><Icon name="plus" size={13} />{t("rec.help.import")}</button>
-        <button className="link-btn" onClick={() => void openExternal("https://kartiklangwan.runs-on.dev")}>{t("rec.help.site")}</button>
-      </div>
-    </div>
-  );
+  const help = (key: string, label?: string) => <HelpCard key={key} label={label} onSearch={onSearch} />;
+
   // First view: only three top models: the best for this PC, a light fast one, and the best uncensored one.
   // The whole catalog (both groups, three tiers each, filters) opens under "More options".
   const top: { p: RecPick; label: string | null; best?: boolean }[] = [];

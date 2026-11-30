@@ -49,7 +49,7 @@ may ask you to confirm the first time.
 **Code** (in the spirit of Claude Code)
 - Add project folders; four permission modes: Plan, Ask, Accept edits, Full access
 - Read, search, edit, write and run commands; every edit is a diff you approve; undo one edit or the whole session
-- Files, Changes (with git) and a Terminal side panel; slash commands, `@file` mentions, a live task list
+- Files, Changes (with git; open any changed file or show it in Explorer), a real-feeling Terminal and a Browser side panel; slash commands, `@file` mentions, a live task list
 - Safe by design: paths cannot leave the project, dangerous commands never run, edits refuse to overwrite newer work
 
 **Tool calling that small models can do**
@@ -58,7 +58,7 @@ may ask you to confirm the first time.
 - A full 30-question self-test in Models
 
 **Models**
-- Recommended for *your* PC: a light model and a medium Mixture-of-Experts model, each also as an uncensored build
+- The top three models for *your* PC first (best for this PC, a light one, an uncensored one); **More options** opens every category (Fast MoE, Everyday, Best quality, Vision, Coding, Uncensored). Each is checked for tool calling
 - Hugging Face search and resumable downloads, import any `.gguf`, per-model context and temperature, speed test
 
 **Connections**
@@ -66,6 +66,9 @@ may ask you to confirm the first time.
 - Optional cloud providers with your own key, stored in the Windows Credential Manager; one warning before the first cloud message, never a silent switch
 - **Browser access** like Ollama's local server (off by default, protected by a token)
 - MCP tool servers, off until you enable them
+- **AI browser** (off by default): the AI opens pages in a side panel with your Edge or Chrome and an empty profile, reads, clicks, types and takes screenshots; pages on this PC or your network are never opened by it
+- **Helper model** (off by default): a small second model that does lookups for the main one
+- A context slider (4k to 128k) with the memory each size needs; 10k to 20k by default, chosen for your PC
 
 **Everything else**
 - Chats in local SQLite, settings in the app's data folder (portable mode keeps them), storage and cache cleaning, chat backup

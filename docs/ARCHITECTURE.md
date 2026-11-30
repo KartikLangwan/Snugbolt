@@ -31,6 +31,21 @@ force a plain answer. Tool schemas are sent only for the active mode and enabled
 - **Pictures**: stored as small JPEG files, referenced by `[[image: name]]` markers in the message; sent as image parts when
   the loaded model has a projector (`<model>.mmproj.gguf` next to it, passed as `--mmproj`).
 
+## The AI browser (runtime/browser.rs)
+The model can drive a real browser shown in the side panel. It is the PC's own Edge or Chrome, started by Snugbolt with
+`--remote-debugging-port` on 127.0.0.1 and **its own empty profile folder** (no cookies or logins of the user), controlled over
+the DevTools protocol with one small websocket dependency (`tungstenite`). It is **off by default** (Settings > Connections).
+Tools (`browser_open/read/click/type/screenshot`) are sent to the model only while it is on. Safety: only http(s); addresses on
+this PC or the home network (loopback, private, link-local, `.local`, numeric forms) are refused for the AI, also after
+redirects and clicks; page text is trimmed and marked as untrusted data; clicking and typing are asked first (never in Plan mode,
+free in Full access); in Code mode opening a page asks first because project files could be smuggled out in a URL.
+`tests/live_browser.rs` drives a real Chromium against a local page (open, read, click by words, type + Enter, screenshot).
+
+## The helper model (sub-agent)
+Optional second small model (Settings > AI & Models, switched on in a chat). Only then the `helper` tool exists. It is started
+on a second port when enough memory is free, does read-only work (Plan posture, no commands, no web) and returns at most
+1500 characters, so the main model's context stays free. It stops when the main model is unloaded.
+
 ## Safety model
 - Paths are resolved and must stay inside a workspace folder (symlinks and `..` cannot escape).
 - Dangerous commands (`rm -rf /`, `format`, `curl | sh`, ...) never run, in any mode.
@@ -50,7 +65,7 @@ force a plain answer. Tool schemas are sent only for the active mode and enabled
 
 ## Known limits
 - GPU speed and the Windows installer must be measured on a real Windows PC (CI builds them).
-- Terminal is a line terminal (one command at a time), not a full PTY.
+- The terminal is one scrolling screen with an inline prompt, but one command at a time, not a full PTY (no vim or interactive programs).
 - Scanned PDFs (pictures of pages) have no text; OCR is not included.
 - MCP and cloud providers were tested against mock servers and local OpenAI-compatible endpoints, not against live paid services.
 - Voice output is not built.

@@ -12,6 +12,7 @@ import { useT } from "../lib/useT";
 import { confirmDialog } from "../lib/confirm";
 import { ProgressDetails } from "./ProgressDetails";
 import { ModelCaps, useToolsOk } from "./ModelCaps";
+import { HelpCard } from "./HelpCard";
 
 /** Community builds with the refusal behaviour removed are named "abliterated", "uncensored" or "heretic". */
 export const isUncensored = (id: string) => /abliterat|uncensor|heretic/i.test(id);
@@ -55,6 +56,8 @@ interface Props {
   onUnload: () => Promise<void> | void;
   /** If given, a model the user imports is started right away (which also runs the quick tool check on it). */
   onLoadByName?: (fileName: string) => Promise<void>;
+  /** Where "Search Hugging Face" goes (shown in the empty state). */
+  onSearch?: () => void;
 }
 
 const pctOf = (done: number, total: number) => (total > 1 ? Math.min(100, Math.round((done / total) * 100)) : 0);
@@ -123,7 +126,7 @@ export function ModelList(p: Props) {
     <section data-testid="model-list">
       <div className="sec-head"><h3>{t("models.installed")}</h3><div className="row gap"><button className="btn sm" data-testid="open-models-folder" onClick={() => void backend.openModelsFolder().catch((e) => toast.error(cleanError(e)))}><Icon name="folderOpen" size={14} />{t("models.openFolder")}</button><button className="btn sm" onClick={() => void importFile()}><Icon name="plus" size={14} />{t("models.import")}</button></div></div>
       <DownloadsNow />
-      {p.models.length === 0 && <div className="empty-note">{t("models.noneInstalled")}</div>}
+      {p.models.length === 0 && <><div className="empty-note">{t("models.noneInstalled")}</div><div className="rec-grid"><HelpCard onSearch={p.onSearch} testId="models-empty" /></div></>}
       {p.models.map((m) => {
         const active = p.engine.running && p.engine.model === m.id;
         return (

@@ -696,6 +696,8 @@ export const en = {
   "set.helper": "Helper model (sub-agent)",
   "set.helper.help": "A second, small model that does lookups for the main one (reading files, searching) and reports back, so the main model keeps its context. It starts only when you switch it on in a chat (the + menu or /agents) and only if there is enough free memory.",
   "set.helper.none": "No helper",
+  "rec.checked": "Tools {score}",
+  "rec.checked.help": "Snugbolt's own tool-calling check, run for this model while building the catalog.",
 } as const;
 
 export type Key = keyof typeof en;

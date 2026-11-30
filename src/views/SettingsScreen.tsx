@@ -201,7 +201,7 @@ function EnginePane(p: ModelHandlers) {
     <>
       <h3>{t("settings.sec.engine")}</h3>
       <EngineCard />
-      <ModelList engine={engine} models={models} loadingId={p.loadingId} onLoad={p.onLoad} onUnload={p.onUnload} />
+      <ModelList engine={engine} models={models} loadingId={p.loadingId} onLoad={p.onLoad} onUnload={p.onUnload} onSearch={p.onModels} />
       <h3>{t("settings.sec.get")}</h3>
       <section>
         <div className="sec-head"><h3 className="sub">{t("welcome.recommended")}</h3></div>

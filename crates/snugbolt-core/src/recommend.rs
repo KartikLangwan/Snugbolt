@@ -32,16 +32,26 @@ pub struct Candidate {
     pub moe: bool,
     /// Hybrid architecture (state-space / convolution layers next to attention): long context stays cheap in memory.
     pub efficient: bool,
+    /// The app's own tool-calling check, run for this model on the development machine ("6/6"). None = not run there.
+    pub checked: Option<&'static str>,
+}
+
+impl Candidate {
+    /// Record the result of the tool-calling check that was run for this model.
+    pub const fn checked(mut self, score: &'static str) -> Self {
+        self.checked = Some(score);
+        self
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 const fn c(repo: &'static str, label: &'static str, role: Role, rank: u32, note: &'static str, total_b: f32, active_b: f32, moe: bool) -> Candidate {
-    Candidate { repo, label, role, rank, note, total_b, active_b, moe, efficient: false }
+    Candidate { repo, label, role, rank, note, total_b, active_b, moe, efficient: false, checked: None }
 }
 /// Same as `c`, for a hybrid (state-space / convolution) architecture.
 #[allow(clippy::too_many_arguments)]
 const fn h(repo: &'static str, label: &'static str, role: Role, rank: u32, note: &'static str, total_b: f32, active_b: f32, moe: bool) -> Candidate {
-    Candidate { repo, label, role, rank, note, total_b, active_b, moe, efficient: true }
+    Candidate { repo, label, role, rank, note, total_b, active_b, moe, efficient: true, checked: None }
 }
 
 /// Chosen from the Hugging Face catalog (official or well-known GGUF builds, open licences, native tool
@@ -101,6 +111,8 @@ pub struct Pick {
     pub efficient: bool,
     /// Every catalog model calls tools natively in llama.cpp (checked when it was added).
     pub tools: bool,
+    /// Result of the app's tool-calling check for this model ("6/6"), when it was run.
+    pub checked: Option<String>,
     /// Rough speed on the CPU in tokens per second (None when the GPU holds the whole model).
     pub est_tps: Option<f32>,
 }
@@ -200,7 +212,7 @@ pub fn recommend(items: Vec<(Candidate, Vec<File>)>, vram_bytes: u64, ram_bytes:
         let mmproj = pick_mmproj(&files);
         let fit = estimate_fit(q.size, vram_bytes, ram_bytes);
         let est_tps = if matches!(fit, Fit::Partial) { Some(est_cpu_tps(q.size, c.total_b, c.active_b)) } else { None };
-        picks.push((c.rank, Pick { repo: c.repo.into(), label: c.label.into(), note: c.note.into(), role: c.role, file: q.name, size_bytes: q.size, mmproj, fit, moe: c.moe, rank: c.rank, total_b: c.total_b, active_b: c.active_b, efficient: c.efficient, tools: true, est_tps }));
+        picks.push((c.rank, Pick { repo: c.repo.into(), label: c.label.into(), note: c.note.into(), role: c.role, file: q.name, size_bytes: q.size, mmproj, fit, moe: c.moe, rank: c.rank, total_b: c.total_b, active_b: c.active_b, efficient: c.efficient, tools: true, checked: c.checked.map(String::from), est_tps }));
     }
     // Default: the most capable model that runs well. On the GPU that means it fits; on the CPU it must also
     // be fast enough to be pleasant (about 8 words per second) and leave at least half of the RAM free.
