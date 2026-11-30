@@ -805,7 +805,8 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
 
     let ws = if m == Mode::Code { Workspace::new(st.workspaces().into_iter().map(PathBuf::from).collect()) } else { Workspace::default() };
     let (mut client, origin) = match cloud_client.take() { Some((c, name)) if name.starts_with("lan:") => (c, name), Some((c, name)) => (c, format!("cloud:{name}")), None => (ChatClient::local(base, st.cancel.clone()), "local".to_string()) };
-    client.temperature = opts.temperature.clamp(0.0, 2.0);
+    // Code mode needs exact tool arguments and file edits: a calmer temperature there means fewer invented names and typos.
+    client.temperature = if m == Mode::Code { opts.temperature.clamp(0.0, 0.4) } else { opts.temperature.clamp(0.0, 2.0) };
     if !is_cloud { client.throttle = Some(st.throttle.clone()); } // the temperature guard may slow the local model down
     if !is_cloud { client.thinking = match opts.think.as_deref() { Some("on") => Some(true), Some("off") => Some(false), _ => None }; }
     let mut host = host::TauriHost::new(app.clone(), opts.chat_id, on_event.clone(), ws.roots().first().cloned(), opts.web, opts.search_engine.clone(), std::time::Duration::from_secs(opts.cmd_timeout_secs.unwrap_or(120).clamp(5, 1800)));
