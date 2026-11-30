@@ -6,6 +6,7 @@ import { groupByDay } from "../lib/stream";
 import type { Mode, SearchHit } from "../lib/types";
 import { useT } from "../lib/useT";
 import { projectName } from "./ProjectPicker";
+import { AppMenu, type MenuGroup } from "./AppMenu";
 
 interface Props {
   mode: Mode;
@@ -35,6 +36,8 @@ interface Props {
   onAddProject?: () => void;
   /** Delete a project and its sessions (asks first; files on disk stay). */
   onRemoveProject?: (path: string) => void;
+  /** The app menu (☰): File, Edit, View, Go, Help. */
+  menu?: MenuGroup[];
 }
 
 export function Sidebar(p: Props) {
@@ -79,7 +82,7 @@ export function Sidebar(p: Props) {
       ) : (
         <>
           {c.pinned && <span className="pin-mark"><Icon name="pin" size={12} /></span>}
-          {p.busyChats?.includes(c.id) && <span className="spin sm" title={t("nav.answering")} aria-label={t("nav.answering")} />}
+          {p.busyChats?.includes(c.id) && <span className="busy-dots" role="status" title={t("nav.answering")} aria-label={t("nav.answering")}><i /><i /><i /></span>}
           <span className="t">{c.title}</span>
           <button className="x" aria-label={c.pinned ? t("nav.unpin") : t("nav.pin")} title={c.pinned ? t("nav.unpin") : t("nav.pin")} onClick={(e) => { e.stopPropagation(); p.onPin(c.id, !c.pinned); }}><Icon name="pin" size={14} /></button>
           <button className="x" aria-label={t("chat.rename")} title={t("chat.rename")} onClick={(e) => { e.stopPropagation(); setEditing(c.id); setDraft(c.title); }}><Icon name="edit" size={14} /></button>
@@ -96,6 +99,7 @@ export function Sidebar(p: Props) {
   return (
     <aside className="sidebar">
       <div className="sb-head">
+        {p.menu && <AppMenu groups={p.menu} />}
         <div className="brand"><img src="/logo.png" alt="" /><b>snug<span>bolt</span></b></div>
         <button className="icon-btn" title={t("nav.collapse")} aria-label={t("nav.collapse")} onClick={p.onCollapse}><Icon name="sidebar" /></button>
       </div>

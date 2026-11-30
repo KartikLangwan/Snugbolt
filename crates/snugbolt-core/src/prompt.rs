@@ -49,7 +49,7 @@ pub fn build_system_prompt_full(date: &str, mode: Mode, flags: ToolFlags, model:
         p.push_str("\nHelper: helper(task) asks a small second model to read files or search and report back in a few lines. Use it for lookups so your own context stays free; give it one clear task.");
     }
     if flags.browser && flags.allows("browser_open") {
-        p.push_str("\nBrowser: use browser_open only when web_search and fetch_page are not enough (pages that need clicking, forms, pictures). Then browser_read; click or type by the visible text; browser_screenshot to look at the page.");
+        p.push_str("\nBrowser: use browser_open only when web_search and fetch_page are not enough (clicking, forms, pictures). Click or type by visible text; browser_tab for more tabs.");
     }
     p
 }
@@ -58,6 +58,9 @@ pub fn build_system_prompt_full(date: &str, mode: Mode, flags: ToolFlags, model:
 pub fn estimate_tokens(s: &str) -> usize {
     s.chars().count().div_ceil(4)
 }
+
+/// Added to the start-up prompt in Deep research mode (Chat, switched on by the user). The app adds the source links itself.
+pub const RESEARCH_PROMPT: &str = "\nDeep research mode: do not answer yet. First plan 3 to 6 sub-questions. For each, call web_search, then fetch_page the best 1 or 2 results (official, recent and primary sources first). Read at least 4 different pages in total and compare them. Only then write the report: a short direct answer first, then sections with headings (key facts with numbers and dates, where sources disagree, what is still uncertain). End with \"Sources:\" naming the sites you used, without links.";
 
 #[cfg(test)]
 mod tests {
@@ -81,6 +84,12 @@ mod tests {
         assert!(p.contains("your model is Qwen3.5 4B Instruct"));
         assert!(p.contains("You are Snugbolt, a helpful private AI assistant"));
         assert!(estimate_tokens(&p) <= PROMPT_TOKEN_BUDGET, "{} tokens", estimate_tokens(&p));
+    }
+
+    #[test]
+    fn the_research_text_stays_small() {
+        assert!(estimate_tokens(RESEARCH_PROMPT) <= 140, "{} tokens", estimate_tokens(RESEARCH_PROMPT));
+        assert!(RESEARCH_PROMPT.contains("without links"), "links are added by the app, never written by the model");
     }
 
     #[test]

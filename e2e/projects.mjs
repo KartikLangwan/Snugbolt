@@ -69,8 +69,8 @@ await p.fill(".searchbox input", "");
 await p.click("text=New session"); await send("Fix the bug where parse() creates empty tokens");
 await p.waitForSelector(V + ".toolcard.pending_approval", { timeout: 15000 });
 await p.click(".chat-item:has-text('Explain what this project')");
-ok((await p.locator(".chat-item .spin").count()) === 1, "the waiting session shows a spinner in the sidebar");
-await p.click(".chat-item:has(.spin)");
+ok((await p.locator(".chat-item .busy-dots").count()) === 1, "the waiting session shows a spinner in the sidebar");
+await p.click(".chat-item:has(.busy-dots)");
 await p.waitForSelector(V + ".toolcard.pending_approval", { timeout: 5000 });
 ok(true, "coming back shows the approval card, still waiting");
 for (let i = 0; i < 5 && (await p.locator(V + ".composer .send.stop").count()); i++) { // approve each step (edit, then running the tests)

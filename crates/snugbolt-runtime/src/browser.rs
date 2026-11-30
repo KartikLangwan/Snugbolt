@@ -14,6 +14,8 @@ use tungstenite::{stream::MaybeTlsStream, Message, WebSocket};
 
 /// Text of a page handed to the model (characters).
 pub const MAX_PAGE_CHARS: usize = 6000;
+/// Tabs the AI browser keeps open at most (each one costs memory).
+pub const MAX_TABS: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PageInfo {
@@ -68,18 +70,40 @@ pub fn find_executable() -> Option<PathBuf> {
     c.into_iter().find(|p| p.is_file())
 }
 
+type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
+
+/// One tab: the DevTools target id and its own connection.
+struct Tab { id: String, ws: Socket }
+
+/// One tab as the panel and the AI see it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct TabInfo { pub id: String, pub title: String, pub url: String, pub active: bool }
+
 pub struct Browser {
     child: Child,
-    ws: WebSocket<MaybeTlsStream<TcpStream>>,
+    port: u16,
+    tabs: Vec<Tab>,
+    active: usize,
+    view: (u32, u32),
     next_id: u64,
     pub headless: bool,
     profile: PathBuf,
+}
+
+/// Open a DevTools connection to a tab.
+fn connect(ws_url: &str) -> Result<Socket, String> {
+    let (ws, _) = tungstenite::connect(ws_url).map_err(|e| format!("Could not connect to the browser: {e}"))?;
+    if let MaybeTlsStream::Plain(s) = ws.get_ref() { let _ = s.set_read_timeout(Some(Duration::from_secs(20))); }
+    Ok(ws)
 }
 
 impl Browser {
     /// Start the browser with an empty profile in `profile`. `headless`: no window of its own (the side panel shows it).
     pub fn start(exe: &Path, profile: &Path, headless: bool) -> Result<Browser, String> {
         std::fs::create_dir_all(profile).map_err(|e| e.to_string())?;
+        // A browser left over from an earlier run (the app was killed or crashed) still holds this private profile, and a new one
+        // would close at once. Only processes started with exactly this profile folder are ended: never the user's own browser.
+        end_leftovers(profile);
         let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
         let mut cmd = Command::new(exe);
         cmd.args([
@@ -99,13 +123,103 @@ impl Browser {
         #[cfg(windows)]
         crate::engine::job::assign(&child); // closes with the app, like the engine
         let mut me_child = child;
-        let ws_url = match wait_for_page(port, &mut me_child) { Ok(u) => u, Err(e) => { let _ = me_child.kill(); return Err(e); } };
-        let (ws, _) = tungstenite::connect(ws_url.as_str()).map_err(|e| { let _ = me_child.kill(); format!("Could not connect to the browser: {e}") })?;
-        if let MaybeTlsStream::Plain(s) = ws.get_ref() { let _ = s.set_read_timeout(Some(Duration::from_secs(20))); }
-        let mut b = Browser { child: me_child, ws, next_id: 1, headless, profile: profile.to_path_buf() };
-        b.call("Page.enable", json!({}))?;
-        b.call("Emulation.setDeviceMetricsOverride", json!({"width": 1100, "height": 780, "deviceScaleFactor": 1, "mobile": false}))?;
+        let (id, ws_url) = match wait_for_page(port, &mut me_child) { Ok(u) => u, Err(e) => { let _ = me_child.kill(); return Err(e); } };
+        let ws = connect(&ws_url).map_err(|e| { let _ = me_child.kill(); e })?;
+        let mut b = Browser { child: me_child, port, tabs: vec![Tab { id, ws }], active: 0, view: (1100, 780), next_id: 1, headless, profile: profile.to_path_buf() };
+        b.prepare_tab()?;
         Ok(b)
+    }
+
+    /// A new connection to a tab: page events on, and the page laid out at the panel's size.
+    fn prepare_tab(&mut self) -> Result<(), String> {
+        self.call("Page.enable", json!({}))?;
+        self.call("Emulation.setDeviceMetricsOverride", json!({"width": self.view.0, "height": self.view.1, "deviceScaleFactor": 1, "mobile": false}))?;
+        Ok(())
+    }
+
+    fn devtools(&self, path: &str, put: bool) -> Result<Value, String> {
+        let url = format!("http://127.0.0.1:{}{path}", self.port);
+        let agent = crate::http_local();
+        let r = if put { agent.put(&url).timeout(Duration::from_secs(5)).call().or_else(|_| agent.get(&url).timeout(Duration::from_secs(5)).call()) } else { agent.get(&url).timeout(Duration::from_secs(5)).call() };
+        let r = r.map_err(|e| format!("browser: {e}"))?;
+        let text = r.into_string().map_err(|e| e.to_string())?;
+        Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    }
+
+    /// Every tab, in order. Tabs a page opened by itself (a link with target=_blank, window.open) are picked up here,
+    /// and tabs a page closed are dropped.
+    pub fn tabs(&mut self) -> Result<Vec<TabInfo>, String> {
+        let list = self.devtools("/json/list", false)?;
+        let pages: Vec<&Value> = list.as_array().map(|a| a.iter().filter(|t| t["type"] == "page").collect()).unwrap_or_default();
+        let active_id = self.tabs.get(self.active).map(|t| t.id.clone()).unwrap_or_default();
+        self.tabs.retain(|t| pages.iter().any(|p| p["id"].as_str() == Some(t.id.as_str())));
+        for p in &pages {
+            let id = p["id"].as_str().unwrap_or("").to_string();
+            if id.is_empty() || self.tabs.iter().any(|t| t.id == id) || self.tabs.len() >= MAX_TABS { continue; }
+            if let Some(u) = p["webSocketDebuggerUrl"].as_str() {
+                if let Ok(ws) = connect(u) {
+                    self.tabs.push(Tab { id, ws });
+                    let keep = self.active; self.active = self.tabs.len() - 1; let _ = self.prepare_tab(); self.active = keep;
+                }
+            }
+        }
+        if self.tabs.is_empty() { return Err("The browser has no tabs left.".into()); }
+        self.active = self.tabs.iter().position(|t| t.id == active_id).unwrap_or(self.tabs.len() - 1);
+        Ok(self.tabs.iter().enumerate().map(|(i, t)| {
+            let p = pages.iter().find(|p| p["id"].as_str() == Some(t.id.as_str()));
+            TabInfo { id: t.id.clone(), title: p.and_then(|p| p["title"].as_str()).unwrap_or("").into(), url: p.and_then(|p| p["url"].as_str()).unwrap_or("").into(), active: i == self.active }
+        }).collect())
+    }
+
+    /// Open a new tab and switch to it; `url` is opened in it (checked like any address the AI opens, unless `by_user`).
+    pub fn new_tab(&mut self, url: Option<&str>, by_user: bool) -> Result<PageInfo, String> {
+        if self.tabs.len() >= MAX_TABS { return Err(format!("At most {MAX_TABS} tabs can be open. Close one first.")); }
+        let t = self.devtools("/json/new?about:blank", true)?;
+        let id = t["id"].as_str().ok_or("The browser did not open a tab.")?.to_string();
+        let ws = connect(t["webSocketDebuggerUrl"].as_str().ok_or("The browser did not open a tab.")?)?;
+        self.tabs.push(Tab { id, ws });
+        self.active = self.tabs.len() - 1;
+        self.prepare_tab()?;
+        match url.map(str::trim).filter(|u| !u.is_empty()) { Some(u) => self.navigate_as(u, by_user), None => self.info() }
+    }
+
+    /// Switch to a tab (0-based).
+    pub fn switch_tab(&mut self, index: usize) -> Result<PageInfo, String> {
+        self.tabs()?;
+        if index >= self.tabs.len() { return Err(format!("There is no tab {}; {} are open.", index + 1, self.tabs.len())); }
+        self.active = index;
+        let _ = self.devtools(&format!("/json/activate/{}", self.tabs[index].id), false);
+        self.info()
+    }
+
+    /// Close a tab (0-based). The last tab is not closed: it goes back to an empty page.
+    pub fn close_tab(&mut self, index: usize) -> Result<(), String> {
+        self.tabs()?;
+        if index >= self.tabs.len() { return Err(format!("There is no tab {}; {} are open.", index + 1, self.tabs.len())); }
+        if self.tabs.len() == 1 { self.call("Page.navigate", json!({"url": "about:blank"}))?; return Ok(()); }
+        let mut t = self.tabs.remove(index);
+        let _ = t.ws.close(None);
+        let _ = self.devtools(&format!("/json/close/{}", t.id), false);
+        if self.active >= self.tabs.len() || self.active > index { self.active = self.active.saturating_sub(1).min(self.tabs.len() - 1); }
+        Ok(())
+    }
+
+    /// The tabs as a short text for the model ("1) Title - address (open)").
+    pub fn tabs_text(&mut self) -> Result<String, String> {
+        let tabs = self.tabs()?;
+        Ok(tabs.iter().enumerate().map(|(i, t)| format!("{}) {} - {}{}", i + 1, if t.title.is_empty() { "(no title)" } else { &t.title }, t.url, if t.active { " (open)" } else { "" })).collect::<Vec<_>>().join("\n"))
+    }
+
+    /// Scroll the open page: "down", "up", "top" or "bottom". Says where the page is now.
+    pub fn scroll_page(&mut self, direction: &str) -> Result<String, String> {
+        let js = match direction.trim().to_lowercase().as_str() {
+            "up" => "window.scrollBy(0, -window.innerHeight * 0.8)", "top" => "window.scrollTo(0, 0)",
+            "bottom" => "window.scrollTo(0, document.documentElement.scrollHeight)", _ => "window.scrollBy(0, window.innerHeight * 0.8)" };
+        self.eval(js)?;
+        std::thread::sleep(Duration::from_millis(250));
+        let v = self.eval("({y: Math.round(scrollY), h: document.documentElement.scrollHeight, v: innerHeight})")?;
+        let (y, h, v) = (v["y"].as_f64().unwrap_or(0.0), v["h"].as_f64().unwrap_or(1.0), v["v"].as_f64().unwrap_or(1.0));
+        Ok(format!("Scrolled {direction}. The view now shows {}% to {}% of the page.", (y / h * 100.0).round(), ((y + v) / h * 100.0).min(100.0).round()))
     }
 
     pub fn is_running(&mut self) -> bool { matches!(self.child.try_wait(), Ok(None)) }
@@ -113,11 +227,12 @@ impl Browser {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id += 1;
-        self.ws.send(Message::text(json!({"id": id, "method": method, "params": params}).to_string())).map_err(|e| format!("browser: {e}"))?;
+        let ws = &mut self.tabs[self.active].ws;
+        ws.send(Message::text(json!({"id": id, "method": method, "params": params}).to_string())).map_err(|e| format!("browser: {e}"))?;
         let deadline = Instant::now() + Duration::from_secs(45);
         loop {
             if Instant::now() > deadline { return Err("The browser did not answer in time.".into()); }
-            match self.ws.read().map_err(|e| format!("browser: {e}"))? {
+            match ws.read().map_err(|e| format!("browser: {e}"))? {
                 Message::Text(t) => {
                     let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
                     if v.get("id").and_then(Value::as_u64) != Some(id) { continue; } // an event, not our answer
@@ -182,6 +297,15 @@ impl Browser {
 
     /// Click what the text names (a link, button, ...) or a CSS selector. Real mouse click at the element's centre.
     pub fn click(&mut self, target: &str) -> Result<String, String> {
+        // "x,y" from a screenshot (vision models): a click at that point of the page.
+        if let Some((x, y)) = target.split_once(',').and_then(|(a, b)| Some((a.trim().trim_start_matches(['x', '=', '(']).trim().parse::<f64>().ok()?, b.trim().trim_start_matches(['y', '=']).trim_end_matches(')').trim().parse::<f64>().ok()?))) {
+            let info = self.click_at(x, y)?;
+            if info.url != "about:blank" && check_url(&info.url).is_err() {
+                let _ = self.call("Page.navigate", json!({"url": "about:blank"}));
+                return Err("The click led to an address on this PC or your home network, so it was closed.".into());
+            }
+            return Ok(format!("Clicked at {x},{y}. Now on: {} ({})", info.title, info.url));
+        }
         let js = format!("(function(t){{{FIND_JS}
           var el = findClickable(t); if(!el) return null;
           el.scrollIntoView({{block:'center'}}); var r = el.getBoundingClientRect();
@@ -225,6 +349,47 @@ impl Browser {
         Ok(format!("Typed into \"{target}\"{}. Now on: {} ({})", if submit { " and pressed Enter" } else { "" }, info.title, info.url))
     }
 
+    /// The page's size in CSS pixels. The side panel sets it to match its own size, so the page is laid out for the space it is
+    /// shown in and stays readable (a 1100 px desktop page shrunk into a 350 px panel is not).
+    pub fn set_view(&mut self, width: u32, height: u32) -> Result<(), String> {
+        let (w, h) = (width.clamp(360, 1600), height.clamp(300, 1600));
+        self.view = (w, h);
+        let keep = self.active;
+        for i in 0..self.tabs.len() { self.active = i; let _ = self.call("Emulation.setDeviceMetricsOverride", json!({"width": w, "height": h, "deviceScaleFactor": 1, "mobile": false})); }
+        self.active = keep;
+        Ok(())
+    }
+
+    /// The user clicked the page picture in the panel at (x, y) (page pixels). Like a click in a normal browser.
+    pub fn click_at(&mut self, x: f64, y: f64) -> Result<PageInfo, String> {
+        for ty in ["mouseMoved", "mousePressed", "mouseReleased"] {
+            self.call("Input.dispatchMouseEvent", json!({"type": ty, "x": x, "y": y, "button": "left", "clickCount": 1}))?;
+        }
+        self.wait_loaded();
+        self.info()
+    }
+
+    /// The user turned the mouse wheel over the picture.
+    pub fn scroll(&mut self, x: f64, y: f64, dy: f64) -> Result<(), String> {
+        self.call("Input.dispatchMouseEvent", json!({"type": "mouseWheel", "x": x, "y": y, "deltaX": 0, "deltaY": dy.clamp(-3000.0, 3000.0)}))?;
+        std::thread::sleep(Duration::from_millis(120));
+        Ok(())
+    }
+
+    /// The user typed while the picture had the focus: text goes into the focused field, a few keys are pressed as keys.
+    pub fn key(&mut self, key: &str, text: &str) -> Result<(), String> {
+        if !text.is_empty() && key.chars().count() == 1 { self.call("Input.insertText", json!({"text": text}))?; return Ok(()); }
+        let (code, vk) = match key { "Enter" => ("Enter", 13), "Backspace" => ("Backspace", 8), "Tab" => ("Tab", 9), "Escape" => ("Escape", 27),
+            "ArrowLeft" => ("ArrowLeft", 37), "ArrowUp" => ("ArrowUp", 38), "ArrowRight" => ("ArrowRight", 39), "ArrowDown" => ("ArrowDown", 40),
+            "Delete" => ("Delete", 46), "PageDown" => ("PageDown", 34), "PageUp" => ("PageUp", 33), "Home" => ("Home", 36), "End" => ("End", 35), _ => return Ok(()) };
+        let txt = if key == "Enter" { "\r" } else { "" };
+        for ty in ["keyDown", "keyUp"] {
+            self.call("Input.dispatchKeyEvent", json!({"type": ty, "key": key, "code": code, "windowsVirtualKeyCode": vk, "text": if ty == "keyDown" { txt } else { "" }}))?;
+        }
+        if key == "Enter" { self.wait_loaded(); }
+        Ok(())
+    }
+
     /// The page as a JPEG data URL (for vision models and the side panel).
     pub fn screenshot(&mut self) -> Result<String, String> {
         let r = self.call("Page.captureScreenshot", json!({"format": "jpeg", "quality": 60}))?;
@@ -233,7 +398,7 @@ impl Browser {
     }
 
     pub fn stop(&mut self) {
-        let _ = self.ws.close(None);
+        for t in self.tabs.iter_mut() { let _ = t.ws.close(None); }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -245,19 +410,35 @@ impl Browser {
 
 impl Drop for Browser { fn drop(&mut self) { self.stop(); } }
 
-fn wait_for_page(port: u16, child: &mut Child) -> Result<String, String> {
+fn wait_for_page(port: u16, child: &mut Child) -> Result<(String, String), String> {
     let end = Instant::now() + Duration::from_secs(20);
     let agent = crate::http_local();
     while Instant::now() < end {
         if let Ok(Some(_)) = child.try_wait() { return Err("The browser closed right after starting (is another copy using its profile?).".into()); }
         if let Ok(r) = agent.get(&format!("http://127.0.0.1:{port}/json/list")).timeout(Duration::from_secs(2)).call() {
             if let Ok(v) = r.into_json::<Value>() {
-                if let Some(u) = v.as_array().and_then(|a| a.iter().find(|t| t["type"] == "page")).and_then(|t| t["webSocketDebuggerUrl"].as_str()) { return Ok(u.to_string()); }
+                if let Some(t) = v.as_array().and_then(|a| a.iter().find(|t| t["type"] == "page")) {
+                    if let (Some(id), Some(u)) = (t["id"].as_str(), t["webSocketDebuggerUrl"].as_str()) { return Ok((id.to_string(), u.to_string())); }
+                }
             }
         }
         std::thread::sleep(Duration::from_millis(200));
     }
     Err("The browser did not start in time.".into())
+}
+
+/// End browser processes that use `profile` (ours, from an earlier run). Returns how many were ended.
+pub fn end_leftovers(profile: &Path) -> usize {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
+    let needle = format!("--user-data-dir={}", profile.display());
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::new().with_cmd(UpdateKind::Always));
+    let mut n = 0;
+    for p in sys.processes().values() {
+        if p.cmd().iter().any(|a| a.to_string_lossy() == needle) && p.kill() { n += 1; }
+    }
+    if n > 0 { std::thread::sleep(Duration::from_millis(700)); } // let them let go of the profile
+    n
 }
 
 /// Collapse blank lines and cut to `max` characters.
@@ -296,6 +477,20 @@ function findField(t){
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn leftover_browsers_with_our_profile_are_ended_and_others_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let ours = format!("--user-data-dir={}", dir.path().display());
+        let mut a = std::process::Command::new("sh").args(["-c", "sleep 30", &ours]).spawn().unwrap();
+        let mut b = std::process::Command::new("sh").args(["-c", "sleep 30", "--user-data-dir=/somewhere/else"]).spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(end_leftovers(dir.path()), 1);
+        assert!(a.wait().is_ok() && a.try_wait().unwrap().is_some(), "ours was ended");
+        assert!(b.try_wait().unwrap().is_none(), "another profile is left alone");
+        let _ = b.kill(); let _ = b.wait();
+    }
+
     use super::*;
 
     #[test]

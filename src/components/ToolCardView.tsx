@@ -7,7 +7,8 @@ import { useT } from "../lib/useT";
 
 const ICON: Record<string, IconName> = {
   read_file: "file", list_dir: "folder", glob: "search", grep: "search", edit_file: "edit", write_file: "edit",
-  run_command: "terminal", todo: "check", run_code: "code", web_search: "globe", fetch_page: "globe", calculator: "bolt", browser_open: "globe", browser_read: "globe", browser_click: "globe", browser_type: "globe", browser_screenshot: "image",
+  run_command: "terminal", todo: "check", run_code: "code", web_search: "search", fetch_page: "globe", calculator: "bolt", browser_open: "browser", browser_read: "browser", browser_click: "browser", browser_type: "browser", browser_screenshot: "image",
+  browser_tab: "layers", browser_scroll: "chevronDown", browser_press: "command", project_map: "layers", helper: "cpu",
 };
 
 export function ToolCardView({ card, onDecide, onUndo }: { card: ToolCard; onDecide: (id: string, allow: boolean) => void; onUndo?: (id: string) => void }) {

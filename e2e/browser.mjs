@@ -24,6 +24,22 @@ await p.fill(".bp-addr", "example.com"); await p.keyboard.press("Enter");
 await p.waitForSelector("[data-testid=browser-shot]", { timeout: 8000 });
 ok(true, "typing an address opens the page and shows it as a picture");
 ok((await p.locator(".bp-foot").innerText()).includes("Example Domain"), "the page title is shown under it");
+// Tabs: a strip above the address bar, like a real browser.
+ok((await p.locator("[data-testid=browser-tab]").count()) === 1, "an open page shows as one tab");
+await p.click("[data-testid=browser-newtab]"); await p.waitForTimeout(500);
+await p.fill(".bp-addr", "github.com"); await p.keyboard.press("Enter"); await p.waitForTimeout(1500);
+ok((await p.locator("[data-testid=browser-tab]").count()) === 2, "+ opens a second tab");
+ok((await p.locator(".bp-tab.on").innerText()).includes("github.com"), "the new tab is the active one and shows its page");
+await p.click("[data-testid=browser-tab] >> nth=0"); await p.waitForTimeout(1500);
+ok((await p.locator(".bp-tab.on").innerText()).includes("example.com"), "clicking a tab switches to it");
+await p.hover("[data-testid=browser-tab] >> nth=1"); await p.click("[data-testid=browser-tab] >> nth=1 >> .bp-tab-x"); await p.waitForTimeout(1500);
+ok((await p.locator("[data-testid=browser-tab]").count()) === 1, "a tab can be closed");
+// The page picture can be used directly: click, scroll, type.
+await p.click("[data-testid=browser-shot]", { position: { x: 60, y: 40 } });
+await p.mouse.wheel(0, 300); await p.keyboard.type("a");
+await p.waitForTimeout(300);
+{ const ev = await p.evaluate(() => (window.__browserInput ?? []).map((e) => e.kind)); ok(ev.includes("click") && ev.includes("scroll") && ev.includes("key"), "clicking, scrolling and typing on the page are sent to it: " + ev.join(",")); }
+{ const c = await p.evaluate(() => (window.__browserInput ?? []).find((e) => e.kind === "click")); ok(c && c.x > 60 && c.y > 40, "a click lands at the matching page point (the page is laid out wider than the panel)"); }
 await p.click("[data-testid=browser-close]");
 await p.waitForFunction(() => !document.querySelector("[data-testid=browser-shot]"), null, { timeout: 5000 });
 ok(true, "Close empties the panel");

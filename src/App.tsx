@@ -17,7 +17,9 @@ import { backend, inTauri, inWeb, type AppInfo, type Chat, type UpdateInfo } fro
 import { openExternal } from "./lib/external";
 import { Icon } from "./lib/icons";
 import { getSettings, setSetting, useSettings } from "./lib/settings";
-import { getEngineState, refresh as refreshStore, useEngineStore } from "./lib/engineStore";
+import { getEngineState, importModel as importModelFile, refresh as refreshStore, useEngineStore } from "./lib/engineStore";
+import { AppMenu, type MenuGroup } from "./components/AppMenu";
+import { TEXT_ZOOM } from "./lib/appearance";
 import type { Hardware, LocalModel, Mode } from "./lib/types";
 import { useT } from "./lib/useT";
 import { ChatScreen } from "./views/ChatScreen";
@@ -51,6 +53,8 @@ export default function App() {
   const [parked, setParked] = useState<Record<Mode, { key: number; chatId: number } | null>>({ chat: null, code: null });
   const keySeq = useRef(1);
   const busySlot = useRef<Record<Mode, number | null>>({ chat: null, code: null }); // key of the screen that is answering
+  // The keyboard shortcuts are set up before the menu actions exist: they reach the current ones through this.
+  const keys = useRef<{ fullscreen: () => void; panel: (t: string) => void; zoom: (d: 1 | -1 | 0) => void; newSession: () => void; addFolder: () => void; reload: () => void; step: (d: 1 | -1) => void }>({ fullscreen: () => {}, panel: () => {}, zoom: () => {}, newSession: () => {}, addFolder: () => {}, reload: () => {}, step: () => {} });
   // The chat that is answering and its mode. The other mode's screen stays mounted (hidden) only while it
   // is still answering, so switching modes or opening Settings never cuts an answer off.
   // Tracked per mode: one screen finishing (or being refused) must never clear the other one's marker.
@@ -253,8 +257,25 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && screenRef.current === "settings" && !document.querySelector(".modal, .palette")) { setScreen("main"); return; }
+      if (e.key === "F11") { e.preventDefault(); keys.current.fullscreen(); return; }
       if (!(e.ctrlKey || e.metaKey)) return;
       const k = e.key.toLowerCase();
+      if (e.shiftKey) {
+        const map: Record<string, () => void> = { n: () => { if (!inWeb) keys.current.newSession(); }, e: () => keys.current.panel("files"), g: () => keys.current.panel("changes"), b: () => keys.current.panel("browser") };
+        if (map[k]) { e.preventDefault(); map[k](); return; }
+        if (e.key === "Tab") { e.preventDefault(); keys.current.step(-1); return; }
+      }
+      if (e.key === "Tab") { e.preventDefault(); keys.current.step(1); return; }
+      if (k === "`") { e.preventDefault(); keys.current.panel("terminal"); return; }
+      if (k === "j") { e.preventDefault(); keys.current.panel("toggle"); return; }
+      if (k === "=" || k === "+") { e.preventDefault(); keys.current.zoom(1); return; }
+      if (k === "-") { e.preventDefault(); keys.current.zoom(-1); return; }
+      if (k === "0") { e.preventDefault(); keys.current.zoom(0); return; }
+      if (k === ",") { e.preventDefault(); openSettings(); return; }
+      if (k === "o" && !inWeb) { e.preventDefault(); keys.current.addFolder(); return; }
+      if (k === "s") { e.preventDefault(); window.dispatchEvent(new CustomEvent("snugbolt:export")); return; }
+      if (k === "r") { e.preventDefault(); keys.current.reload(); return; }
+      if (k === "f" && !document.querySelector(".settings-overlay")) { e.preventDefault(); setSetting("sidebarOpen", true); setTimeout(() => (document.querySelector(".searchbox input") as HTMLInputElement | null)?.focus(), 50); return; }
       if (k === "1") { e.preventDefault(); goMode("chat"); }
       else if (k === "2") { e.preventDefault(); if (!inWeb) goMode("code"); }
       else if (k === "3") { e.preventDefault(); if (!inWeb) setScreen("models"); }
@@ -265,9 +286,112 @@ export default function App() {
       else if (k === "k") { e.preventDefault(); setPaletteOpen((o) => !o); }
       else if (k === "/") { e.preventDefault(); setSettingsSection("shortcuts"); setScreen("settings"); }
     };
+    const onHelp = () => { setSettingsSection("shortcuts"); setScreen("settings"); };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("snugbolt:help", onHelp);
+    return () => { window.removeEventListener("keydown", onKey); window.removeEventListener("snugbolt:help", onHelp); };
   }, [goMode, newChat, openSettings]);
+
+  // ---- App menu (☰): File, Edit, View, Go, Help. Every shortcut shown there also works from the keyboard.
+  const [fullscreen, setFullscreen] = useState(false);
+  const toggleFullscreen = useCallback(() => { void backend.toggleFullscreen().then(setFullscreen).catch((e) => toast.error(String(e))); }, []);
+  const zoom = useCallback((dir: 1 | -1 | 0) => {
+    const steps = Object.keys(TEXT_ZOOM);
+    const i = Math.max(0, steps.indexOf(String(getSettings().textSize)));
+    setSetting("textSize", dir === 0 ? "normal" : steps[Math.min(steps.length - 1, Math.max(0, i + dir))]);
+  }, []);
+  /** Side panel commands go to the open chat screen. */
+  const panel = useCallback((tab: string) => { setScreen("main"); window.dispatchEvent(new CustomEvent("snugbolt:panel", { detail: tab })); }, []);
+  const edit = useCallback((cmd: "undo" | "redo" | "cut" | "copy" | "selectAll") => { document.execCommand(cmd); }, []);
+  const paste = useCallback(async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      const el = document.activeElement as HTMLTextAreaElement | HTMLInputElement | null;
+      if (el && "setRangeText" in el && text) { el.setRangeText(text, el.selectionStart ?? el.value.length, el.selectionEnd ?? el.value.length, "end"); el.dispatchEvent(new Event("input", { bubbles: true })); }
+    } catch { toast.info(t("menu.pasteKeys")); }
+  }, [t]);
+  const reload = useCallback(async () => {
+    if ((busy.chat !== null || busy.code !== null) && !(await confirmDialog(t("menu.reloadAsk"), t("menu.reload")))) return;
+    location.reload();
+  }, [busy.chat, busy.code, t]);
+  const checkUpdates = useCallback(() => {
+    void backend.checkUpdate().then((u) => { if (u?.newer) { setUpdate(u); setUpdateDialog(true); setSetting("skippedVersion", ""); } else toast.ok(t("menu.upToDate", { v: info?.version ?? "" })); }).catch((e) => toast.error(String(e)));
+  }, [info?.version, t]);
+  const menuGroups = useMemo<MenuGroup[]>(() => {
+    const th = String(settings.theme);
+    const step = (dir: 1 | -1) => { const ids = chats.filter((c) => c.mode === mode).map((c) => c.id); const i = ids.indexOf(active[mode] ?? -1); const n = ids[i + dir]; if (n !== undefined) show(mode, n); };
+    return [
+      { id: "file", label: t("menu.file"), items: [
+        { label: t("nav.newChat"), icon: "chat", shortcut: "Ctrl+N", run: () => { setMode("chat"); show("chat", null); setScreen("main"); } },
+        ...(inWeb ? [] : [{ label: t("nav.newSession"), icon: "code" as const, shortcut: "Ctrl+Shift+N", run: () => { setMode("code"); show("code", null); setScreen("main"); } },
+          { label: t("project.add"), icon: "folder" as const, shortcut: "Ctrl+O", run: () => void addFolder() },
+          { label: t("menu.importModel"), icon: "download" as const, run: () => { void importModelFile().catch((e) => toast.error(String(e))); } }]),
+        { label: t("chat.export"), icon: "download", shortcut: "Ctrl+S", run: () => window.dispatchEvent(new CustomEvent("snugbolt:export")) },
+        { label: t("menu.backup"), icon: "shield", run: () => openSettings("privacy") },
+        "sep",
+        { label: t("nav.settings"), icon: "settings", shortcut: "Ctrl+,", run: () => openSettings() },
+        ...(inWeb ? [] : ["sep" as const, { label: t("palette.quit"), icon: "x" as const, shortcut: "Ctrl+Q", run: () => void backend.quitApp() }]),
+      ] },
+      { id: "edit", label: t("menu.edit"), items: [
+        { label: t("menu.undo"), shortcut: "Ctrl+Z", run: () => edit("undo") },
+        { label: t("menu.redo"), shortcut: "Ctrl+Y", run: () => edit("redo") },
+        "sep",
+        { label: t("menu.cut"), shortcut: "Ctrl+X", run: () => edit("cut") },
+        { label: t("menu.copy"), icon: "copy", shortcut: "Ctrl+C", run: () => edit("copy") },
+        { label: t("menu.paste"), shortcut: "Ctrl+V", run: () => void paste() },
+        { label: t("menu.selectAll"), shortcut: "Ctrl+A", run: () => edit("selectAll") },
+        "sep",
+        { label: t("nav.searchChats"), icon: "search", shortcut: "Ctrl+F", run: () => { setSetting("sidebarOpen", true); setTimeout(() => (document.querySelector(".searchbox input") as HTMLInputElement | null)?.focus(), 50); } },
+      ] },
+      { id: "view", label: t("menu.view"), items: [
+        { label: t("menu.palette"), icon: "command", shortcut: "Ctrl+K", run: () => setPaletteOpen(true) },
+        { label: t("menu.sidebar"), shortcut: "Ctrl+B", checked: !!settings.sidebarOpen, run: () => setSetting("sidebarOpen", !getSettings().sidebarOpen) },
+        { label: t("menu.sidePanel"), shortcut: "Ctrl+J", checked: !!settings.rightPanel, run: () => panel("toggle") },
+        "sep",
+        ...(inWeb ? [] : [
+          { label: t("code.files"), icon: "folder" as const, shortcut: "Ctrl+Shift+E", run: () => panel("files") },
+          { label: t("code.changes"), icon: "edit" as const, shortcut: "Ctrl+Shift+G", run: () => panel("changes") },
+          { label: t("code.terminal"), icon: "terminal" as const, shortcut: "Ctrl+`", run: () => panel("terminal") },
+          { label: t("browser.title"), icon: "browser" as const, shortcut: "Ctrl+Shift+B", run: () => panel("browser") },
+          "sep" as const]),
+        { label: t("menu.theme"), icon: "eye", sub: [
+          { label: t("set.theme.system"), checked: th === "system", run: () => setSetting("theme", "system") },
+          { label: t("set.theme.light"), checked: th === "light", run: () => setSetting("theme", "light") },
+          { label: t("set.theme.dark"), checked: th === "dark", run: () => setSetting("theme", "dark") },
+        ] },
+        { label: t("menu.zoomIn"), shortcut: "Ctrl+=", run: () => zoom(1) },
+        { label: t("menu.zoomOut"), shortcut: "Ctrl+-", run: () => zoom(-1) },
+        { label: t("menu.actualSize"), shortcut: "Ctrl+0", disabled: String(settings.textSize) === "normal", run: () => zoom(0) },
+        "sep",
+        { label: t("menu.fullscreen"), shortcut: "F11", checked: fullscreen, run: toggleFullscreen },
+        { label: t("menu.reload"), shortcut: "Ctrl+R", run: () => void reload() },
+      ] },
+      { id: "go", label: t("menu.go"), items: [
+        { label: t("nav.chat"), icon: "chat", shortcut: "Ctrl+1", run: () => goMode("chat") },
+        ...(inWeb ? [] : [{ label: t("nav.code"), icon: "code" as const, shortcut: "Ctrl+2", run: () => goMode("code") },
+          { label: t("nav.models"), icon: "cpu" as const, shortcut: "Ctrl+3", run: () => setScreen("models") }]),
+        { label: t("nav.settings"), icon: "settings", shortcut: "Ctrl+4", run: () => openSettings() },
+        "sep",
+        { label: t("menu.nextChat"), shortcut: "Ctrl+Tab", run: () => step(1) },
+        { label: t("menu.prevChat"), shortcut: "Ctrl+Shift+Tab", run: () => step(-1) },
+      ] },
+      { id: "help", label: t("menu.help"), items: [
+        { label: t("settings.shortcuts"), icon: "command", shortcut: "Ctrl+/", run: () => openSettings("shortcuts") },
+        { label: t("settings.diagnostics"), icon: "alert", run: () => openSettings("diagnostics") },
+        { label: t("menu.checkUpdates"), icon: "refresh", run: checkUpdates },
+        "sep",
+        { label: t("menu.website"), icon: "globe", run: () => void openExternal("https://kartiklangwan.github.io/Snugbolt/") },
+        { label: t("menu.report"), icon: "external", run: () => void openExternal("https://github.com/KartikLangwan/Snugbolt/issues/new") },
+        { label: t("menu.about"), icon: "dot", run: () => openSettings("advanced") },
+      ] },
+    ];
+  }, [t, settings.theme, settings.sidebarOpen, settings.rightPanel, settings.textSize, fullscreen, chats, mode, active, show, addFolder, openSettings, goMode, edit, paste, panel, zoom, toggleFullscreen, reload, checkUpdates]);
+
+  keys.current = {
+    fullscreen: toggleFullscreen, panel, zoom, addFolder: () => void addFolder(), reload: () => void reload(),
+    newSession: () => { setMode("code"); show("code", null); setScreen("main"); },
+    step: (dir) => { const ids = chats.filter((c) => c.mode === mode).map((c) => c.id); const i = ids.indexOf(active[mode] ?? -1); const n = ids[i + dir]; if (n !== undefined) show(mode, n); },
+  };
 
   const paletteItems = useMemo<PaletteItem[]>(() => {
     const act = (id: string, label: string, icon: PaletteItem["icon"], run: () => void, hint?: string): PaletteItem => ({ id, label, icon, run, hint, group: "actions" });
@@ -302,7 +426,7 @@ export default function App() {
             const pr = chats.find((c) => c.id === id)?.project; // opening a session selects its project
             if (target === "code" && pr && workspaces.includes(pr)) setSetting("activeProject", pr);
           }}
-          projects={workspaces} activeProject={activeProject} onPickProject={pickProject} onAddProject={() => void addFolder()} onRemoveProject={(x) => void removeFolder(x)}
+          projects={workspaces} activeProject={activeProject} onPickProject={pickProject} onAddProject={() => void addFolder()} onRemoveProject={(x) => void removeFolder(x)} menu={menuGroups}
           onPin={async (id, pinned) => { try { await backend.pinChat(id, pinned); await refreshChats(); } catch (e) { toast.error(String(e)); } }}
           busyChats={[busy.chat, busy.code].filter((x): x is number => x !== null)}
           onDelete={async (id) => {
@@ -322,7 +446,7 @@ export default function App() {
       )}
       {settings.sidebarOpen && <Resizer setting="sidebarWidth" side="left" min={220} max={440} fallback={276} label={t("nav.resize")} style={{ left: (Number(settings.sidebarWidth) || 276) - 3 }} />}
       <main className="main">
-        {!settings.sidebarOpen && <button className="icon-btn floating" onClick={() => setSetting("sidebarOpen", true)} aria-label={t("nav.expand")} title={t("nav.expand")}><Icon name="sidebar" /></button>}
+        {!settings.sidebarOpen && <div className="floating-bar"><AppMenu groups={menuGroups} /><button className="icon-btn floating" onClick={() => setSetting("sidebarOpen", true)} aria-label={t("nav.expand")} title={t("nav.expand")}><Icon name="sidebar" /></button></div>}
         {(["chat", "code"] as const).flatMap((m) => [
           ...(mode === m || busy[m] !== null ? [{ m, key: fresh[m], chatId: active[m], fg: true }] : []),
           ...(parked[m] ? [{ m, key: parked[m]!.key, chatId: parked[m]!.chatId as number | null, fg: false }] : []),

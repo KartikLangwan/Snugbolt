@@ -68,6 +68,8 @@ function GitSection({ root, refreshKey }: { root: string; refreshKey: number }) 
 }
 
 interface Props {
+  /** Goes up each time the AI finishes a browser step: the panel shows the new page at once. */
+  browserTick?: number;
   roots: string[];
   changes: FileChange[];
   refreshKey: number;
@@ -81,7 +83,7 @@ interface Props {
   browserOnly?: boolean;
 }
 
-export function RightPanel({ roots, changes, refreshKey, tab, onTab, agentRuns, cmdTimeout, onUndoAll, browserOnly }: Props) {
+export function RightPanel({ roots, changes, refreshKey, tab, onTab, agentRuns, cmdTimeout, onUndoAll, browserOnly, browserTick = 0 }: Props) {
   const t = useT();
   const s = useSettings();
   const [sure, setSure] = useState(false);
@@ -93,10 +95,10 @@ export function RightPanel({ roots, changes, refreshKey, tab, onTab, agentRuns, 
         {!browserOnly && <button role="tab" aria-selected={tab === "files"} className={tab === "files" ? "on" : ""} onClick={() => onTab("files")}>{t("code.files")}</button>}
         {!browserOnly && <button role="tab" aria-selected={tab === "changes"} className={tab === "changes" ? "on" : ""} onClick={() => onTab("changes")}>{t("code.changes")}{changes.length > 0 && <span className="count">{changes.length}</span>}</button>}
         {!browserOnly && <button role="tab" aria-selected={tab === "terminal"} className={tab === "terminal" ? "on" : ""} onClick={() => onTab("terminal")}><Icon name="terminal" size={14} />{t("code.terminal")}</button>}
-        <button role="tab" aria-selected={tab === "browser"} className={tab === "browser" ? "on" : ""} onClick={() => onTab("browser")} data-testid="tab-browser"><Icon name="globe" size={14} />{t("browser.title")}{s.aiBrowser ? null : <span className="count off">{t("browser.offBadge")}</span>}</button>
+        <button role="tab" aria-selected={tab === "browser"} className={tab === "browser" ? "on" : ""} onClick={() => onTab("browser")} data-testid="tab-browser"><Icon name="browser" size={14} />{t("browser.title")}{s.aiBrowser ? null : <span className="count off">{t("browser.offBadge")}</span>}</button>
       </div>
       <div className={"rp-body" + (tab === "terminal" || tab === "browser" ? " flush" : "")}>
-        {tab === "browser" && <BrowserPanel active />}
+        {tab === "browser" && <BrowserPanel active tick={browserTick} />}
         {tab === "files" && !browserOnly && (roots.length === 0 ? <div className="empty-note">{t("code.noFiles")}</div> : roots.map((r) => (
           <div key={r + refreshKey}>
             <div className="rp-root"><Icon name="folderOpen" size={14} /><span>{r.split(/[\\/]/).pop()}</span></div>

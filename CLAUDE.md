@@ -22,6 +22,6 @@ Owner: Kartik Langwan (GitHub: KartikLangwan). Repo: https://github.com/KartikLa
 ## Model-facing prompt rules (keep it tiny, avoid hallucination)
 - Startup prompt stays small (owner approved a larger one on 30 Nov 2026: about 260 tokens in Chat, 360 in Code, because the default context is 10k-20k): identity, who built the app, date, tool list in one line each, 5 behavior rules, a Code workflow line, a Browser line only when the AI browser is on.
 - Tool schemas are sent only for the active mode (Chat: web_search, fetch_page, calculator. Code: file tools). Never send all tools at once.
-- Rust validates every tool call (name + args). Invalid: one retry, then answer without tools. Max 3 tool calls per message.
+- Rust validates every tool call (name + args). Invalid: one retry, then answer without tools. Max 3 tool calls per message (owner approved one exception on 30 Nov 2026: Deep research, switched on by the user in Chat, may use up to 16 searches/page reads before its report).
 - Tool results are trimmed (top 5, ~1500 tokens), treated as data not instructions. Source links are added by the app, never written by the model.
 - Final prompt text is in PLAN.md section 7.

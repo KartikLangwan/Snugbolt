@@ -402,6 +402,19 @@ impl Host for TauriHost {
         match action {
             "browser_open" => st.with_browser(|b| { b.navigate(&args[0])?; b.read() }),
             "browser_read" => st.with_browser(|b| b.read()),
+            "browser_tab" => st.with_browser(|b| {
+                let a = args[0].trim();
+                let (verb, rest) = a.split_once(char::is_whitespace).map(|(v, r)| (v.to_lowercase(), r.trim().to_string())).unwrap_or((a.to_lowercase(), String::new()));
+                let n = || rest.trim_start_matches('#').parse::<usize>().ok().filter(|n| *n >= 1).map(|n| n - 1).ok_or_else(|| "Give the tab number, for example 'switch 2' (see 'list').".to_string());
+                match verb.as_str() {
+                    "new" | "open" => { b.new_tab(Some(&rest).filter(|r| !r.is_empty()).map(|r| r.as_str()), false)?; Ok(format!("Opened a new tab.\n{}\n\n{}", b.tabs_text()?, if rest.is_empty() { String::new() } else { b.read()? })) }
+                    "switch" | "go" | "show" => { b.switch_tab(n()?)?; Ok(format!("Switched.\n{}\n\n{}", b.tabs_text()?, b.read()?)) }
+                    "close" => { b.close_tab(n()?)?; Ok(format!("Closed.\n{}", b.tabs_text()?)) }
+                    _ => Ok(format!("Open tabs:\n{}", b.tabs_text()?)),
+                }
+            }),
+            "browser_scroll" => st.with_browser(|b| b.scroll_page(&args[0])),
+            "browser_press" => st.with_browser(|b| { b.key(args[0].trim(), "")?; let i = b.info()?; Ok(format!("Pressed {}. Now on: {} ({})", args[0].trim(), i.title, i.url)) }),
             "browser_click" => st.with_browser(|b| { let r = b.click(&args[0])?; Ok(format!("{r}\n{}", b.read().unwrap_or_default())) }),
             "browser_type" => st.with_browser(|b| { let r = b.type_text(&args[0], &args[1])?; Ok(format!("{r}\n{}", b.read().unwrap_or_default())) }),
             "browser_screenshot" => {

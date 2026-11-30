@@ -17,6 +17,7 @@ import type { Hardware, LocalModel } from "../lib/types";
 import { ACCENTS } from "../lib/appearance";
 import { CloudEditor } from "./CloudEditor";
 import { McpEditor } from "./McpEditor";
+import { slashCommands } from "../components/Composer";
 import { DEFAULT_PERSONAS, parseMemory, parsePersonas, type Persona } from "../lib/instructions";
 import { toast } from "../lib/toast";
 import { confirmDialog } from "../lib/confirm";
@@ -91,7 +92,7 @@ const SECTIONS: Section[] = [
 /** One icon per section, shown in the list and above the page. */
 const SECTION_ICON: Record<string, IconName> = {
   general: "settings", appearance: "eye", models: "cpu", chat: "chat", personas: "edit", memory: "pin", api: "globe", search: "search",
-  mcp: "command", browser: "globe", web: "send", code: "code", privacy: "shield", storage: "folderOpen", hardware: "bolt", shortcuts: "terminal", diagnostics: "alert", advanced: "dot",
+  mcp: "command", browser: "browser", web: "send", code: "code", privacy: "shield", storage: "folderOpen", hardware: "bolt", shortcuts: "terminal", diagnostics: "alert", advanced: "dot",
 };
 
 /** Sections that work when Snugbolt is opened in a browser (the rest need the desktop app). */
@@ -500,8 +501,18 @@ export function SettingsScreen({ info, hw, initialSection, onBack, onCleared, on
                 </>
               )}
               {section.special === "shortcuts" && (
-                <>{([["set.shortcuts.chat", "Ctrl+1"], ["set.shortcuts.code", "Ctrl+2"], ["set.shortcuts.models", "Ctrl+3"], ["set.shortcuts.settings", "Ctrl+4"], ["set.shortcuts.new", "Ctrl+N"], ["set.shortcuts.sidebar", "Ctrl+B"], ["set.shortcuts.palette", "Ctrl+K"], ["set.shortcuts.help", "Ctrl+/"]] as const).map(([k, keys]) => (
+                <>{([["set.shortcuts.chat", "Ctrl+1"], ["set.shortcuts.code", "Ctrl+2"], ["set.shortcuts.models", "Ctrl+3"], ["set.shortcuts.settings", "Ctrl+4"], ["set.shortcuts.new", "Ctrl+N"], ["set.shortcuts.sidebar", "Ctrl+B"], ["set.shortcuts.palette", "Ctrl+K"], ["set.shortcuts.help", "Ctrl+/"],
+                  ["nav.newSession", "Ctrl+Shift+N"], ["project.add", "Ctrl+O"], ["chat.export", "Ctrl+S"], ["nav.searchChats", "Ctrl+F"], ["menu.sidePanel", "Ctrl+J"], ["code.files", "Ctrl+Shift+E"], ["code.changes", "Ctrl+Shift+G"], ["code.terminal", "Ctrl+`"], ["browser.title", "Ctrl+Shift+B"],
+                  ["menu.zoomIn", "Ctrl+="], ["menu.zoomOut", "Ctrl+-"], ["menu.actualSize", "Ctrl+0"], ["menu.fullscreen", "F11"], ["menu.nextChat", "Ctrl+Tab"], ["menu.reload", "Ctrl+R"], ["palette.quit", "Ctrl+Q"]] as const).map(([k, keys]) => (
                   <div className="setting" key={k}><span className="label">{t(k)}</span><kbd className="pill plain">{keys}</kbd></div>
+                ))}
+                {([["nav.chat", false], ["nav.code", true]] as const).map(([title, code]) => (
+                  <div key={title} data-testid={"slash-list-" + (code ? "code" : "chat")}>
+                    <h3 className="sub-h">{t("slash.helpTitle")} · {t(title)}</h3>
+                    {slashCommands(code).filter((c, i, a) => a.findIndex((x) => x.desc === c.desc) === i).map((c) => (
+                      <div className="setting" key={c.name}><span className="label">{t(c.desc)}</span><kbd className="pill plain">/{c.name}{c.arg ? " …" : ""}</kbd></div>
+                    ))}
+                  </div>
                 ))}</>
               )}
               {section.special === "storage" && <StoragePane />}

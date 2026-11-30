@@ -66,6 +66,8 @@ export interface Settings {
   activePersona: string;
   memoryOn: boolean;
   memory: string;
+  /** Goals set with /goal, per chat id (JSON object). */
+  goals: string;
   modelPrefs: string;
   toolScores: string;
   webAccess: boolean;
@@ -134,6 +136,7 @@ export const DEFAULTS: Settings = {
   activePersona: "",
   memoryOn: false,
   memory: "[]",
+  goals: "{}",
   modelPrefs: "{}",
   toolScores: "{}",
   webAccess: false,

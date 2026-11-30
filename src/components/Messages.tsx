@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../lib/icons";
 import { splitAttachments } from "../lib/attachments";
 import { splitImages } from "../lib/images";
@@ -78,13 +78,17 @@ export function ThinkBlock({ text, live }: { text: string; live?: boolean }) {
   const [open, setOpen] = useState(false);
   const secs = useElapsed(!!live);
   const show = live || open;
+  // While the model thinks, the box follows the newest words (unless the reader scrolled up inside it).
+  const body = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  useEffect(() => { const el = body.current; if (live && el && follow.current) el.scrollTop = el.scrollHeight; }, [text, live]);
   return (
     <div className={"think" + (live ? " live" : "")}>
       <button className="think-head" onClick={() => !live && setOpen((o) => !o)} aria-expanded={show}>
         {live ? <span className="orb sm" aria-hidden /> : <Icon name={show ? "chevronDown" : "chevronRight"} size={13} />}
         <span className={live ? "shimmer" : ""}>{live ? `${t("think.live")} · ${secs}s` : t("think.done")}</span>
       </button>
-      {show && <div className="think-body">{text}</div>}
+      {show && <div className="think-body" ref={body} onScroll={(e) => { const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}>{text}</div>}
       {live && <div className="made-by">{t("brand.madeBy")}</div>}
     </div>
   );

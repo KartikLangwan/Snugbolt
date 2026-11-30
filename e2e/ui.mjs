@@ -38,7 +38,7 @@ await p.click("text=New chat");
 await send("Tell me a long story about rivers");
 await p.waitForSelector(".md.live", { timeout: 5000 });
 await p.keyboard.press("Control+4"); await p.waitForSelector(".settings");
-ok(await p.locator(".chat-item .spin").count() === 1, "the sidebar marks the chat that is still answering");
+ok(await p.locator(".chat-item .busy-dots").count() === 1, "the sidebar marks the chat that is still answering");
 await p.keyboard.press("Control+1");
 await p.waitForSelector(".msg-actions", { timeout: 20000 });
 ok((await p.locator(".msg-ai .md").last().innerText()).length > 20 && await p.locator(".err-row").count() === 0, "an answer is not cut off by opening Settings");
@@ -66,8 +66,8 @@ await p.waitForTimeout(1500);
 const aText = await p.locator(".screen-slot:not([hidden]) .thread").innerText();
 ok(aText.includes("Hello! I'm running") && !aText.includes("Based on the search results"), "switching chats mid-answer does not leak B's answer into A");
 ok(await p.locator(".screen-slot:not([hidden]) .composer .send").isVisible() && !(await p.locator(".screen-slot:not([hidden]) .composer .send.stop").count()), "composer is not stuck busy after switching");
-ok((await p.locator(".chat-item .spin").count()) === 1, "the other chat keeps answering in the background (spinner in the sidebar)");
-await p.waitForSelector(".chat-item .spin", { state: "detached", timeout: 30000 });
+ok((await p.locator(".chat-item .busy-dots").count()) === 1, "the other chat keeps answering in the background (spinner in the sidebar)");
+await p.waitForSelector(".chat-item .busy-dots", { state: "detached", timeout: 30000 });
 ok((await p.locator(".screen-slot").count()) === 1, "its hidden screen is dropped once the answer is done");
 
 // A is usable again; regenerate does not duplicate the user message
@@ -255,8 +255,8 @@ await p.click(".modeswitch button:has-text('Code')"); await p.waitForTimeout(300
 await p.click("text=New session");
 await send("Fix the bug where parse() creates empty tokens");
 { const hint = await p.locator(".screen-slot:not([hidden]) .cf-hint").innerText(); ok(/other answer/i.test(hint), "a new session waits while the other one is still answering: " + hint); }
-ok((await p.locator(".chat-item .spin").count()) === 1, "the session waiting for approval keeps running in the background");
-await p.click(".chat-item:has(.spin)");
+ok((await p.locator(".chat-item .busy-dots").count()) === 1, "the session waiting for approval keeps running in the background");
+await p.click(".chat-item:has(.busy-dots)");
 await p.waitForSelector(".screen-slot:not([hidden]) .toolcard.pending_approval", { timeout: 5000 });
 ok(true, "opening it again shows its approval card, still waiting");
 await p.click(".screen-slot:not([hidden]) .tc-actions .btn:has-text('Reject')");

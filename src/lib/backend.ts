@@ -195,10 +195,22 @@ export const backend = {
   setThermal: (on: boolean, gpuOn: boolean, cpuOn: boolean, gpuLimit: number, cpuLimit: number): Promise<void> => (live ? invoke("set_thermal", { on, gpuOn, cpuOn, gpuLimit, cpuLimit }) : Promise.resolve()),
   browserState: (): Promise<BrowserState> => (live ? invoke("browser_state") : mock.browserState()),
   browserShot: (): Promise<string | null> => (live ? invoke("browser_shot") : mock.browserShot()),
+  /** The panel's size, so the page is laid out for it. */
+  browserView: (width: number, height: number): Promise<void> => (live ? invoke("browser_view", { width: Math.round(width), height: Math.round(height) }) : Promise.resolve()),
+  /** The user clicked, scrolled or typed on the page picture. */
+  browserInput: (a: { kind: "click" | "scroll" | "key"; x?: number; y?: number; dy?: number; key?: string; text?: string }): Promise<void> => (live ? invoke("browser_input", { kind: a.kind, x: a.x ?? null, y: a.y ?? null, dy: a.dy ?? null, key: a.key ?? null, text: a.text ?? null }) : mock.browserInput(a)),
   browserGo: (url: string, showWindow?: boolean): Promise<PageInfo> => (live ? invoke("browser_go", { url, showWindow: showWindow ?? null }) : mock.browserGo(url)),
   browserBack: (): Promise<PageInfo> => (live ? invoke("browser_back") : mock.browserGo("https://example.com")),
   browserReload: (): Promise<PageInfo> => (live ? invoke("browser_reload") : mock.browserGo("https://example.com")),
+  /** View > Full screen. The browser preview uses the page's own full screen. */
+  toggleFullscreen: async (): Promise<boolean> => {
+    if (live) return invoke("toggle_fullscreen");
+    if (document.fullscreenElement) { await document.exitFullscreen().catch(() => {}); return false; }
+    await document.documentElement.requestFullscreen?.().catch(() => {}); return !!document.fullscreenElement;
+  },
   browserClose: (): Promise<void> => (live ? invoke("browser_close") : mock.browserClose()),
+  /** Tabs from the panel: a new tab (optionally with an address), switch to one, close one (0-based). */
+  browserTab: (action: "new" | "switch" | "close", index?: number, url?: string): Promise<void> => (live ? invoke("browser_tab", { action, index: index ?? null, url: url ?? null }) : mock.browserTab(action, index, url)),
   browserExternal: (): Promise<void> => (live ? invoke("browser_external") : Promise.resolve()),
   browserClearData: (): Promise<void> => (live ? invoke("browser_clear_data") : Promise.resolve()),
   launchedAtLogin: (): Promise<boolean> => (inTauri ? invoke("launched_at_login") : Promise.resolve(false)),

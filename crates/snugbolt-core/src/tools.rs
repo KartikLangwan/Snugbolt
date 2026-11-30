@@ -6,6 +6,9 @@ use serde_json::{json, Value};
 
 /// Chat answers use at most this many tool calls in total.
 pub const MAX_TOOL_CALLS_PER_MESSAGE: usize = 3;
+/// Deep research (Chat, chosen by the user for one question): many searches and pages before one report.
+/// The owner approved this larger limit for that mode only (30 Nov 2026); normal Chat keeps the limit above.
+pub const MAX_RESEARCH_STEPS: usize = 16;
 /// Code mode may take many small steps (read, edit, run tests, fix...).
 pub const MAX_STEPS_CODE: usize = 20;
 
@@ -77,9 +80,12 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec { name: "todo", params: &["items"], help: "save your task list, one task per line starting with [ ] to do, [~] doing or [x] done", kind: ToolKind::Pure, modes: CODE },
     ToolSpec { name: "browser_open", params: &["url"], help: "open a web page in the browser panel and read it; use when web_search or fetch_page are not enough", kind: ToolKind::Net, modes: BOTH },
     ToolSpec { name: "browser_read", params: &[], help: "read the text of the page that is open in the browser panel", kind: ToolKind::Net, modes: BOTH },
-    ToolSpec { name: "browser_click", params: &["target"], help: "click a link or button in the browser page, named by its visible text", kind: ToolKind::Interact, modes: BOTH },
+    ToolSpec { name: "browser_click", params: &["target"], help: "click a link or button in the browser page, named by its visible text (or x,y from the last screenshot)", kind: ToolKind::Interact, modes: BOTH },
     ToolSpec { name: "browser_type", params: &["target", "text"], help: "type into a text field of the browser page (name its label or placeholder); end the text with a newline to press Enter", kind: ToolKind::Interact, modes: BOTH },
     ToolSpec { name: "browser_screenshot", params: &[], help: "look at the browser page as a picture (vision models) or as text", kind: ToolKind::Net, modes: BOTH },
+    ToolSpec { name: "browser_tab", params: &["action"], help: "browser tabs: 'list', 'new <url>', 'switch <n>' or 'close <n>'", kind: ToolKind::Net, modes: BOTH },
+    ToolSpec { name: "browser_scroll", params: &["direction"], help: "scroll the browser page: down, up, top or bottom", kind: ToolKind::Net, modes: BOTH },
+    ToolSpec { name: "browser_press", params: &["key"], help: "press a key in the browser page: Enter, Escape, Tab, ArrowDown, PageDown...", kind: ToolKind::Interact, modes: BOTH },
     ToolSpec { name: "helper", params: &["task"], help: "ask a small second model to look something up (read files, search) and report back in a few lines; saves your own context", kind: ToolKind::Net, modes: BOTH },
     ToolSpec { name: "run_command", params: &["command"], help: "run a shell command in the workspace", kind: ToolKind::Exec, modes: CODE },
 ];
@@ -535,7 +541,7 @@ mod tests {
         let off = openai_tools_for(Mode::Chat, ToolFlags::default()).to_string();
         assert!(!off.contains("browser_"), "no browser tools while it is off");
         let on = openai_tools_for(Mode::Chat, ToolFlags { browser: true, ..ToolFlags::default() }).to_string();
-        for t in ["browser_open", "browser_read", "browser_click", "browser_type", "browser_screenshot"] { assert!(on.contains(t), "{t}"); }
+        for t in ["browser_open", "browser_read", "browser_click", "browser_type", "browser_screenshot", "browser_tab", "browser_scroll", "browser_press"] { assert!(on.contains(t), "{t}"); }
         assert!(validate_named(Mode::Chat, "browser_read", &Value::Null).is_ok(), "a tool without parameters takes no arguments");
         assert!(validate_named(Mode::Chat, "browser_read", &json!({})).is_ok());
         let c = validate_named(Mode::Code, "browser_open", &json!({"url": "example.com/a"})).unwrap();

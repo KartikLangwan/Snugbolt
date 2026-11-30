@@ -17,7 +17,7 @@ import type { AgentRun } from "../components/Terminal";
 import { ToolCardView } from "../components/ToolCardView";
 import { MAX_IMAGES, downscale, imageMarkers, withImages } from "../lib/images";
 import { MAX_FILES, MAX_TOTAL_CHARS, attachmentBlocks, attachmentTokens, totalChars, withAttachments, type Attachment } from "../lib/attachments";
-import { buildInstructions, parsePersonas } from "../lib/instructions";
+import { buildInstructions, parseMemory, parsePersonas } from "../lib/instructions";
 import { inWeb, backend, inTauri } from "../lib/backend";
 import { chatToMarkdown, safeFileName } from "../lib/exportChat";
 import { cleanError, toast } from "../lib/toast";
@@ -208,6 +208,18 @@ export function ChatScreen(p: Props) {
 
   // A message sent while the model is still loading waits and goes out once the model is ready.
   const [queued, setQueued] = useState(false);
+  // Deep research (Chat) stays on until it is switched off, like a mode.
+  const [research, setResearch] = useState(false);
+  // /goal: a goal kept in view for this chat (saved per chat; a new chat keeps it until it is created).
+  const [draftGoal, setDraftGoal] = useState("");
+  const goals = useMemo<Record<string, string>>(() => { try { return JSON.parse(String(s.goals || "{}")); } catch { return {}; } }, [s.goals]);
+  const goal = p.chatId !== null ? goals[String(p.chatId)] ?? "" : draftGoal;
+  const setGoal = useCallback((g: string) => {
+    const id = idRef.current;
+    if (id === null) { setDraftGoal(g); return; }
+    const next = { ...goals }; if (g) next[String(id)] = g; else delete next[String(id)];
+    setSetting("goals", JSON.stringify(next));
+  }, [goals]);
   // A narrow window has no room for the side panel next to the chat: there it opens as a drawer over the chat.
   const winW = useWindowWidth();
   const narrow = winW - (s.sidebarOpen ? Number(s.sidebarWidth) || 276 : 0) - (Number(s.panelWidth) || 340) < 640;
@@ -260,6 +272,7 @@ export function ChatScreen(p: Props) {
           const c = await backend.createChat(s.autoTitle ? titleFrom(typed, attachments[0]?.name ?? (pictures.length ? t("pic.default") : t("chat.untitled"))) : t("chat.untitled"), p.mode, isCode ? p.project : undefined);
           cid = c.id;
           idRef.current = c.id;
+          if (draftGoal) { setSetting("goals", JSON.stringify({ ...goals, [String(c.id)]: draftGoal })); setDraftGoal(""); }
           await p.onChatCreated(c.id);
         }
         setItems((x) => [...x, { kind: "user", key: "u" + Date.now(), text }]);
@@ -278,7 +291,7 @@ export function ChatScreen(p: Props) {
         if (evs.length) live(() => setItems((x) => evs.reduce((acc, e) => applyEvent(acc, e, origin), x)));
       };
       await backend.chatSend(
-        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: cloudSel ? Number(s.temperature) || 0.7 : effective(p.engine.model).temp, web: s.webSearch, searchEngine: String(s.searchEngine), regenerate, editFrom: opts.edit?.from, maxSteps: isCode ? Number(s.maxSteps) || 20 : undefined, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, think: (["auto", "on", "off"].includes(s.thinking) ? s.thinking : "auto") as "auto" | "on" | "off", interpreter: !!s.interpreter, browser: !!s.aiBrowser && !inWeb, helperModel: helperPath, browserWindow: !!s.browserWindow, maxRetries: Math.max(0, Math.min(10, Number(s.maxRetries) || 0)), cloud: cloudSel ? { provider: cloudSel.info.provider.id, model: cloudSel.model } : undefined, customInstructions: buildInstructions({ customInstructions: String(s.customInstructions || ""), personas: String(s.personas || ""), activePersona: String(s.activePersona || ""), memoryOn: !!s.memoryOn, memory: String(s.memory || "[]") }) },
+        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: cloudSel ? Number(s.temperature) || 0.7 : effective(p.engine.model).temp, web: s.webSearch || (research && !isCode), searchEngine: String(s.searchEngine), regenerate, editFrom: opts.edit?.from, maxSteps: isCode ? Number(s.maxSteps) || 20 : undefined, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, think: (["auto", "on", "off"].includes(s.thinking) ? s.thinking : "auto") as "auto" | "on" | "off", interpreter: !!s.interpreter, browser: !!s.aiBrowser && !inWeb, helperModel: helperPath, browserWindow: !!s.browserWindow, maxRetries: Math.max(0, Math.min(10, Number(s.maxRetries) || 0)), cloud: cloudSel ? { provider: cloudSel.info.provider.id, model: cloudSel.model } : undefined, customInstructions: [buildInstructions({ customInstructions: String(s.customInstructions || ""), personas: String(s.personas || ""), activePersona: String(s.activePersona || ""), memoryOn: !!s.memoryOn, memory: String(s.memory || "[]") }), goal ? `The user's goal for this conversation: ${goal}. Work towards it and say when it is reached.` : ""].filter(Boolean).join("\n"), research: research && !isCode },
         (ev) => {
           if (ev.type === "tool" && ev.card.status === "pending_approval" && !activeRef.current) live(() => toast.info(t("chat.approvalWaiting")));
           pending.push(ev);
@@ -295,7 +308,7 @@ export function ChatScreen(p: Props) {
       await p.onChanged();
       await p.refreshEngine(); // the engine may have stopped; keep the model indicator honest
     }
-  }, [input, items, attachments, pictures, cloudSel, s.cloudWarn, s.cloudWarned, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, s.thinking, s.interpreter, s.aiBrowser, s.browserWindow, helperPath, s.maxRetries, s.customInstructions, s.personas, s.activePersona, s.memoryOn, s.memory, posture, isCode, p, t]);
+  }, [input, items, attachments, pictures, cloudSel, s.cloudWarn, s.cloudWarned, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, s.thinking, s.interpreter, s.aiBrowser, s.browserWindow, helperPath, s.maxRetries, s.customInstructions, s.personas, s.activePersona, s.memoryOn, s.memory, posture, isCode, p, t, goal, research, draftGoal, goals]);
   useEffect(() => {
     if (!queued || p.loadingId !== null || p.otherBusy) return;
     if (p.engine.running || cloudSel) { setQueued(false); void send(); return; }
@@ -353,7 +366,23 @@ export function ChatScreen(p: Props) {
     else if (id === "terminal") { openPanel(); setPanelTab("terminal"); }
     else if (id === "agents") { if (helperM) { setSetting("helperOn", !s.helperOn); toast.info(t(s.helperOn ? "agents.off" : "agents.on")); } else toast.info(t("agents.choose")); }
     else if (id === "browser") { if (!inWeb) { setSetting("aiBrowser", !s.aiBrowser); } }
-  }, [p]);
+    else if (id === "files" || id === "changes") { openPanel(); setPanelTab(id); }
+    else if (id === "undo") void undoAll();
+    else if (id === "research") toggleResearch();
+    else if (id === "web") setSetting("webSearch", !s.webSearch);
+    else if (id === "think") { const order = ["auto", "on", "off"] as const; const next = order[(order.indexOf(s.thinking as "auto") + 1) % 3]; setSetting("thinking", next); toast.info(t("think.now", { mode: t(`tools.thinking.${next}` as Key) })); }
+    else if (id === "model" || id === "context") setTimeout(() => (document.querySelector(`.screen-slot:not([hidden]) ${id === "model" ? ".model-chip" : "[data-testid=ctx-meter]"}`) as HTMLElement | null)?.click(), 30);
+    else if (id === "retry") { if (lastAiIdx >= 0 && !busy) void send({ regenerate: true }); }
+    else if (id === "copy") { const last = [...items].reverse().find((i) => i.kind === "ai"); if (last && last.kind === "ai") void navigator.clipboard.writeText(last.text).then(() => toast.ok(t("copy.done"))).catch(() => {}); else toast.info(t("copy.none")); }
+    else if (id === "export") { if (items.length) void exportChat(); else toast.info(t("menu.nothingToExport")); }
+    else if (id === "help") window.dispatchEvent(new CustomEvent("snugbolt:help"));
+  }, [p, s.webSearch, s.thinking, s.aiBrowser, s.helperOn, helperM, items, busy, openPanel, undoAll, exportChat, send, t]);
+  const toggleResearch = useCallback(() => {
+    setResearch((r) => {
+      if (!r) { if (!s.webSearch) { setSetting("webSearch", true); toast.info(t("research.needsWeb")); } else toast.info(t("research.on")); }
+      return !r;
+    });
+  }, [s.webSearch, t]);
 
   const personas = useMemo(() => parsePersonas(String(s.personas || "")), [s.personas]);
 
@@ -375,11 +404,30 @@ export function ChatScreen(p: Props) {
   // The side panel: Code mode (files, changes, terminal, browser) or, in Chat, just the browser when the AI browser is on.
   // When the AI starts using the browser, show it: the panel opens on the Browser tab.
   const lastBrowserCard = useRef("");
+  // Any new browser step during an answer (running or already done: several events can arrive in one screen update).
+  const browserSteps = items.filter((i) => i.kind === "tool" && i.card.name.startsWith("browser_") && i.card.status !== "pending_approval");
+  const lastStep = browserSteps[browserSteps.length - 1];
+  const browserDone = browserSteps.filter((i) => i.kind === "tool" && i.card.status === "done").length;
   useEffect(() => {
-    const c = [...items].reverse().find((i) => i.kind === "tool" && i.card.name.startsWith("browser_") && i.card.status === "running");
-    if (c && c.kind === "tool" && c.card.id !== lastBrowserCard.current && p.active) { lastBrowserCard.current = c.card.id; openPanel(); setPanelTab("browser"); }
-  }, [items, p.active]);
+    if (!busy || !p.active || !lastStep || lastStep.kind !== "tool" || lastStep.card.id === lastBrowserCard.current) return;
+    lastBrowserCard.current = lastStep.card.id; openPanel(); setPanelTab("browser");
+  }, [lastStep, busy, p.active, openPanel]);
   const panelAllowed = isCode || (s.aiBrowser && !inWeb);
+  // View menu / shortcuts (Ctrl+J, Ctrl+Shift+E/G/B, Ctrl+`) and File > Export, for the screen that is open.
+  useEffect(() => {
+    if (!p.active) return;
+    const onPanel = (e: Event) => {
+      const tab = (e as CustomEvent<string>).detail;
+      if (tab === "toggle") { if (!panelAllowed) { toast.info(t("menu.panelNone")); return; } if (narrow) setDrawer((d) => !d); else setSetting("rightPanel", !s.rightPanel); return; }
+      if (tab === "browser" && !s.aiBrowser) { toast.info(t("menu.browserOff")); return; }
+      if (tab !== "browser" && !isCode) { toast.info(t("menu.codeOnly")); return; }
+      openPanel(); setPanelTab(tab as PanelTab);
+    };
+    const onExport = () => { if (items.length) void exportChat(); else toast.info(t("menu.nothingToExport")); };
+    window.addEventListener("snugbolt:panel", onPanel);
+    window.addEventListener("snugbolt:export", onExport);
+    return () => { window.removeEventListener("snugbolt:panel", onPanel); window.removeEventListener("snugbolt:export", onExport); };
+  }, [p.active, panelAllowed, narrow, s.rightPanel, s.aiBrowser, isCode, openPanel, items.length, exportChat, t]);
   const panelOn = panelAllowed && (narrow ? drawer : !!s.rightPanel);
   // The local setup card is for people who have no way to answer yet: not when a cloud / network model is chosen.
   const needsSetup = !cloudSel && (!p.engine.installed || p.models.length === 0);
@@ -388,12 +436,22 @@ export function ChatScreen(p: Props) {
     <>
     {!cloudSel && <ResourceNotice usage={usage} thermal={thermal} model={loadedModel} ctx={p.engine.ctx || effective(p.engine.model).ctx} isCode={isCode} onSetCtx={setCtx} onManage={p.onManage} />}
     <Composer
-      value={input} onChange={setInput} onSend={() => { if (p.loadingId !== null || p.otherBusy) setQueued(true); else void send(); }} onStop={() => void backend.cancelChat()} busy={busy}
+      value={input} onChange={setInput} onSend={() => {
+        const cmd = /^\/(goal|memory)\b\s*([\s\S]*)$/i.exec(input.trim());
+        if (cmd) { // commands with text are handled here, not sent to the model
+          const arg = cmd[2].trim();
+          if (cmd[1].toLowerCase() === "goal") { setGoal(arg.slice(0, 300)); toast.info(arg ? t("goal.set") : t("goal.cleared")); }
+          else if (arg) { setSetting("memory", JSON.stringify([...parseMemory(String(s.memory || "[]")), arg.slice(0, 300)])); setSetting("memoryOn", true); toast.ok(t("memory.saved")); }
+          setInput(""); return;
+        }
+        if (p.loadingId !== null || p.otherBusy) setQueued(true); else void send();
+      }} onStop={() => void backend.cancelChat()} busy={busy}
       placeholder={isCode ? t("chat.placeholderCode") : t("chat.placeholder")}
       webOn={s.webSearch} onToggleWeb={() => setSetting("webSearch", !s.webSearch)}
       interpreterOn={!!s.interpreter} onToggleInterpreter={() => setSetting("interpreter", !s.interpreter)}
       helper={helperM ? { on: !!s.helperOn, name: prettyModel(helperM.id), onToggle: () => setSetting("helperOn", !s.helperOn) } : undefined}
       browser={inWeb ? undefined : { on: !!s.aiBrowser, onToggle: () => setSetting("aiBrowser", !s.aiBrowser) }}
+      research={isCode ? undefined : { on: research, onToggle: toggleResearch }}
       thinking={String(s.thinking)} onThinking={(m) => setSetting("thinking", m)}
       personas={personas} activePersona={String(s.activePersona || "")} onPersona={(id) => setSetting("activePersona", id)}
       attachments={attachments} pictures={pictures} onPictures={(f) => void addPictures(f)} onRemovePicture={(i) => { setPictures((a) => a.filter((_, j) => j !== i)); picCount.current = Math.max(0, picCount.current - 1); }} onAttach={() => void attach()} onRemoveAttachment={(i) => setAttachments((a) => a.filter((_, j) => j !== i))}
@@ -487,7 +545,7 @@ export function ChatScreen(p: Props) {
       </div>
       {panelOn && !narrow && <Resizer setting="panelWidth" side="right" min={240} max={720} fallback={340} label={t("nav.resize")} />}
       {panelOn && narrow && <div className="drawer-backdrop" onClick={() => setDrawer(false)} aria-hidden />}
-      {panelOn && <div className={"rp-wrap" + (narrow ? " drawer" : "")} style={{ width: narrow ? undefined : Number(s.panelWidth) || 340 }}><RightPanel browserOnly={!isCode} roots={p.roots} changes={changes} refreshKey={items.length} tab={panelTab} onTab={setPanelTab} agentRuns={agentRuns} cmdTimeout={Number(s.cmdTimeout) || 120} onUndoAll={() => void undoAll()} /></div>}
+      {panelOn && <div className={"rp-wrap" + (narrow ? " drawer" : "")} style={{ width: narrow ? undefined : isCode ? Number(s.panelWidth) || 340 : Math.max(Number(s.panelWidth) || 340, 440) /* web pages need room */ }}><RightPanel browserTick={browserDone} browserOnly={!isCode} roots={p.roots} changes={changes} refreshKey={items.length} tab={panelTab} onTab={setPanelTab} agentRuns={agentRuns} cmdTimeout={Number(s.cmdTimeout) || 120} onUndoAll={() => void undoAll()} /></div>}
     </div>
   );
 }
