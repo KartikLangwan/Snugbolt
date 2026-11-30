@@ -264,9 +264,11 @@ export function ChatScreen(p: Props) {
   }, [input, items, attachments, pictures, cloudSel, s.cloudWarn, s.cloudWarned, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, s.thinking, s.interpreter, s.aiBrowser, s.browserWindow, helperPath, s.maxRetries, s.customInstructions, s.personas, s.activePersona, s.memoryOn, s.memory, posture, isCode, p, t]);
   useEffect(() => {
     if (!queued || p.loadingId !== null) return;
-    setQueued(false);
-    // Load failed: keep the text in the box so nothing is lost.
-    if (p.engine.running || cloudSel) void send();
+    if (p.engine.running || cloudSel) { setQueued(false); void send(); return; }
+    // The engine status can arrive a moment after loading ends; if it never does the load failed,
+    // and the text stays in the box so nothing is lost.
+    const id = setTimeout(() => setQueued(false), 8000);
+    return () => clearTimeout(id);
   }, [queued, p.loadingId, p.engine.running, cloudSel, send]);
 
   const agentRuns = useMemo<AgentRun[]>(() => items.flatMap((i) => (i.kind === "tool" && i.card.name === "run_command" && (i.card.status === "done" || i.card.status === "error") ? [{ id: i.card.id, command: i.card.args.command ?? "", output: i.card.output ?? "", ok: i.card.status === "done" }] : [])), [items]);

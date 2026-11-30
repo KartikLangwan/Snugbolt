@@ -18,10 +18,12 @@ const waitGone = async (s, ms = 30000) => { await b.waitUntil(async () => !(awai
 const idle = (ms = 240000) => b.waitUntil(async () => (await exists(".composer .send")) && !(await exists(".composer .send.stop")), { timeout: ms, interval: 500 });
 const send = async (text) => { const ta = await $("textarea"); await ta.setValue(text); await b.keys("Enter"); };
 const lastAi = async () => { const els = await b.$$(".msg-ai .md"); return els.length ? await els[els.length - 1].getText() : ""; };
+// WebKitWebDriver's getText() returns "" for the chip, so read the DOM text.
+const chipText = () => b.execute(() => document.querySelector(".model-chip")?.textContent ?? "");
 const pickModel = async (label) => {
   await (await $(".model-chip")).click(); await (await $(`//button[contains(@class,'menu-item')][.//*[contains(text(),'${label}')]]`)).click();
   // done when the chip names the new model and nothing is loading any more
-  await b.waitUntil(async () => { const t = await (await $(".model-chip")).getText(); return t.includes(label) && !(await exists(".model-chip .spin")) && (await exists(".model-chip .dot.on")) && !/Loading/i.test(t); }, { timeout: 240000, interval: 1000 });
+  await b.waitUntil(async () => { const t = await chipText(); return t.includes(label) && !(await exists(".model-chip .spin")) && (await exists(".model-chip .dot.on")) && !/Loading/i.test(t); }, { timeout: 240000, interval: 1000 });
 };
 const newChat = async () => { await (await $("//button[contains(.,'New chat') or contains(.,'New session')]")).click(); await waitFor(".empty-hero"); };
 const shot = (n) => b.saveScreenshot(`${process.env.SHOTS ?? "/tmp"}/desktop-${n}.png`);
@@ -52,7 +54,7 @@ await step("queued", async () => {
   // Pick another model and send at once, while it is still loading: the message must wait, then go out.
   await newChat(); await (await $(".model-chip")).click(); await (await $(`//button[contains(@class,'menu-item')][.//*[contains(text(),'0.8B')]]`)).click();
   await send("Reply with exactly the word: apple");
-  const hint = await (await $(".cf-hint")).getText();
+  const hint = await b.execute(() => document.querySelector(".cf-hint")?.textContent ?? "");
   ok(/when the model is ready/i.test(hint), "a message sent during loading waits: " + hint);
   await b.waitUntil(async () => (await count(".msg-user")) > 0, { timeout: 240000, interval: 1000 }); await idle();
   ok((await lastAi()).toLowerCase().includes("apple"), "and goes out by itself once the model is ready: " + (await lastAi()).slice(0, 60));
