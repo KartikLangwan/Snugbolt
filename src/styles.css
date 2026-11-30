@@ -737,3 +737,11 @@ body.resizing { cursor: col-resize; user-select: none; }
 [data-motion="reduced"] .sk, :root[data-reduce-motion] .sk { animation: none; }
 .cm-temp { opacity: .85; } .cm-temp.hot { color: var(--bad); font-weight: 700; animation: pulseHot 1.4s infinite; }
 @keyframes pulseHot { 50% { opacity: .55; } }
+
+/* Layout fixes found by looking at the app at narrow widths */
+.settings-overlay .settings-nav { flex-direction: column; flex-wrap: nowrap; border-bottom: 0; border-right: 1px solid var(--line); }
+@media (max-width: 760px) {
+  .settings-overlay .settings-nav { max-height: 230px; border-right: 0; border-bottom: 1px solid var(--line); }
+}
+.rp-tabs button { flex: 1 1 auto; min-width: 0; padding-left: 8px; padding-right: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+.rc-top { flex-wrap: wrap; row-gap: 4px; }

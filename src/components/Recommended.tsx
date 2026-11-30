@@ -150,7 +150,10 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact,
   const top: { p: RecPick; label: string | null; best?: boolean }[] = [];
   const add = (p: RecPick | undefined, label: string | null, best = false) => { if (p && !top.some((x) => x.p.repo === p.repo)) top.push({ p, label, best }); };
   add(bestPc, null, true);
-  add(std[0] ?? std[1], t("rec.tier.lightest"));
+  // Then the lightest standard model (or, if that is the best one already, the next tier), then the best uncensored one.
+  const tierName = [t("rec.tier.lightest"), t("rec.tier.balanced"), t("rec.tier.best")];
+  const nextStd = std.findIndex((x) => x && !top.some((y) => y.p.repo === x.repo));
+  if (nextStd >= 0) add(std[nextStd], tierName[nextStd]);
   add(unc[2] ?? unc[1] ?? unc[0], t("rec.group.uncensored"));
   for (const x of [std[2], std[1], unc[0]]) if (top.length < 3) add(x, null);
   return (
