@@ -33,3 +33,4 @@ jobs:
           node e2e/ui.mjs
           node e2e/welcome.mjs
           node e2e/engine.mjs
+          node e2e/catalog.mjs

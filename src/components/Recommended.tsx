@@ -8,6 +8,7 @@ import type { RecommendResult, RecPick } from "../lib/types";
 import { useT } from "../lib/useT";
 import { ProgressDetails } from "./ProgressDetails";
 import { fitUi } from "./ModelPicker";
+import { ModelCaps } from "./ModelCaps";
 import type { Key } from "../i18n";
 
 interface Props {
@@ -30,6 +31,7 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact 
   const [progress, setProgress] = useState<SetupProgress | null>(null);
   const [failed, setFailed] = useState("");
   const [more, setMore] = useState(false);
+  const [filter, setFilter] = useState<"all" | "moe" | "eff" | "dense">("all");
   const [noVision, setNoVision] = useState<Set<string>>(new Set());
   const cancelled = useRef(false);
   const es = useEngineStore();
@@ -96,54 +98,68 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact 
   if (loading) return <div className="rec-loading"><span className="spin" />{t("rec.loading")}</div>;
   if (error || !rec) return <div className="err-inline">{error || t("rec.error")} <button className="btn sm" onClick={load}>{t("rec.retry")}</button></div>;
 
-  // Four headline cards, each the best that runs well on this PC: a light model and its uncensored
-  // twin, and a medium Mixture-of-Experts model and its uncensored twin. Everything else is under "More".
-  const runs = (p: RecPick) => p.fit !== "too_big" && (p.fit !== "partial" || (p.est_tps ?? 0) >= 6);
-  const best = (f: (p: RecPick) => boolean) => rec.picks.filter((p) => runs(p) && f(p)).sort((a, b) => (a.fit === "gpu" ? 0 : a.fit === "tight" ? 1 : 2) - (b.fit === "gpu" ? 0 : b.fit === "tight" ? 1 : 2) || b.rank - a.rank)[0];
-  const light = best((p) => p.role !== "uncensored" && p.role !== "code" && !p.moe && p.total_b <= 9);
-  const lightUnc = best((p) => p.role === "uncensored" && !p.moe && p.total_b <= 9);
-  const bestMoe = (unc: boolean) => rec.picks.filter((p) => runs(p) && p.moe && (p.role === "uncensored") === unc && p.role !== "code").sort((a, b) => b.rank - a.rank)[0];
-  const medium = bestMoe(false);
-  const mediumUnc = bestMoe(true);
-  const tiers = new Map<RecPick, Key>();
-  // Three cards fit side by side: light, medium (MoE), and one uncensored choice (the medium one if it runs well).
-  const unc = mediumUnc ?? lightUnc;
-  for (const [p, k] of [[light, "rec.tier.light"], [medium, "rec.tier.medium"], [unc, unc === mediumUnc ? "rec.tier.mediumUnc" : "rec.tier.lightUnc"]] as const) if (p && !tiers.has(p)) tiers.set(p, k);
-  const main = [...tiers.keys()];
-  const rest = rec.picks.filter((p) => !tiers.has(p));
+  // Organised by the app (Rust `recommend`): "Best for your PC", then Standard and Uncensored models in three
+  // tiers each: Lightest, Balanced, Best. Everything else is under "More choices".
+  const byRepo = (r: string | null | undefined) => rec.picks.find((p) => p.repo === r);
+  const bestPc = byRepo(rec.default_repo);
+  const slots = (list: (string | null)[]) => [0, 1, 2].map((i) => byRepo(list[i] ?? null));
+  const std = slots(rec.standard ?? []);
+  const unc = slots(rec.uncensored ?? []);
+  const shown = new Set<string>([...std, ...unc, bestPc].filter((x): x is RecPick => !!x).map((p) => p.repo));
+  const filt = (p: RecPick) => filter === "all" || (filter === "moe" && p.moe) || (filter === "eff" && !!p.efficient) || (filter === "dense" && !p.moe && !p.efficient);
+  const rest = rec.picks.filter((p) => !shown.has(p.repo) && filt(p));
+  const TIER: Key[] = ["rec.tier.lightest", "rec.tier.balanced", "rec.tier.best"];
   const toggleVision = (repo: string) => setNoVision((cur) => { const n = new Set(cur); if (n.has(repo)) n.delete(repo); else n.add(repo); return n; });
-  const card = (p: RecPick, big: boolean) => {
+  const whyBest = (p: RecPick): string => (p.est_tps != null ? t("rec.why.cpu", { n: Math.max(1, Math.round(p.est_tps)) }) : p.fit === "tight" ? t("rec.why.tight") : t("rec.why.gpu")) + (p.tools ? ` · ${t("rec.why.tools")}` : "");
+  const card = (p: RecPick, label: string | null, isBest = false) => {
     const f = fitUi(p.fit, rec.hardware.vram_mb > 0);
-    const isDefault = p.repo === rec.default_repo;
     const withVision = !!p.mmproj && !noVision.has(p.repo);
     const size = p.size_bytes + (withVision ? p.mmproj!.size : 0);
-    const tag = isDefault ? t("rec.badge") : null;
     const onPc = es.models.find((m) => m.id === savedName(p));
     const installed = !!onPc && (!withVision || !!onPc.vision); // already downloaded (with its picture add-on if wanted)
     return (
-      <div key={p.repo} className={"rec-card" + (isDefault ? " best" : "")}>
-        <div className="rc-top"><span className="rc-role">{tiers.has(p) ? t(tiers.get(p)!) : t(`rec.role.${p.role}` as Key)}</span>{tag && <span className={"pill " + (isDefault ? "blue" : "")}><Icon name="bolt" size={12} />{tag}</span>}</div>
-        <div className="rc-name">{p.label}</div>
+      <div key={(isBest ? "best-" : "") + p.repo} className={"rec-card" + (isBest ? " best" : "")} data-testid={isBest ? "rec-best" : "rec-tier"}>
+        <div className="rc-top"><span className="rc-role">{label ?? t(`rec.role.${p.role}` as Key)}</span>{isBest && <span className="pill blue"><Icon name="bolt" size={12} />{t("rec.badge")}</span>}</div>
+        <div className="rc-name">{p.label}<ModelCaps tools={p.tools} vision={!!p.mmproj} moe={p.moe} efficient={p.efficient} /></div>
         <div className="muted rc-note">{p.note}</div>
-        <div className="rc-meta">{installed && <span className="pill ok"><Icon name="check" size={12} />{t("rec.installed")}</span>}<span className={"pill " + f.cls}>{t(f.key)}</span>{p.role === "uncensored" && <span className="pill unc">{t("model.uncensored")}</span>}{p.moe && <span className="pill moe" title={t("rec.moe.help", { active: p.active_b, total: p.total_b })}>MoE</span>}<span className="muted">{t("rec.size", { size: fmtSize(size) })}</span></div>
+        {isBest && <div className="rec-why">{whyBest(p)}</div>}
+        <div className="rc-meta">{installed && <span className="pill ok"><Icon name="check" size={12} />{t("rec.installed")}</span>}<span className={"pill " + f.cls}>{t(f.key)}</span>{p.role === "uncensored" && <span className="pill unc">{t("model.uncensored")}</span>}<span className="muted">{t("rec.size", { size: fmtSize(size) })}</span></div>
         <div className="rc-speed muted">{p.est_tps != null ? t("rec.speed.cpu", { n: Math.max(1, Math.round(p.est_tps)) }) : p.fit === "too_big" ? t("rec.speed.none") : t("rec.speed.gpu")}</div>
         {p.mmproj && <label className="rc-vision"><input type="checkbox" checked={withVision} onChange={() => toggleVision(p.repo)} /> {t("rec.vision", { size: fmtSize(p.mmproj.size) })}</label>}
         {installed
           ? <button className="btn-primary" onClick={() => void use(p)}><Icon name="bolt" size={15} />{t("rec.use")}</button>
-          : <button className={isDefault || big ? "btn-primary" : "btn"} onClick={() => void start(p)} disabled={p.fit === "too_big"}><Icon name="download" size={15} />{isDefault ? t("rec.start") : t("rec.download")}</button>}
+          : <button className={isBest ? "btn-primary" : "btn"} onClick={() => void start(p)} disabled={p.fit === "too_big"}><Icon name="download" size={15} />{isBest ? t("rec.start") : t("rec.download")}</button>}
       </div>
     );
   };
+  const empty = (i: number, anyAbove: boolean) => (
+    <div key={"empty" + i} className="rec-card empty" data-testid="rec-empty"><div className="rc-top"><span className="rc-role">{t(TIER[i])}</span></div><div className="muted">{i === 1 && anyAbove ? t("rec.noMiddle") : t("rec.needsStronger")}</div></div>
+  );
+  const row = (list: (RecPick | undefined)[]) => <div className="rec-grid">{list.map((p, i) => (p ? card(p, t(TIER[i])) : empty(i, list.some(Boolean))))}</div>;
+  // First view: only three top models: the best for this PC, a light fast one, and the best uncensored one.
+  // The whole catalog (both groups, three tiers each, filters) opens under "More options".
+  const top: { p: RecPick; label: string | null; best?: boolean }[] = [];
+  const add = (p: RecPick | undefined, label: string | null, best = false) => { if (p && !top.some((x) => x.p.repo === p.repo)) top.push({ p, label, best }); };
+  add(bestPc, null, true);
+  add(std[0] ?? std[1], t("rec.tier.lightest"));
+  add(unc[2] ?? unc[1] ?? unc[0], t("rec.group.uncensored"));
+  for (const x of [std[2], std[1], unc[0]]) if (top.length < 3) add(x, null);
   return (
     <div className={"rec" + (compact ? " compact" : "")}>
-      <div className="rec-grid">{main.map((p) => card(p, false))}</div>
-      {rest.length > 0 && (
-        <>
-          <button className="link-btn more-btn" onClick={() => setMore((m) => !m)}><Icon name={more ? "chevronDown" : "chevronRight"} size={13} />{t("welcome.more")}</button>
-          {more && <div className="rec-grid">{rest.map((p) => card(p, false))}</div>}
-        </>
+      <div className="rec-grid" data-testid="rec-top">{top.map((x) => card(x.p, x.label, !!x.best))}</div>
+      {top.some((x) => x.p.role === "uncensored") && <div className="unc-note"><Icon name="alert" size={15} /><span>{t("rec.uncensored.note")}</span></div>}
+      <button className="link-btn more-btn" onClick={() => setMore((m) => !m)} data-testid="rec-more"><Icon name={more ? "chevronDown" : "chevronRight"} size={13} />{t("rec.moreOptions")}</button>
+      {more && (
+        <div data-testid="rec-all">
+          <div className="rec-group">{t("rec.group.standard")}</div>
+          {row(std)}
+          <div className="rec-group">{t("rec.group.uncensored")}</div>
+          {row(unc)}
+          <div className="rec-group">{t("rec.group.all")}</div>
+          <div className="rec-filters">{(["all", "moe", "eff", "dense"] as const).map((k) => <button key={k} className={"btn sm" + (filter === k ? " on" : "")} onClick={() => setFilter(k)}>{t(`rec.filter.${k}` as Key)}</button>)}</div>
+          <div className="rec-grid">{rest.map((p) => card(p, null))}</div>
+        </div>
       )}
-      {main.some((p) => p.role === "uncensored") && <div className="unc-note"><Icon name="alert" size={15} /><span>{t("rec.uncensored.note")}</span></div>}
     </div>
   );
 }

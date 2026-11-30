@@ -6,6 +6,7 @@ import type { EngineStatus, Hardware, LocalModel } from "../lib/types";
 import { useT } from "../lib/useT";
 import type { Key } from "../i18n";
 import { Popover } from "./Popover";
+import { ModelCaps, useToolsOk } from "./ModelCaps";
 import { InstallInline, installText } from "./EngineInstall";
 import { isInstalling, useEngineStore } from "../lib/engineStore";
 import { grade, scoreFor } from "../lib/toolTest";
@@ -57,6 +58,8 @@ export function ToolBadge({ id }: { id: string }) {
   return <span className={"pill tiny " + (g === "good" ? "ok" : g === "weak" ? "warn" : "bad")} title={t("tooltest.help", { correct: s.correct, total: s.total })}>{t(`tooltest.${g}` as Key)}</span>;
 }
 
+function PickerCaps({ id, vision }: { id: string; vision?: boolean }) { const tools = useToolsOk(id); return <ModelCaps tools={tools} vision={vision} />; }
+
 export const fmtBytes = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${Math.round(n / 1024 ** 2)} MB`);
 
 export function ModelPicker({ engine, models, hw, loadingId, onLoad, onUnload, onManage, onCancelLoad, cloud = [], activeCloud = "", onPickCloud }: Props) {
@@ -89,7 +92,7 @@ export function ModelPicker({ engine, models, hw, loadingId, onLoad, onUnload, o
             const f = fits[m.id] ? fitUi(fits[m.id], (hw?.vram_mb ?? 0) > 0) : null;
             return (
               <button key={m.path} role="option" aria-selected={active} className={"menu-item" + (active ? " active" : "")} disabled={!engine.installed || loadingId !== null} onClick={() => { close(); if (!active) onLoad(m); }}>
-                <div className="mi-main"><div className="mi-title" title={m.id}>{prettyModel(m.id)}{m.vision && <span className="vis-mark" title={t("model.vision")} aria-label={t("model.vision")}><Icon name="eye" size={13} /></span>}</div><div className="mi-sub">{fmtBytes(m.size_bytes)}{active && engine.load_ms > 0 ? ` · ${t("picker.loaded", { ms: engine.load_ms })}` : ""}</div></div>
+                <div className="mi-main"><div className="mi-title" title={m.id}>{prettyModel(m.id)}<PickerCaps id={m.id} vision={m.vision} /></div><div className="mi-sub">{fmtBytes(m.size_bytes)}{active && engine.load_ms > 0 ? ` · ${t("picker.loaded", { ms: engine.load_ms })}` : ""}</div></div>
                 <ToolBadge id={m.id} />
                 {f && <span className={"pill " + f.cls}>{t(f.key)}</span>}
                 {active && <Icon name="check" size={16} />}

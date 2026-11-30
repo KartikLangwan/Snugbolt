@@ -320,7 +320,7 @@ fn unload_model(st: tauri::State<AppState>) -> Res<()> {
 }
 
 #[derive(Serialize)]
-struct RecommendResult { picks: Vec<snugbolt_core::recommend::Pick>, default_repo: Option<String>, hardware: Hardware }
+struct RecommendResult { picks: Vec<snugbolt_core::recommend::Pick>, default_repo: Option<String>, standard: Vec<Option<String>>, uncensored: Vec<Option<String>>, hardware: Hardware }
 
 /// Look up the curated models on Hugging Face (in parallel) and pick what fits this PC.
 #[tauri::command(async)]
@@ -343,7 +343,7 @@ fn recommend_models(st: tauri::State<AppState>) -> Res<RecommendResult> {
     }
     if items.is_empty() { return Err(first_err.unwrap_or_else(|| "Could not look up models.".into())); }
     let r = recommend(items, hw.vram_mb * 1024 * 1024, hw.ram_mb * 1024 * 1024);
-    Ok(RecommendResult { picks: r.picks, default_repo: r.default_repo, hardware: hw })
+    Ok(RecommendResult { picks: r.picks, default_repo: r.default_repo, standard: r.standard, uncensored: r.uncensored, hardware: hw })
 }
 
 #[tauri::command(async)]

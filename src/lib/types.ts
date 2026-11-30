@@ -72,9 +72,9 @@ export interface RecFile { name: string; size: number }
 export interface RecPick {
   repo: string; label: string; note: string; role: "fast" | "general" | "quality" | "code" | "vision" | "uncensored";
   file: string; size_bytes: number; mmproj: RecFile | null; fit: "gpu" | "tight" | "partial" | "too_big";
-  moe: boolean; rank: number; total_b: number; active_b: number; est_tps: number | null;
+  moe: boolean; rank: number; total_b: number; active_b: number; est_tps: number | null; efficient?: boolean; tools?: boolean;
 }
-export interface RecommendResult { picks: RecPick[]; default_repo: string | null; hardware: Hardware }
+export interface RecommendResult { picks: RecPick[]; default_repo: string | null; /** Lightest, Balanced, Best (a repo, or null when this PC cannot run one). */ standard: (string | null)[]; uncensored: (string | null)[]; hardware: Hardware }
 export interface Bench { gen_tps: number; prompt_tps: number; gen_tokens: number }
 
 export interface SearchHit { chat_id: number; title: string; mode: string; snippet: string }

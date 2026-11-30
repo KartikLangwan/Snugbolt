@@ -30,11 +30,18 @@ pub struct Candidate {
     pub total_b: f32,
     pub active_b: f32,
     pub moe: bool,
+    /// Hybrid architecture (state-space / convolution layers next to attention): long context stays cheap in memory.
+    pub efficient: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
 const fn c(repo: &'static str, label: &'static str, role: Role, rank: u32, note: &'static str, total_b: f32, active_b: f32, moe: bool) -> Candidate {
-    Candidate { repo, label, role, rank, note, total_b, active_b, moe }
+    Candidate { repo, label, role, rank, note, total_b, active_b, moe, efficient: false }
+}
+/// Same as `c`, for a hybrid (state-space / convolution) architecture.
+#[allow(clippy::too_many_arguments)]
+const fn h(repo: &'static str, label: &'static str, role: Role, rank: u32, note: &'static str, total_b: f32, active_b: f32, moe: bool) -> Candidate {
+    Candidate { repo, label, role, rank, note, total_b, active_b, moe, efficient: true }
 }
 
 /// Chosen from the Hugging Face catalog (official or well-known GGUF builds, open licences, native tool
@@ -44,23 +51,27 @@ const fn c(repo: &'static str, label: &'static str, role: Role, rank: u32, note:
 pub const CANDIDATES: &[Candidate] = &[
     c("unsloth/Qwen3.5-0.8B-GGUF", "Qwen3.5 0.8B", Role::Fast, 8, "Tiny and instant. For very old or small PCs", 0.8, 0.8, false),
     c("unsloth/Qwen3.5-2B-GGUF", "Qwen3.5 2B", Role::Fast, 20, "Very fast, light on memory, sees pictures", 2.0, 2.0, false),
-    c("LiquidAI/LFM2.5-8B-A1B-GGUF", "LFM2.5 8B-A1B (MoE)", Role::Fast, 45, "Big-model brain at tiny-model speed: thinks and uses tools", 8.3, 1.5, true),
+    h("LiquidAI/LFM2.5-8B-A1B-GGUF", "LFM2.5 8B-A1B (MoE)", Role::Fast, 45, "Big-model brain at tiny-model speed: thinks and uses tools", 8.3, 1.5, true),
     c("unsloth/Qwen3.5-4B-GGUF", "Qwen3.5 4B", Role::General, 50, "Balanced everyday model: thinks, uses tools, sees pictures", 4.0, 4.0, false),
     c("unsloth/gemma-4-E4B-it-GGUF", "Gemma 4 E4B", Role::General, 52, "Google's efficient model, good writing, sees pictures", 8.0, 4.0, false),
     c("unsloth/Qwen3.5-9B-GGUF", "Qwen3.5 9B", Role::Quality, 70, "Strong all-rounder with reasoning and pictures", 9.0, 9.0, false),
     c("ggml-org/gpt-oss-20b-GGUF", "gpt-oss 20B (MoE)", Role::Quality, 75, "OpenAI's open model: strong reasoning, only 3.6B active", 21.0, 3.6, true),
     c("unsloth/gemma-4-26B-A4B-it-GGUF", "Gemma 4 26B-A4B (MoE)", Role::Quality, 85, "Near-large answers at mid-size speed; needs about 24 GB memory", 26.0, 4.0, true),
     c("unsloth/Qwen3.6-35B-A3B-GGUF", "Qwen3.6 35B-A3B (MoE)", Role::Quality, 95, "Top quality for agents and code; needs about 32 GB memory", 35.0, 3.0, true),
-    c("LiquidAI/LFM2.5-24B-A2B-GGUF", "LFM2.5 24B-A2B (MoE)", Role::Quality, 80, "Large-model answers, only 2B active per word: fast even partly on the CPU; needs about 16 GB memory", 24.0, 2.0, true),
+    h("LiquidAI/LFM2.5-24B-A2B-GGUF", "LFM2.5 24B-A2B (MoE)", Role::Quality, 80, "Large-model answers, only 2B active per word: fast even partly on the CPU; needs about 16 GB memory", 24.0, 2.0, true),
+    c("ibm-granite/granite-4.2-3b-GGUF", "Granite 4.2 3B", Role::General, 46, "IBM's small model: Apache licence, reliable tool calling, 128k context", 3.0, 3.0, false),
+    c("ibm-granite/granite-4.2-8b-GGUF", "Granite 4.2 8B", Role::General, 62, "IBM's mid-size model: steady with tools and long documents", 8.0, 8.0, false),
+    h("lmstudio-community/NVIDIA-Nemotron-3-Nano-4B-GGUF", "Nemotron 3 Nano 4B", Role::General, 55, "NVIDIA's hybrid Mamba model: very long context for little memory, uses tools", 4.0, 4.0, false),
+    h("unsloth/Nemotron-3-Nano-30B-A3B-GGUF", "Nemotron 3 Nano 30B-A3B (MoE)", Role::Quality, 90, "NVIDIA's hybrid Mamba MoE: strong agent model, only 3B active; needs about 32 GB memory", 31.6, 3.2, true),
     c("unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", "Qwen3 Coder 30B-A3B (MoE)", Role::Code, 70, "Made for programming; needs about 24 GB memory", 30.5, 3.3, true),
     // Uncensored ("abliterated") versions of the models above, from well-known community builders (huihui-ai,
     // quantized by mradermacher / bartowski). File sizes checked against the live Hugging Face API.
     c("mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF", "Qwen3.5 4B Uncensored", Role::Uncensored, 48, "Everyday model without refusals; sees pictures", 4.0, 4.0, false),
-    c("mradermacher/Huihui-LFM2.5-8B-A1B-abliterated-GGUF", "LFM2.5 8B-A1B Uncensored (MoE)", Role::Uncensored, 46, "Fast MoE without refusals; good on CPU", 8.3, 1.5, true),
+    h("mradermacher/Huihui-LFM2.5-8B-A1B-abliterated-GGUF", "LFM2.5 8B-A1B Uncensored (MoE)", Role::Uncensored, 46, "Fast MoE without refusals; good on CPU", 8.3, 1.5, true),
     c("mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF", "Qwen3.5 9B Uncensored", Role::Uncensored, 68, "Strong all-rounder without refusals; sees pictures", 9.0, 9.0, false),
     c("mradermacher/gemma-4-12B-it-abliterated-uncensored-GGUF", "Gemma 4 12B Uncensored", Role::Uncensored, 72, "Google's model without refusals: good writing; sees pictures", 12.0, 12.0, false),
     c("bartowski/huihui-ai_Huihui-gpt-oss-20b-BF16-abliterated-GGUF", "gpt-oss 20B Uncensored (MoE)", Role::Uncensored, 74, "Strong reasoning without refusals, only 3.6B active", 21.0, 3.6, true),
-    c("AtomicChat/LFM2.5-24B-A2B-Uncensored-GGUF", "LFM2.5 24B-A2B Uncensored (MoE)", Role::Uncensored, 79, "Large-model answers without refusals, 2B active; needs about 16 GB memory", 24.0, 2.0, true),
+    h("AtomicChat/LFM2.5-24B-A2B-Uncensored-GGUF", "LFM2.5 24B-A2B Uncensored (MoE)", Role::Uncensored, 79, "Large-model answers without refusals, 2B active; needs about 16 GB memory", 24.0, 2.0, true),
     c("groxaxo/Huihui-gemma-4-26B-A4B-it-abliterated-GGUF", "Gemma 4 26B-A4B Uncensored (MoE)", Role::Uncensored, 84, "Near-large answers without refusals; needs about 24 GB memory", 26.0, 4.0, true),
     c("mradermacher/Huihui-Qwen3.6-35B-A3B-abliterated-GGUF", "Qwen3.6 35B-A3B Uncensored (MoE)", Role::Uncensored, 94, "Top quality without refusals; needs about 32 GB memory", 35.0, 3.0, true),
 ];
@@ -87,6 +98,9 @@ pub struct Pick {
     pub rank: u32,
     pub total_b: f32,
     pub active_b: f32,
+    pub efficient: bool,
+    /// Every catalog model calls tools natively in llama.cpp (checked when it was added).
+    pub tools: bool,
     /// Rough speed on the CPU in tokens per second (None when the GPU holds the whole model).
     pub est_tps: Option<f32>,
 }
@@ -94,8 +108,33 @@ pub struct Pick {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Recommendation {
     pub picks: Vec<Pick>,
-    /// `repo` of the pick to highlight as "Recommended".
+    /// `repo` of the pick to highlight as "Best for your PC".
     pub default_repo: Option<String>,
+    /// Standard models for this PC: [Lightest, Balanced, Best]. A slot is `None` when this PC cannot run a model for it.
+    pub standard: Vec<Option<String>>,
+    /// The same three tiers for the uncensored builds.
+    pub uncensored: Vec<Option<String>>,
+}
+
+/// A model "runs well" when it fits, and (partly on the CPU) is not painfully slow.
+fn runs_well(p: &Pick) -> bool {
+    p.fit != Fit::TooBig && (p.fit != Fit::Partial || p.est_tps.unwrap_or(99.0) >= 6.0)
+}
+
+/// Three tiers inside one group: Lightest (smallest useful model), Best (most capable that runs well) and
+/// Balanced (in between, closest to the middle, faster wins a tie). Models under rank 40 are too weak to count as "useful".
+pub fn tiers(picks: &[Pick], uncensored: bool) -> Vec<Option<String>> {
+    let mut g: Vec<&Pick> = picks.iter().filter(|p| (p.role == Role::Uncensored) == uncensored && p.role != Role::Code && runs_well(p)).collect();
+    g.sort_by_key(|p| p.rank);
+    let (Some(&best), Some(&first)) = (g.last(), g.first()) else { return vec![None, None, None] };
+    let light: &Pick = g.iter().copied().filter(|p| p.rank >= 40).min_by_key(|p| p.size_bytes).unwrap_or(first);
+    if light.repo == best.repo { return vec![None, None, Some(best.repo.clone())]; }
+    let target = (light.rank as i32 + best.rank as i32) / 2;
+    let balanced = g.iter().copied()
+        .filter(|p| p.rank > light.rank && p.rank < best.rank)
+        .min_by_key(|p| ((p.rank as i32 - target).abs(), std::cmp::Reverse((p.est_tps.unwrap_or(1000.0) * 10.0) as i64)))
+        .map(|p| p.repo.clone());
+    vec![Some(light.repo.clone()), balanced, Some(best.repo.clone())]
 }
 
 fn is_shard(lower: &str) -> bool {
@@ -145,7 +184,7 @@ pub fn recommend(items: Vec<(Candidate, Vec<File>)>, vram_bytes: u64, ram_bytes:
         let mmproj = pick_mmproj(&files);
         let fit = estimate_fit(q.size, vram_bytes, ram_bytes);
         let est_tps = if matches!(fit, Fit::Partial) { Some(est_cpu_tps(q.size, c.total_b, c.active_b)) } else { None };
-        picks.push((c.rank, Pick { repo: c.repo.into(), label: c.label.into(), note: c.note.into(), role: c.role, file: q.name, size_bytes: q.size, mmproj, fit, moe: c.moe, rank: c.rank, total_b: c.total_b, active_b: c.active_b, est_tps }));
+        picks.push((c.rank, Pick { repo: c.repo.into(), label: c.label.into(), note: c.note.into(), role: c.role, file: q.name, size_bytes: q.size, mmproj, fit, moe: c.moe, rank: c.rank, total_b: c.total_b, active_b: c.active_b, efficient: c.efficient, tools: true, est_tps }));
     }
     // Default: the most capable model that runs well. On the GPU that means it fits; on the CPU it must also
     // be fast enough to be pleasant (about 8 words per second) and leave at least half of the RAM free.
@@ -163,7 +202,9 @@ pub fn recommend(items: Vec<(Candidate, Vec<File>)>, vram_bytes: u64, ram_bytes:
         .or_else(|| picks.iter().filter(|(_, p)| p.fit != Fit::TooBig && p.role != Role::Uncensored).min_by_key(|(_, p)| p.size_bytes).map(|(_, p)| p.repo.clone()));
     let order = |r: Role| match r { Role::Fast => 0, Role::General => 1, Role::Quality => 2, Role::Code => 3, Role::Vision => 4, Role::Uncensored => 5 };
     picks.sort_by_key(|(rank, p)| (order(p.role), std::cmp::Reverse(*rank)));
-    Recommendation { picks: picks.into_iter().map(|(_, p)| p).collect(), default_repo }
+    let picks: Vec<Pick> = picks.into_iter().map(|(_, p)| p).collect();
+    let (standard, uncensored) = (tiers(&picks, false), tiers(&picks, true));
+    Recommendation { picks, default_repo, standard, uncensored }
 }
 
 #[cfg(test)]
@@ -277,6 +318,56 @@ mod tests {
     fn every_candidate_has_a_known_role_order_and_a_unique_repo() {
         let mut seen = std::collections::HashSet::new();
         for c in CANDIDATES { assert!(seen.insert(c.repo), "{} twice", c.repo); assert!(c.active_b <= c.total_b); }
+    }
+
+    /// Every catalog model with a plausible Q4 file size (0.6 GB per billion parameters).
+    fn everything() -> Vec<(Candidate, Vec<File>)> {
+        CANDIDATES.iter().map(|c| (*c, vec![f(&format!("{}-Q4_K_M.gguf", c.label.replace(' ', "-")), (c.total_b * 600.0) as u64)])).collect()
+    }
+    fn names(r: &Recommendation, which: &[Option<String>]) -> Vec<String> {
+        which.iter().map(|o| o.as_ref().map(|repo| r.picks.iter().find(|p| &p.repo == repo).unwrap().label.clone()).unwrap_or_else(|| "-".into())).collect()
+    }
+
+    #[test]
+    fn three_tiers_per_group_lightest_balanced_best_for_different_pcs() {
+        for (name, vram, ram) in [("6 GB GPU / 16 GB", 6 * GB, 16 * GB), ("CPU only 8 GB", 0, 8 * GB), ("32 GB RAM, no GPU", 0, 32 * GB), ("24 GB GPU / 64 GB", 24 * GB, 64 * GB), ("tiny 4 GB", 0, 4 * GB)] {
+            let r = recommend(everything(), vram, ram);
+            for (group, unc) in [(&r.standard, false), (&r.uncensored, true)] {
+                assert_eq!(group.len(), 3, "{name}");
+                let ps: Vec<Option<&Pick>> = group.iter().map(|o| o.as_ref().map(|repo| r.picks.iter().find(|p| &p.repo == repo).unwrap())).collect();
+                for p in ps.iter().flatten() { assert_eq!(p.role == Role::Uncensored, unc, "{name}: group mixes standard and uncensored"); assert!(runs_well(p), "{name}: {} does not run well", p.label); }
+                // Ranks never go down from Lightest to Best, and no model appears twice.
+                let ranks: Vec<u32> = ps.iter().flatten().map(|p| p.rank).collect();
+                assert!(ranks.windows(2).all(|w| w[0] < w[1]), "{name}: tiers out of order {ranks:?}");
+            }
+        }
+        let six = recommend(everything(), 6 * GB, 16 * GB);
+        let std6 = names(&six, &six.standard);
+        assert_eq!(std6.len(), 3);
+        assert!(std6[0] != "-" && std6[2] != "-", "a 6 GB GPU PC gets a lightest and a best model: {std6:?}");
+        let big = recommend(everything(), 24 * GB, 64 * GB);
+        assert!(names(&big, &big.standard)[2].contains("Qwen3.6") || names(&big, &big.standard)[2].contains("Nemotron"), "the biggest PC gets a top model");
+        let tiny = recommend(everything(), 0, 4 * GB);
+        let tiny_best = tiny.picks.iter().find(|p| Some(&p.repo) == tiny.standard[2].as_ref()).unwrap();
+        assert!(tiny_best.total_b <= 3.0, "4 GB PC: only a small model is offered as Best, got {}", tiny_best.label);
+    }
+
+    #[test]
+    fn the_best_for_this_pc_is_one_of_the_standard_tiers_or_close_to_it() {
+        let r = recommend(everything(), 6 * GB, 16 * GB);
+        let best = r.default_repo.clone().unwrap();
+        let p = r.picks.iter().find(|p| p.repo == best).unwrap();
+        assert!(p.role != Role::Uncensored && p.role != Role::Code && runs_well(p));
+    }
+
+    #[test]
+    fn new_candidates_are_marked_hybrid_and_tool_capable() {
+        let by = |repo: &str| CANDIDATES.iter().find(|c| c.repo == repo).unwrap();
+        assert!(by("unsloth/Nemotron-3-Nano-30B-A3B-GGUF").efficient && by("unsloth/Nemotron-3-Nano-30B-A3B-GGUF").moe);
+        assert!(by("LiquidAI/LFM2.5-8B-A1B-GGUF").efficient);
+        assert!(!by("ibm-granite/granite-4.2-8b-GGUF").efficient, "Granite 4.2 is a dense model");
+        let r = recommend(everything(), 24 * GB, 64 * GB);
+        assert!(r.picks.iter().all(|p| p.tools));
     }
 
     #[test]

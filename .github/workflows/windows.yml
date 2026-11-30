@@ -61,6 +61,7 @@ jobs:
             **New in 1.4.1:**
             - Engine install fixed: one install with live progress that stays visible on every screen, a stalled download now fails fast and resumes, and the app updates at once when it finishes (no restart). "Install engine" really installs the engine; it no longer opens the model catalog.
             - Settings > AI & Models is now the one place for everything: engine (install, reinstall, uninstall), all your models (downloaded and imported) with load, delete / remove, show in folder and per-model settings, downloads in progress, and recommended models that say "Installed" when they are already on your PC.
+            - Model catalog reorganised: "Best for your PC" on top, then Standard and Uncensored models, each in three tiers (Lightest, Balanced, Best), with tool-calling, vision, MoE and efficient-architecture icons; new models: Granite 4.2 and Nemotron 3 Nano.
             - Recommended models never ask you to download a model or the engine again once they are there; a stopped model download continues where it stopped.
             - A missing llama-server.exe (for example removed by an antivirus) is explained instead of silently showing "not installed".
             - Engine builds now come from llama.cpp's nightly pre-releases (with a fallback when the GitHub API is limited); Snugbolt lives in the system tray; a clearer first-run screen; Settings rebuilt with one AI & Models page.
