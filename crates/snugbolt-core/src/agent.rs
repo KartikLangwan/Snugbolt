@@ -437,6 +437,11 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
             }
         }
         // A reply that is going nowhere is not accepted as the answer: say what is wrong and let the model try again.
+        // Once the tool steps are used up, a reply that is only a tool call written as text says nothing to the user: it counts as empty.
+        if force_text {
+            let (calls, rest) = crate::tools::parse_text_tool_calls(&reply.content);
+            if !calls.is_empty() { reply.content = rest; }
+        }
         // After the tool steps run out, only an empty reply is sent back: the model must still answer in words.
         if reply.tool_calls.is_empty() && (!force_text || reply.content.trim().is_empty()) && !reply.truncated && out.recoveries < max_rec && !host.cancelled() {
             let nudge: Option<(&str, String)> = if reply.content.trim().is_empty() && force_text {
@@ -1167,6 +1172,26 @@ mod tests {
             if tools.is_some() { self.0 += 1; return Ok(call(&self.0.to_string(), "list_dir", json!({"path": format!("d{}", self.0)}))); }
             Ok(if self.1.iter().filter(|t| !**t).count() == 1 { say("") } else { say("banana") })
         }
+    }
+
+    /// Like EmptyAtTheEnd, but the first reply without tools is only a tool call written as text.
+    struct MarkupAtTheEnd(usize, usize);
+    impl Llm for MarkupAtTheEnd {
+        fn complete(&mut self, _m: &[ChatMsg], tools: Option<&Value>, _d: &mut dyn FnMut(Delta)) -> Result<LlmReply, String> {
+            if tools.is_some() { self.0 += 1; return Ok(call(&self.0.to_string(), "list_dir", json!({"path": format!("d{}", self.0)}))); }
+            self.1 += 1;
+            Ok(if self.1 == 1 { say("<tool_call>{\"name\": \"web_search\", \"arguments\": {\"query\": \"x\"}}</tool_call>") } else { say("It is red.") })
+        }
+    }
+
+    #[test]
+    fn a_written_tool_call_after_the_tool_limit_counts_as_empty() {
+        let (_d, ws) = setup();
+        let mut llm = MarkupAtTheEnd(0, 0);
+        let mut host = TestHost::new(true);
+        let mut m = msgs();
+        let o = run_agent(&mut llm, &mut host, &ws, Mode::Chat, Posture::Ask, Mode::Chat.max_steps(), &mut m).unwrap();
+        assert_eq!(o.final_text, "It is red.");
     }
 
     #[test]

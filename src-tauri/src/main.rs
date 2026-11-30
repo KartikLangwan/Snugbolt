@@ -791,7 +791,10 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
         m.content = format!("{note}{text}").trim().to_string();
     }
     if st.mcp_configs().iter().any(|c| c.enabled) { st.mcp_sync(); }
-    let flags = ToolFlags { web: opts.web, interpreter: opts.interpreter, browser: opts.browser, helper: opts.helper_model.is_some(), recoveries: opts.max_retries.unwrap_or(3) as usize };
+    // A picture in the new message is answered from the picture: no web search or browser for that message (small vision
+    // models otherwise go looking for "the picture" online instead of looking at it).
+    let pic = image_cost > 0;
+    let flags = ToolFlags { web: opts.web && !pic, interpreter: opts.interpreter, browser: opts.browser && !pic, helper: opts.helper_model.is_some(), recoveries: opts.max_retries.unwrap_or(3) as usize };
     // The real model name goes into the prompt, so "which model are you?" gets a true answer.
     let model_name = match &opts.cloud {
         Some(sel) => sel.model.clone(),
