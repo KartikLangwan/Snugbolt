@@ -748,3 +748,6 @@ body.resizing { cursor: col-resize; user-select: none; }
 .crash-bar { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 10px; max-width: min(640px, calc(100vw - 32px)); background: var(--panel); border: 1px solid var(--bad); color: var(--text); border-radius: 14px; padding: 10px 12px; box-shadow: 0 12px 40px rgba(0,0,0,.25); animation: pop .2s ease; }
 .crash-bar svg { color: var(--bad); flex: none; }
 .edit-btn.restore-btn { left: -58px; }
+.cm-label { font-weight: 600; }
+.ctx-btn { border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; background: var(--panel); }
+.ctx-btn:hover { border-color: var(--blue-2); }

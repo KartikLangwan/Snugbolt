@@ -77,6 +77,7 @@ function ContextMeter({ used, total, exact, last, modelBytes, freeMb, temp, onSe
       {temp && (temp.gpu_c ?? temp.cpu_c) != null && <span className={"mono cm-temp" + (temp.hot ? " hot" : "")} title={t("heat.title")} data-testid="temp-chip">{temp.gpu_c != null ? `GPU ${temp.gpu_c}°` : `CPU ${temp.cpu_c}°`}</span>}
       {last && last.tps > 0 && <span className="mono cm-speed">{last.tps.toFixed(1)} tok/s</span>}
       <span className="cm-ring" style={{ ["--p" as string]: `${pct}%` }} aria-hidden />
+      {onSet && <span className="cm-label">{t("ctx.window")}</span>}
       <span className="mono">{exact ? "" : "~"}{kfmt(used)} / {ctxK(total)}</span>
       {pct >= 60 && <span className="cm-warn">{t("ctx.trimming")}</span>}
     </>
