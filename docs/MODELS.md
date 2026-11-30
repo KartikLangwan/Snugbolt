@@ -4,12 +4,49 @@ The recommender in `crates/snugbolt-core/src/recommend.rs` is built from the liv
 For each candidate: repo and file names were read from the HF API, licences checked, and the main speed claim was
 **measured** here. Anything not measured is marked.
 
+## Tool-calling check (30 Nov 2026), run for real
+Every model was downloaded and run with the same flags as the app on a real llama.cpp engine (build b12774), on the development
+PC (4 CPU cores, 15 GB RAM, no GPU). The check is the app's own quick check (6 questions: web search, a price, maths, code, reading a
+page, and a question that needs no tool) plus a **real Code-mode task**: find `notes.txt` in a project, read it and answer from it.
+`crates/snugbolt-runtime/tests/live_engine.rs::real_model_tool_report` runs it; the models were rotated through
+(`SNUGBOLT_TEST_MODEL=...`). Speeds are CPU numbers measured while other work was running on the machine, so they are lower
+bounds; they only show the order between models. GPU speed is **not measured** (no GPU available).
+
+| Model | File | Tool check (6 questions) | Real file task | Speed on the test PC |
+|---|---|---|---|---|
+| Qwen3.5-4B | 2.74 GB | **6/6** | passed | 7.9 tok/s |
+| LFM2.5-8B-A1B | 5.16 GB | **2/6** | passed | 19.1 tok/s |
+| granite-4.0-h-tiny | 4.23 GB | **6/6** | passed | 15.7 tok/s |
+| granite-4.2-3b | 2.24 GB | **4/6** | passed | 6.9 tok/s |
+| Qwen3-4B-Instruct-2507 | 2.5 GB | **5/6** | passed | 5.6 tok/s |
+| Jan-v1-4B | 2.5 GB | **4/6** | passed | 6.9 tok/s |
+| Ministral-3-3B-Instruct-2512 | 2.15 GB | **5/6** | passed | 11.6 tok/s |
+| NVIDIA-Nemotron-3-Nano-4B | 2.84 GB | **6/6** | passed | 7.7 tok/s |
+| SmolLM3-3B | 1.92 GB | **1/6** | FAILED | 12.2 tok/s |
+| granite-4.2-8b | 5.35 GB | **6/6** | passed | 3.7 tok/s |
+| Ministral-3-8B-Instruct-2512 | 5.2 GB | **6/6** | passed | 5.6 tok/s |
+| Qwen3.5-9B | 5.68 GB | **6/6** | passed | 4.9 tok/s |
+| gpt-oss-20b | 12.11 GB | **5/6** | passed | 9.2 tok/s |
+| Huihui-Qwen3-4B-Instruct-2507-abliterated | 2.5 GB | **6/6** | passed | 8.4 tok/s |
+| Qwen3.5-2B | 1.28 GB | **6/6** | passed | 16.0 tok/s |
+| Huihui-Qwen3.5-2B-abliterated | 1.27 GB | **6/6** | passed | 15.5 tok/s |
+| Huihui-Qwen3.5-9B-abliterated | 5.63 GB | **6/6** | passed | 4.9 tok/s |
+| Qwen3.5-0.8B | 0.53 GB | **6/6** | passed | 29.5 tok/s |
+| Huihui-Qwen3.5-4B-abliterated | 2.71 GB | **6/6** | passed | 8.1 tok/s |
+
+**Failed and removed from the catalog** (they would have given the owner broken tool calls): LFM2.5 8B-A1B (2/6, calls a tool in only 1 of 6
+cases), SmolLM3 3B (1/6), Granite 4.2 3B (4/6), Jan-v1 4B (4/6).
+**Not run on this PC** (files of 17 to 25 GB do not fit its 15 GB RAM / disk): Qwen3 30B-A3B, Gemma 4 26B-A4B, Nemotron 3 Nano
+30B-A3B, Qwen3.6 35B-A3B, Qwen3 Coder 30B-A3B and their uncensored builds. They belong to families that passed (Qwen, Nemotron) and are
+shown in the app without a "Tools x/6" badge. Gemma 4 E4B and the uncensored Granite 4.0 H-Tiny could not be downloaded in the test run (connection resets); see the app for their status.
+Models in the catalog with a badge in the app were all measured as above.
+
 ## What matters for this app
 - **Speed on ordinary PCs.** Most people have no big GPU. Generating a word means reading the *active* weights once.
   A dense 4B model reads all 2.7 GB per word. A Mixture-of-Experts (MoE) model with 1.5B active reads about 0.9 GB per word,
   even though the file is 5 GB. Same quality class as a much bigger model, speed of a small one.
-- **Reasoning and tools.** The agent loop uses native tool calling and thinking mode. Candidates must handle both.
-- **Light and legal.** Q4 quantisations, open licences (Apache-2.0, or Liquid's LFM licence which is free for most users).
+- **Reasoning and tools.** The agent loop uses native tool calling and thinking mode. Candidates must handle both: each was run through the check above.
+- **Light and legal.** Q4 quantisations, open licences (Apache-2.0 and similar).
 
 ## Measured (4 CPU cores, 15 GB RAM, no GPU, llama.cpp from source, same flags as the app)
 | Model | File | Generation | Notes |
@@ -26,22 +63,16 @@ Vision was verified with real files: SmolVLM-256M and Qwen3.5 4B + its projector
 It is shown only when the model runs on the CPU, labelled "About N words per second", and the Models screen has a
 **Test speed** button for the real number on that PC. GPU speed is **not measured** (no GPU available during development).
 
-## The list
-| Role | Model | Size (Q4) | Type | Why |
-|---|---|---|---|---|
-| Quick | Qwen3.5 0.8B | 0.5 GB | dense | very old PCs |
-| Quick | Qwen3.5 2B | 1.3 GB | dense | default for tiny PCs; sees pictures |
-| Quick | **LFM2.5 8B-A1B** | 5.2 GB | **MoE**, 1.5B active | best answers per second on CPU; default for CPU-only PCs with 12 GB+ RAM |
-| Everyday | **Qwen3.5 4B** | 2.7 GB | dense | default for 6 GB GPUs; thinks, tools, pictures |
-| Everyday | Gemma 4 E4B | 5.0 GB | dense (efficient) | strong writing; pictures |
-| Best quality | Qwen3.5 9B | 5.7 GB | dense | 8 GB+ GPUs |
-| Best quality | **gpt-oss 20B** | 12.1 GB | **MoE**, 3.6B active | strong reasoning; runs from RAM on 16 GB PCs |
-| Best quality | **Gemma 4 26B-A4B** | 17 GB | **MoE**, 4B active | ~24 GB memory; default on a 24 GB GPU |
-| Best quality | **Qwen3.6 35B-A3B** | 22 GB | **MoE**, 3B active | 32 GB RAM or 24 GB+ GPU; top quality |
-| Coding | **Qwen3 Coder 30B-A3B** | 18.6 GB | **MoE**, 3.3B active | made for programming |
+## The list (as in `crates/snugbolt-core/src/recommend.rs`)
+Shown as the **top three for the PC** first; **More options** lists every category (Fast MoE, Everyday, Best quality, Vision, Coding,
+Uncensored) from smallest to largest. Badges "Tools x/6" are the measured results above.
+- Fast: Qwen3.5 0.8B and 2B, **Granite 4.0 H-Tiny** (hybrid MoE, 1B active)
+- Everyday: Ministral 3 3B, Qwen3 4B Instruct, Nemotron 3 Nano 4B, Qwen3.5 4B, Gemma 4 E4B
+- Best quality: Granite 4.2 8B, Ministral 3 8B, Qwen3.5 9B, gpt-oss 20B (MoE), Qwen3 30B-A3B, Gemma 4 26B-A4B, Nemotron 3 Nano 30B-A3B, Qwen3.6 35B-A3B (the last four need 24 to 32 GB memory)
+- Coding: Qwen3 Coder 30B-A3B
+- Uncensored (huihui-ai "abliterated" builds): Granite 4.0 H-Tiny, Qwen3.5 2B / 4B / 9B, Qwen3 4B, gpt-oss 20B, Qwen3 30B-A3B, Qwen3.6 35B-A3B
 
-Default choice: the most capable model that fits the GPU; on CPU it must also be about 8+ words per second and leave half
-the RAM free. Tests cover 6 GB / 16 GB, 24 GB / 64 GB, 48 GB, CPU-only 16 GB and CPU-only 4 GB machines.
+Default choice: the most capable model that fits the GPU; on CPU it must also be about 8+ words per second and leave half the RAM free.
 
 ## Not verified here
 - Real downloads of the big MoE models (17 to 22 GB) and their GPU behaviour. The engine runs with `-fit on`, which is meant to

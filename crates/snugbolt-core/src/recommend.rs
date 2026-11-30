@@ -63,7 +63,7 @@ pub const CANDIDATES: &[Candidate] = &[
     // tool check (6 questions + a real "find and read a file" task) run on the development PC on 30 Nov 2026 (docs/MODELS.md).
     // Models without it are the same families as ones that passed, too big for that PC (17 to 25 GB), or not run yet.
     // Models that failed the check (LFM2.5 2/6, SmolLM3 1/6, Granite 4.2 3B 4/6, Jan-v1 4B 4/6) are not in the list.
-    c("unsloth/Qwen3.5-0.8B-GGUF", "Qwen3.5 0.8B", Role::Fast, 8, "Tiny and instant. For very old or small PCs", 0.8, 0.8, false),
+    c("unsloth/Qwen3.5-0.8B-GGUF", "Qwen3.5 0.8B", Role::Fast, 8, "Tiny and instant. For very old or small PCs", 0.8, 0.8, false).checked("6/6"),
     c("unsloth/Qwen3.5-2B-GGUF", "Qwen3.5 2B", Role::Fast, 20, "Very fast, light on memory, sees pictures", 2.0, 2.0, false).checked("6/6"),
     h("ibm-granite/granite-4.0-h-tiny-GGUF", "Granite 4.0 H-Tiny (MoE)", Role::Fast, 54, "IBM's hybrid Mamba MoE: only 1B of 7B active, about twice as fast as a normal 4B, tool calling checked", 7.0, 1.0, true).checked("6/6"),
     c("mistralai/Ministral-3-3B-Instruct-2512-GGUF", "Ministral 3 3B", Role::General, 50, "Mistral's small model: quick, steady with tools, sees pictures", 3.4, 3.4, false).checked("5/6"),
@@ -83,10 +83,10 @@ pub const CANDIDATES: &[Candidate] = &[
     // Uncensored ("abliterated") versions, from well-known community builders (huihui-ai, quantized by mradermacher / bartowski).
     // Removing refusals can also hurt tool calling, so each is checked like the others.
     h("mradermacher/Huihui-granite-4.0-h-tiny-abliterated-GGUF", "Granite 4.0 H-Tiny Uncensored (MoE)", Role::Uncensored, 52, "Fast MoE without refusals: only 1B of 7B active", 7.0, 1.0, true),
-    c("mradermacher/Huihui-Qwen3.5-2B-abliterated-GGUF", "Qwen3.5 2B Uncensored", Role::Uncensored, 30, "Small and quick, without refusals", 2.0, 2.0, false),
+    c("mradermacher/Huihui-Qwen3.5-2B-abliterated-GGUF", "Qwen3.5 2B Uncensored", Role::Uncensored, 30, "Small and quick, without refusals", 2.0, 2.0, false).checked("6/6"),
     c("mradermacher/Huihui-Qwen3-4B-Instruct-2507-abliterated-GGUF", "Qwen3 4B Uncensored", Role::Uncensored, 50, "Non-thinking 4B without refusals", 4.0, 4.0, false).checked("6/6"),
-    c("mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF", "Qwen3.5 4B Uncensored", Role::Uncensored, 54, "Everyday model without refusals; sees pictures", 4.0, 4.0, false),
-    c("mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF", "Qwen3.5 9B Uncensored", Role::Uncensored, 68, "Strong all-rounder without refusals; sees pictures", 9.0, 9.0, false),
+    c("mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF", "Qwen3.5 4B Uncensored", Role::Uncensored, 54, "Everyday model without refusals; sees pictures", 4.0, 4.0, false).checked("6/6"),
+    c("mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF", "Qwen3.5 9B Uncensored", Role::Uncensored, 68, "Strong all-rounder without refusals; sees pictures", 9.0, 9.0, false).checked("6/6"),
     c("bartowski/huihui-ai_Huihui-gpt-oss-20b-BF16-abliterated-GGUF", "gpt-oss 20B Uncensored (MoE)", Role::Uncensored, 74, "Strong reasoning without refusals, only 3.6B active", 21.0, 3.6, true),
     c("mradermacher/Huihui-Qwen3-30B-A3B-Instruct-2507-abliterated-GGUF", "Qwen3 30B-A3B Uncensored (MoE)", Role::Uncensored, 84, "Large-model answers without refusals, 3B active; about 19 GB, needs 24 GB memory", 30.5, 3.3, true),
     c("mradermacher/Huihui-Qwen3.6-35B-A3B-abliterated-GGUF", "Qwen3.6 35B-A3B Uncensored (MoE)", Role::Uncensored, 94, "Top quality without refusals; needs about 32 GB memory", 35.0, 3.0, true),
