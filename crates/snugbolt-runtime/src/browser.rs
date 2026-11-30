@@ -124,7 +124,7 @@ impl Browser {
         crate::engine::job::assign(&child); // closes with the app, like the engine
         let mut me_child = child;
         let (id, ws_url) = match wait_for_page(port, &mut me_child) { Ok(u) => u, Err(e) => { let _ = me_child.kill(); return Err(e); } };
-        let ws = connect(&ws_url).map_err(|e| { let _ = me_child.kill(); e })?;
+        let ws = connect(&ws_url).inspect_err(|_| { let _ = me_child.kill(); })?;
         let mut b = Browser { child: me_child, port, tabs: vec![Tab { id, ws }], active: 0, view: (1100, 780), next_id: 1, headless, profile: profile.to_path_buf() };
         b.prepare_tab()?;
         Ok(b)
@@ -140,8 +140,9 @@ impl Browser {
     fn devtools(&self, path: &str, put: bool) -> Result<Value, String> {
         let url = format!("http://127.0.0.1:{}{path}", self.port);
         let agent = crate::http_local();
-        let r = if put { agent.put(&url).timeout(Duration::from_secs(5)).call().or_else(|_| agent.get(&url).timeout(Duration::from_secs(5)).call()) } else { agent.get(&url).timeout(Duration::from_secs(5)).call() };
-        let r = r.map_err(|e| format!("browser: {e}"))?;
+        // Newer Chrome wants PUT for /json/new; older ones only GET.
+        let get = || agent.get(&url).timeout(Duration::from_secs(5)).call().map_err(|e| format!("browser: {e}"));
+        let r = if put { agent.put(&url).timeout(Duration::from_secs(5)).call().map_err(|e| format!("browser: {e}")).or_else(|_| get()) } else { get() }?;
         let text = r.into_string().map_err(|e| e.to_string())?;
         Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
     }
