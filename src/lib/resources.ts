@@ -4,7 +4,7 @@ export const CTX_OPTIONS = [4096, 8192, 12288, 16384, 20480, 32768, 65536, 13107
 const GB = 1024 ** 3;
 
 /** Memory the context window (KV cache) needs: about 50 KB per token for every GB of model file. An estimate, not a measurement. */
-export const kvBytes = (modelBytes: number, ctx: number): number => Math.round(ctx * 50_000 * (modelBytes / GB));
+export const kvBytes = (modelBytes: number, ctx: number, compressed = false): number => Math.round(ctx * (compressed ? 27_000 : 50_000) * (modelBytes / GB));
 
 export const fmtGb = (bytes: number): string => `${(bytes / GB).toFixed(bytes >= 10 * GB ? 0 : 1)} GB`;
 

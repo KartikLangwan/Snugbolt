@@ -40,7 +40,11 @@ export interface Settings {
   /** The AI browser (side panel, tools for the model). Off by default. */
   aiBrowser: boolean;
   /** Temperature guard: slows the model down when the graphics card or processor gets too hot. */
+  /** Store the context cache in 8 bits (about half the memory, tiny quality cost). */
+  kvQuant: boolean;
   thermalGuard: boolean;
+  thermalGpu: boolean;
+  thermalCpu: boolean;
   gpuLimit: number;
   cpuLimit: number;
   /** The helper model (sub-agent): which installed model file, and whether it is switched on for chats. */
@@ -106,9 +110,12 @@ export const DEFAULTS: Settings = {
   maxRetries: 3,
   closeToTray: false,
   aiBrowser: false,
+  kvQuant: false,
   thermalGuard: true,
+  thermalGpu: true,
+  thermalCpu: true,
   gpuLimit: 80,
-  cpuLimit: 88,
+  cpuLimit: 90,
   helperModel: "",
   helperOn: false,
   browserWindow: false,

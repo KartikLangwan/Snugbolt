@@ -709,6 +709,11 @@ export const en = {
   "set.heat.now": "Right now",
   "set.heat.none": "Not reported by this PC",
   "set.heat.idle": "Load a model to see the temperatures.",
+  "set.heat.useGpu": "Use the graphics card temperature",
+  "set.heat.useCpu": "Use the processor temperature",
+  "set.heat.cpu.help": "Only the processor's own sensor counts, never the motherboard's. Windows does not share it with ordinary programs: run LibreHardwareMonitor with its remote web server on (port 8085) and Snugbolt reads it from there. Without a reading the processor is simply not used. Processors take more heat than graphics cards, so the default limit is higher.",
+  "set.kvQuant": "Compress the context cache",
+  "set.kvQuant.help": "Stores the context in 8 bits: about half the memory, so bigger context windows fit, for a very small quality cost. Needs flash attention. Applies the next time the model loads.",
 } as const;
 
 export type Key = keyof typeof en;

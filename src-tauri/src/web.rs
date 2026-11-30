@@ -273,7 +273,7 @@ fn dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Value, String> {
             // Only a model that is already in the list can be started from the browser.
             let path: String = arg(a, "path")?;
             if !crate::list_models(st()).iter().any(|m| m.path == path) { return Err("Unknown model.".into()); }
-            val(crate::load_model(st(), path, arg(a, "ctx")?, arg(a, "idleMinutes")?, arg(a, "threads")?, arg(a, "flashAttn")?)?)
+            val(crate::load_model(st(), path, arg(a, "ctx")?, arg(a, "idleMinutes")?, arg(a, "threads")?, arg(a, "flashAttn")?, a.get("kvQuant").and_then(|v| v.as_bool()))?)
         }
         "unload_model" => val(crate::unload_model(st())?),
         "cancel_load" => { crate::cancel_load(st()); Ok(Value::Null) }

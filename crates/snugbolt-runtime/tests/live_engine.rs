@@ -34,7 +34,7 @@ impl Host for H {
 fn real_engine_loads_and_streams_a_chat_answer() {
     let Some((bin, model)) = env() else { eprintln!("skipped: set SNUGBOLT_LLAMA_SERVER and SNUGBOLT_TEST_MODEL"); return };
     let logs = tempfile::tempdir().unwrap();
-    let opts = EngineOpts { ctx: 4096, threads: 0, flash_attn: true, idle_minutes: 0 };
+    let opts = EngineOpts { ctx: 4096, threads: 0, flash_attn: true, idle_minutes: 0, kv_quant: false };
     let t0 = Instant::now();
     let mut eng = Engine::start(&bin, &model, &opts, logs.path(), 120).expect("engine starts");
     eprintln!("MODEL LOAD TIME: {} ms (wall {} ms)", eng.load_ms, t0.elapsed().as_millis());
@@ -130,7 +130,7 @@ fn real_vision_model_sees_a_picture() {
     let model = PathBuf::from(model);
     assert!(snugbolt_runtime::engine::mmproj_for(&model).is_some(), "projector next to the model");
     let logs = tempfile::tempdir().unwrap();
-    let opts = EngineOpts { ctx: 4096, threads: 0, flash_attn: true, idle_minutes: 0 };
+    let opts = EngineOpts { ctx: 4096, threads: 0, flash_attn: true, idle_minutes: 0, kv_quant: false };
     let mut eng = Engine::start(&PathBuf::from(bin), &model, &opts, logs.path(), 180).expect("engine starts");
     let bytes = std::fs::read(&img).unwrap();
     use base64::Engine as _;

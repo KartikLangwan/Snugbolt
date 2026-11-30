@@ -33,11 +33,13 @@ pub struct EngineOpts {
     pub flash_attn: bool,
     /// Unload the model after this many idle minutes (0 = never). The server reloads on demand.
     pub idle_minutes: u32,
+    /// Store the context cache in 8 bits: about half the memory for a very small quality cost (needs flash attention).
+    pub kv_quant: bool,
 }
 
 impl Default for EngineOpts {
     fn default() -> Self {
-        Self { ctx: 8192, threads: 0, flash_attn: true, idle_minutes: 0 }
+        Self { ctx: 8192, threads: 0, flash_attn: true, idle_minutes: 0, kv_quant: false }
     }
 }
 
@@ -84,6 +86,9 @@ pub fn build_args(model: &Path, port: u16, o: &EngineOpts) -> Vec<String> {
     if let Some(mm) = mmproj_for(model) {
         a.push("--mmproj".into());
         a.push(mm.to_string_lossy().into_owned());
+    }
+    if o.kv_quant && o.flash_attn {
+        for x in ["-ctk", "q8_0", "-ctv", "q8_0"] { a.push(x.into()); }
     }
     if o.threads > 0 {
         a.push("-t".into());
@@ -310,9 +315,12 @@ mod tests {
 
     #[test]
     fn optional_args_appear_only_when_set() {
-        let o = EngineOpts { ctx: 4096, threads: 6, flash_attn: false, idle_minutes: 10 };
+        let o = EngineOpts { ctx: 4096, threads: 6, flash_attn: false, idle_minutes: 10, kv_quant: true };
         let s = build_args(Path::new("m.gguf"), 1, &o).join(" ");
         assert!(s.contains("-c 4096") && s.contains("-t 6") && s.contains("-fa off") && s.contains("--sleep-idle-seconds 600"));
+        assert!(!s.contains("-ctk"), "the compressed cache needs flash attention, so it is not asked for without it");
+        let q = build_args(Path::new("m.gguf"), 1, &EngineOpts { kv_quant: true, ..EngineOpts::default() }).join(" ");
+        assert!(q.contains("-ctk q8_0 -ctv q8_0"));
     }
 
     #[cfg(unix)]

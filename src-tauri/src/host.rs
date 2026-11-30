@@ -55,6 +55,8 @@ pub struct AppState {
     /// Temperature guard: pause (ms) per received token, the guard\'s settings and the last reading.
     pub throttle: Arc<std::sync::atomic::AtomicU32>,
     pub thermal_on: AtomicBool,
+    pub thermal_gpu: AtomicBool,
+    pub thermal_cpu: AtomicBool,
     pub gpu_limit: std::sync::atomic::AtomicU32,
     pub cpu_limit: std::sync::atomic::AtomicU32,
     pub thermal: Mutex<ThermalStatus>,
@@ -80,7 +82,7 @@ impl AppState {
             loading: AtomicBool::new(false), busy: AtomicBool::new(false), installing: AtomicBool::new(false), cancel: Arc::new(AtomicBool::new(false)), install_cancel: AtomicBool::new(false), load_cancel: AtomicBool::new(false),
             approvals: Mutex::new(HashMap::new()), downloads: Mutex::new(HashMap::new()), search_cache: Mutex::new(QueryCache::default()), term_busy: AtomicBool::new(false), term_cancel: AtomicBool::new(false), term_cwd: Mutex::new(HashMap::new()),
             secrets: Arc::new(Keychain), mcp: Mutex::new(HashMap::new()), mcp_errors: Mutex::new(HashMap::new()), web: Mutex::new(None), close_to_tray: AtomicBool::new(false), browser: Mutex::new(None), browser_show: AtomicBool::new(false), helper: Mutex::new(None),
-            throttle: Arc::new(std::sync::atomic::AtomicU32::new(0)), thermal_on: AtomicBool::new(true), gpu_limit: std::sync::atomic::AtomicU32::new(snugbolt_runtime::thermal::DEFAULT_GPU_LIMIT), cpu_limit: std::sync::atomic::AtomicU32::new(snugbolt_runtime::thermal::DEFAULT_CPU_LIMIT), thermal: Mutex::new(ThermalStatus::default()),
+            throttle: Arc::new(std::sync::atomic::AtomicU32::new(0)), thermal_on: AtomicBool::new(true), thermal_gpu: AtomicBool::new(true), thermal_cpu: AtomicBool::new(true), gpu_limit: std::sync::atomic::AtomicU32::new(snugbolt_runtime::thermal::DEFAULT_GPU_LIMIT), cpu_limit: std::sync::atomic::AtomicU32::new(snugbolt_runtime::thermal::DEFAULT_CPU_LIMIT), thermal: Mutex::new(ThermalStatus::default()),
         }
     }
     pub fn providers(&self) -> Vec<Provider> {
@@ -164,7 +166,7 @@ impl AppState {
         let size = std::fs::metadata(model).map(|m| m.len()).map_err(|_| "The helper model file was not found.".to_string())?;
         let free = snugbolt_runtime::hardware::usage().ram_free_mb * 1024 * 1024;
         if free < size + 1_500 * 1024 * 1024 { return Err(format!("Not enough free memory to run the helper model next to the main one ({} MB free, about {} MB needed). Pick a smaller helper in Settings.", free / 1_048_576, (size + 1_500 * 1024 * 1024) / 1_048_576)); }
-        let e = Engine::start(&bin, model, &EngineOpts { ctx: 8192, threads: 0, flash_attn: true, idle_minutes: 0 }, &self.data_dir.join("logs").join("helper"), 300).map_err(|e| e.to_string())?;
+        let e = Engine::start(&bin, model, &EngineOpts { ctx: 8192, threads: 0, flash_attn: true, idle_minutes: 0, kv_quant: true }, &self.data_dir.join("logs").join("helper"), 300).map_err(|e| e.to_string())?;
         let url = e.base_url();
         *g = Some(e);
         Ok(url)
@@ -176,7 +178,9 @@ impl AppState {
         let guard = self.thermal_on.load(Ordering::Relaxed);
         let t = thermal::read();
         let cur = self.throttle.load(Ordering::Relaxed);
-        let (delay, hot) = if guard { thermal::control(cur, &t, gl, cl) } else { (0, None) };
+        // A part switched off in Settings is still shown, but never slows the model down.
+        let used = thermal::Temps { gpu_c: if self.thermal_gpu.load(Ordering::Relaxed) { t.gpu_c } else { None }, cpu_c: if self.thermal_cpu.load(Ordering::Relaxed) { t.cpu_c } else { None } };
+        let (delay, hot) = if guard { thermal::control(cur, &used, gl, cl) } else { (0, None) };
         self.throttle.store(delay, Ordering::Relaxed);
         *self.thermal.lock().unwrap() = ThermalStatus { gpu_c: t.gpu_c, cpu_c: t.cpu_c, hot, delay_ms: delay, gpu_limit: gl, cpu_limit: cl, guard };
     }

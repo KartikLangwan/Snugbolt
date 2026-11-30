@@ -52,6 +52,7 @@ const SECTIONS: Section[] = [
     { kind: "select", setting: "idleUnload", label: "set.idleUnload", help: "set.idleUnload.help", options: [["0", "idle.never"], ["5", "idle.5"], ["10", "idle.10"], ["15", "idle.15"], ["30", "idle.30"], ["60", "idle.60"]].map(([value, label]) => ({ value, label, tr: true })) },
     { kind: "number", setting: "threads", label: "set.threads", help: "set.threads.help", min: 0, max: 128 },
     { kind: "toggle", setting: "flash", label: "set.flash", help: "set.flash.help" },
+    { kind: "toggle", setting: "kvQuant", label: "set.kvQuant", help: "set.kvQuant.help" },
   ] },
   { id: "chat", title: "settings.chat", group: "sg.ai", fields: [
     { kind: "number", setting: "temperature", sub: "set.sub.answers", label: "set.temperature", step: 0.1, min: 0, max: 2 },
@@ -194,7 +195,11 @@ function HeatSettings() {
       <h3 className="sub-h">{t("set.heat.guard")}</h3>
       <div className="setting"><div><div className="label">{t("set.heat.guard")}</div><div className="help">{t("set.heat.guard.help")}</div></div>
         <button role="switch" aria-checked={!!s.thermalGuard} aria-label={t("set.heat.guard")} className={"toggle" + (s.thermalGuard ? " on" : "")} onClick={() => setSetting("thermalGuard", !s.thermalGuard)} data-testid="sw-thermalGuard" /></div>
+      <div className="setting"><div><div className="label">{t("set.heat.useGpu")}</div></div>
+        <button role="switch" aria-checked={!!s.thermalGpu} aria-label={t("set.heat.useGpu")} className={"toggle" + (s.thermalGpu ? " on" : "")} disabled={!s.thermalGuard} onClick={() => setSetting("thermalGpu", !s.thermalGpu)} data-testid="sw-thermalGpu" /></div>
       {limit("gpuLimit", "set.heat.gpu", 60, 95)}
+      <div className="setting"><div><div className="label">{t("set.heat.useCpu")}</div><div className="help">{t("set.heat.cpu.help")}</div></div>
+        <button role="switch" aria-checked={!!s.thermalCpu} aria-label={t("set.heat.useCpu")} className={"toggle" + (s.thermalCpu ? " on" : "")} disabled={!s.thermalGuard} onClick={() => setSetting("thermalCpu", !s.thermalCpu)} data-testid="sw-thermalCpu" /></div>
       {limit("cpuLimit", "set.heat.cpu", 60, 100)}
       <div className="setting" data-testid="heat-now"><span className="label">{t("set.heat.now")}</span>
         <span className={th?.hot ? "pill bad" : "muted"}>{engine.running && th ? `GPU ${temp(th.gpu_c)} · CPU ${temp(th.cpu_c)}${th.hot ? ` · ${th.delay_ms} ms` : ""}` : t("set.heat.idle")}</span></div>

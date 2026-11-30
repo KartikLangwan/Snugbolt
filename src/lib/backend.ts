@@ -19,7 +19,7 @@ export interface Chat { id: number; title: string; mode: string; updated_at: num
 export interface Message { id: number; chat_id: number; role: string; content: string; origin: string; created_at: number }
 export interface AppInfo { name: string; version: string; portable: boolean; tagline: string; data_dir: string; runtime: "tauri" | "browser" | "web" }
 export type Fit = "gpu" | "tight" | "partial" | "too_big";
-export interface LoadOpts { ctx: number; idleMinutes: number; threads: number; flashAttn: boolean }
+export interface LoadOpts { ctx: number; idleMinutes: number; threads: number; flashAttn: boolean; kvQuant?: boolean }
 
 export interface WebStatus { running: boolean; port: number; lan: boolean; url: string; lan_url: string | null }
 export interface StorageItem { id: string; bytes: number; files: number; cleanable: boolean }
@@ -149,7 +149,7 @@ export const backend = {
   benchmark: (): Promise<Bench> => (live ? invoke("benchmark_model") : mock.benchmark()),
   cancelDownload: (id: string): Promise<void> => (live ? invoke("cancel_download", { id }) : mock.cancelDownload(id)),
   loadModel: (path: string, o: LoadOpts): Promise<number> =>
-    live ? invoke("load_model", { path, ctx: o.ctx, idleMinutes: o.idleMinutes, threads: o.threads, flashAttn: o.flashAttn }) : mock.loadModel(path),
+    live ? invoke("load_model", { path, ctx: o.ctx, idleMinutes: o.idleMinutes, threads: o.threads, flashAttn: o.flashAttn, kvQuant: !!o.kvQuant }) : mock.loadModel(path),
   cancelLoad: (): Promise<void> => (live ? invoke("cancel_load") : Promise.resolve()),
   unloadModel: (): Promise<void> => (live ? invoke("unload_model") : mock.unloadModel()),
 
@@ -191,7 +191,7 @@ export const backend = {
   setTrayStatus: (text: string): Promise<void> => (inTauri ? invoke("set_tray_status", { text }) : Promise.resolve()),
   quitApp: (): Promise<void> => (inTauri ? invoke("quit_app") : Promise.resolve()),
   thermalStatus: (): Promise<ThermalStatus> => (live ? invoke("thermal_status") : Promise.resolve(mockThermal())),
-  setThermal: (on: boolean, gpuLimit: number, cpuLimit: number): Promise<void> => (live ? invoke("set_thermal", { on, gpuLimit, cpuLimit }) : Promise.resolve()),
+  setThermal: (on: boolean, gpuOn: boolean, cpuOn: boolean, gpuLimit: number, cpuLimit: number): Promise<void> => (live ? invoke("set_thermal", { on, gpuOn, cpuOn, gpuLimit, cpuLimit }) : Promise.resolve()),
   browserState: (): Promise<BrowserState> => (live ? invoke("browser_state") : mock.browserState()),
   browserShot: (): Promise<string | null> => (live ? invoke("browser_shot") : mock.browserShot()),
   browserGo: (url: string, showWindow?: boolean): Promise<PageInfo> => (live ? invoke("browser_go", { url, showWindow: showWindow ?? null }) : mock.browserGo(url)),
@@ -279,7 +279,7 @@ export const backend = {
 /** Browser preview only: a fake reading; the browser tests set `window.__gpuTemp` to see the warning. */
 function mockThermal(): ThermalStatus {
   const t = (window as unknown as { __gpuTemp?: number }).__gpuTemp ?? 62;
-  return { gpu_c: t, cpu_c: 58, hot: t > 80 ? "gpu" : null, delay_ms: t > 80 ? 60 : 0, gpu_limit: 80, cpu_limit: 88, guard: true };
+  return { gpu_c: t, cpu_c: 58, hot: t > 80 ? "gpu" : null, delay_ms: t > 80 ? 60 : 0, gpu_limit: 80, cpu_limit: 90, guard: true };
 }
 
 /** Mirror of snugbolt_core::fit::estimate_fit for browser preview only. Parity is unit-tested. */

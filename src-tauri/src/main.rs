@@ -344,14 +344,14 @@ fn cancel_download(st: tauri::State<AppState>, id: String) {
 }
 
 #[tauri::command(async)]
-fn load_model(st: tauri::State<AppState>, path: String, ctx: u32, idle_minutes: u32, threads: u32, flash_attn: bool) -> Res<u64> {
+fn load_model(st: tauri::State<AppState>, path: String, ctx: u32, idle_minutes: u32, threads: u32, flash_attn: bool, kv_quant: Option<bool>) -> Res<u64> {
     if st.busy.load(Ordering::SeqCst) { return Err("An answer is being written. Press Stop first, then change the model.".into()); }
     let bin = st.find_binary().ok_or("The engine is not installed yet. Open Models and install it first.")?;
     if st.loading.swap(true, Ordering::SeqCst) { return Err("A model is already loading.".into()); }
     let _g = FlagGuard(&st.loading);
     st.load_cancel.store(false, Ordering::SeqCst);
     if let Some(mut old) = st.engine.lock().unwrap().take() { old.stop(); }
-    let opts = EngineOpts { ctx: ctx.clamp(512, 131072), threads, flash_attn, idle_minutes };
+    let opts = EngineOpts { ctx: ctx.clamp(512, 131072), threads, flash_attn, idle_minutes, kv_quant: kv_quant.unwrap_or(false) };
     let r = Engine::start_cancellable(&bin, &PathBuf::from(&path), &opts, &st.data_dir.join("logs"), 300, &st.load_cancel);
     match r {
         Ok(e) => { let ms = e.load_ms as u64; *st.opts.lock().unwrap() = opts; *st.engine.lock().unwrap() = Some(e); Ok(ms) }
@@ -1144,8 +1144,10 @@ fn browser_clear_data(st: tauri::State<AppState>) -> Res<()> {
 
 /// Temperature guard settings (from Settings > Hardware): on/off and the limits in degrees.
 #[tauri::command]
-fn set_thermal(st: tauri::State<AppState>, on: bool, gpu_limit: u32, cpu_limit: u32) {
+fn set_thermal(st: tauri::State<AppState>, on: bool, gpu_on: bool, cpu_on: bool, gpu_limit: u32, cpu_limit: u32) {
     st.thermal_on.store(on, Ordering::Relaxed);
+    st.thermal_gpu.store(gpu_on, Ordering::Relaxed);
+    st.thermal_cpu.store(cpu_on, Ordering::Relaxed);
     st.gpu_limit.store(gpu_limit.clamp(60, 95), Ordering::Relaxed);
     st.cpu_limit.store(cpu_limit.clamp(60, 100), Ordering::Relaxed);
     if !on { st.throttle.store(0, Ordering::Relaxed); }
