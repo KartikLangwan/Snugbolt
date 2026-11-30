@@ -62,7 +62,8 @@ pub const CANDIDATES: &[Candidate] = &[
     // Every model below was chosen for reliable native tool calling. `.checked("x/6")` is the result of the app's own
     // tool check (6 questions + a real "find and read a file" task) run on the development PC on 30 Nov 2026 (docs/MODELS.md).
     // Models without it are the same families as ones that passed, too big for that PC (17 to 25 GB), or not run yet.
-    // Models that failed the check (LFM2.5 2/6, SmolLM3 1/6, Granite 4.2 3B 4/6, Jan-v1 4B 4/6) are not in the list.
+    // Models that failed the check (LFM2.5 2/6, SmolLM3 1/6, Granite 4.2 3B 4/6, Jan-v1 4B 4/6, Gemma 4 E4B: 6/6 questions but it
+    // could not find a file in a real project, and 134 s per question) are not in the list.
     c("unsloth/Qwen3.5-0.8B-GGUF", "Qwen3.5 0.8B", Role::Fast, 8, "Tiny and instant. For very old or small PCs", 0.8, 0.8, false).checked("6/6"),
     c("unsloth/Qwen3.5-2B-GGUF", "Qwen3.5 2B", Role::Fast, 20, "Very fast, light on memory, sees pictures", 2.0, 2.0, false).checked("6/6"),
     h("ibm-granite/granite-4.0-h-tiny-GGUF", "Granite 4.0 H-Tiny (MoE)", Role::Fast, 54, "IBM's hybrid Mamba MoE: only 1B of 7B active, about twice as fast as a normal 4B, tool calling checked", 7.0, 1.0, true).checked("6/6"),
@@ -70,19 +71,17 @@ pub const CANDIDATES: &[Candidate] = &[
     c("unsloth/Qwen3-4B-Instruct-2507-GGUF", "Qwen3 4B Instruct", Role::General, 53, "Qwen's non-thinking 4B: answers at once, good with tools", 4.0, 4.0, false).checked("5/6"),
     h("lmstudio-community/NVIDIA-Nemotron-3-Nano-4B-GGUF", "Nemotron 3 Nano 4B", Role::General, 55, "NVIDIA's hybrid Mamba model: very long context for little memory, tool calling checked", 4.0, 4.0, false).checked("6/6"),
     c("unsloth/Qwen3.5-4B-GGUF", "Qwen3.5 4B", Role::General, 56, "Balanced everyday model: thinks, uses tools, sees pictures", 4.0, 4.0, false).checked("6/6"),
-    c("unsloth/gemma-4-E4B-it-GGUF", "Gemma 4 E4B", Role::General, 52, "Google's efficient model, good writing, sees pictures", 8.0, 4.0, false),
     c("ibm-granite/granite-4.2-8b-GGUF", "Granite 4.2 8B", Role::Quality, 62, "IBM's mid-size model: steady with tools and long documents (slower: dense)", 8.0, 8.0, false).checked("6/6"),
     c("mistralai/Ministral-3-8B-Instruct-2512-GGUF", "Ministral 3 8B", Role::Quality, 66, "Mistral's 8B: strong tool use and writing, sees pictures", 8.0, 8.0, false).checked("6/6"),
     c("unsloth/Qwen3.5-9B-GGUF", "Qwen3.5 9B", Role::Quality, 70, "Strong all-rounder with reasoning and pictures", 9.0, 9.0, false).checked("6/6"),
     c("ggml-org/gpt-oss-20b-GGUF", "gpt-oss 20B (MoE)", Role::Quality, 75, "OpenAI's open model: strong reasoning and tools, only 3.6B active", 21.0, 3.6, true).checked("5/6"),
     c("unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF", "Qwen3 30B-A3B (MoE)", Role::Quality, 85, "Large-model answers with only 3B active: fast and excellent with tools; about 19 GB, needs 24 GB memory", 30.5, 3.3, true),
-    c("unsloth/gemma-4-26B-A4B-it-GGUF", "Gemma 4 26B-A4B (MoE)", Role::Quality, 82, "Near-large answers at mid-size speed; needs about 24 GB memory", 26.0, 4.0, true),
     h("unsloth/Nemotron-3-Nano-30B-A3B-GGUF", "Nemotron 3 Nano 30B-A3B (MoE)", Role::Quality, 90, "NVIDIA's hybrid Mamba MoE: strong agent model, only 3B active; needs about 32 GB memory", 31.6, 3.2, true),
     c("unsloth/Qwen3.6-35B-A3B-GGUF", "Qwen3.6 35B-A3B (MoE)", Role::Quality, 95, "Top quality for agents and code; needs about 32 GB memory", 35.0, 3.0, true),
     c("unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", "Qwen3 Coder 30B-A3B (MoE)", Role::Code, 70, "Made for programming; needs about 24 GB memory", 30.5, 3.3, true),
     // Uncensored ("abliterated") versions, from well-known community builders (huihui-ai, quantized by mradermacher / bartowski).
     // Removing refusals can also hurt tool calling, so each is checked like the others.
-    h("mradermacher/Huihui-granite-4.0-h-tiny-abliterated-GGUF", "Granite 4.0 H-Tiny Uncensored (MoE)", Role::Uncensored, 52, "Fast MoE without refusals: only 1B of 7B active", 7.0, 1.0, true),
+    h("mradermacher/Huihui-granite-4.0-h-tiny-abliterated-GGUF", "Granite 4.0 H-Tiny Uncensored (MoE)", Role::Uncensored, 52, "Fast MoE without refusals: only 1B of 7B active", 7.0, 1.0, true).checked("6/6"),
     c("mradermacher/Huihui-Qwen3.5-2B-abliterated-GGUF", "Qwen3.5 2B Uncensored", Role::Uncensored, 30, "Small and quick, without refusals", 2.0, 2.0, false).checked("6/6"),
     c("mradermacher/Huihui-Qwen3-4B-Instruct-2507-abliterated-GGUF", "Qwen3 4B Uncensored", Role::Uncensored, 50, "Non-thinking 4B without refusals", 4.0, 4.0, false).checked("6/6"),
     c("mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF", "Qwen3.5 4B Uncensored", Role::Uncensored, 54, "Everyday model without refusals; sees pictures", 4.0, 4.0, false).checked("6/6"),
@@ -257,10 +256,10 @@ mod tests {
             (by("unsloth/Qwen3.5-2B-GGUF"), vec![f("Qwen3.5-2B-Q4_K_M.gguf", 1280), f("Qwen3.5-2B-Q4_0.gguf", 1210), f("mmproj-F16.gguf", 670)]),
             (by("ibm-granite/granite-4.0-h-tiny-GGUF"), vec![f("granite-4.0-h-tiny-Q4_K_M.gguf", 4230)]),
             (by("unsloth/Qwen3.5-4B-GGUF"), vec![f("Qwen3.5-4B-Q4_K_M.gguf", 2740), f("Qwen3.5-4B-UD-Q4_K_XL.gguf", 2910), f("mmproj-F16.gguf", 670), f("mmproj-F32.gguf", 1330)]),
-            (by("unsloth/gemma-4-E4B-it-GGUF"), vec![f("gemma-4-E4B-it-Q4_K_M.gguf", 4980), f("mmproj-F16.gguf", 990)]),
+            (by("ibm-granite/granite-4.2-8b-GGUF"), vec![f("granite-4.2-8b-Q4_K_M.gguf", 5350)]),
             (by("unsloth/Qwen3.5-9B-GGUF"), vec![f("Qwen3.5-9B-Q4_K_M.gguf", 5680), f("mmproj-F16.gguf", 920)]),
             (by("ggml-org/gpt-oss-20b-GGUF"), vec![f("gpt-oss-20b-MXFP4.gguf", 12110)]),
-            (by("unsloth/gemma-4-26B-A4B-it-GGUF"), vec![f("gemma-4-26B-A4B-it-MXFP4_MOE.gguf", 16550), f("gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", 16950), f("mmproj-F16.gguf", 1190)]),
+            (by("unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF"), vec![f("Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf", 18560)]),
             (by("unsloth/Qwen3.6-35B-A3B-GGUF"), vec![f("Qwen3.6-35B-A3B-UD-Q4_K_M.gguf", 22130), f("mmproj-F16.gguf", 900)]),
             (by("unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF"), vec![f("Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", 18560)]),
         ]
@@ -305,7 +304,7 @@ mod tests {
         assert_eq!(by("unsloth/Qwen3.5-4B-GGUF").fit, Fit::Gpu);
         assert_eq!(by("unsloth/Qwen3.5-4B-GGUF").file, "Qwen3.5-4B-Q4_K_M.gguf");
         assert_eq!(by("unsloth/Qwen3.5-4B-GGUF").mmproj.as_ref().unwrap().name, "mmproj-F16.gguf");
-        assert_eq!(by("unsloth/gemma-4-E4B-it-GGUF").fit, Fit::Tight);
+        assert_eq!(by("ibm-granite/granite-4.2-8b-GGUF").fit, Fit::Partial, "5.3 GB does not leave room for the context on a 6 GB card");
         assert_eq!(by("unsloth/Qwen3.6-35B-A3B-GGUF").fit, Fit::TooBig);
         assert!(by("unsloth/Qwen3.5-4B-GGUF").est_tps.is_none(), "no CPU estimate when the GPU holds the model");
         assert_eq!(r.picks[0].role, Role::Fast, "fast options are listed first");
@@ -314,7 +313,7 @@ mod tests {
     #[test]
     fn big_gpu_prefers_the_most_capable_model_that_fits_and_never_a_coder_by_default() {
         let big = recommend(catalog(), 24 * GB, 64 * GB);
-        assert_eq!(big.default_repo.as_deref(), Some("unsloth/gemma-4-26B-A4B-it-GGUF"));
+        assert_eq!(big.default_repo.as_deref(), Some("unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF"));
         let huge = recommend(catalog(), 48 * GB, 64 * GB);
         assert_eq!(huge.default_repo.as_deref(), Some("unsloth/Qwen3.6-35B-A3B-GGUF"));
     }

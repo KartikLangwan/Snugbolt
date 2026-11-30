@@ -36,9 +36,9 @@ bounds; they only show the order between models. GPU speed is **not measured** (
 
 **Failed and removed from the catalog** (they would have given the owner broken tool calls): LFM2.5 8B-A1B (2/6, calls a tool in only 1 of 6
 cases), SmolLM3 3B (1/6), Granite 4.2 3B (4/6), Jan-v1 4B (4/6).
-**Not run on this PC** (files of 17 to 25 GB do not fit its 15 GB RAM / disk): Qwen3 30B-A3B, Gemma 4 26B-A4B, Nemotron 3 Nano
+**Not run on this PC** (files of 17 to 25 GB do not fit its 15 GB RAM / disk): Qwen3 30B-A3B, Nemotron 3 Nano
 30B-A3B, Qwen3.6 35B-A3B, Qwen3 Coder 30B-A3B and their uncensored builds. They belong to families that passed (Qwen, Nemotron) and are
-shown in the app without a "Tools x/6" badge. Gemma 4 E4B and the uncensored Granite 4.0 H-Tiny could not be downloaded in the test run (connection resets); see the app for their status.
+shown in the app without a "Tools x/6" badge. Gemma 4 E4B answered the 6 questions (6/6) but could not find a file in a real project and needed 134 s per question, so it was left out (and its 26B sibling with it). The uncensored Granite 4.0 H-Tiny passed 6/6 with the file task.
 Models in the catalog with a badge in the app were all measured as above.
 
 ## What matters for this app
@@ -67,8 +67,8 @@ It is shown only when the model runs on the CPU, labelled "About N words per sec
 Shown as the **top three for the PC** first; **More options** lists every category (Fast MoE, Everyday, Best quality, Vision, Coding,
 Uncensored) from smallest to largest. Badges "Tools x/6" are the measured results above.
 - Fast: Qwen3.5 0.8B and 2B, **Granite 4.0 H-Tiny** (hybrid MoE, 1B active)
-- Everyday: Ministral 3 3B, Qwen3 4B Instruct, Nemotron 3 Nano 4B, Qwen3.5 4B, Gemma 4 E4B
-- Best quality: Granite 4.2 8B, Ministral 3 8B, Qwen3.5 9B, gpt-oss 20B (MoE), Qwen3 30B-A3B, Gemma 4 26B-A4B, Nemotron 3 Nano 30B-A3B, Qwen3.6 35B-A3B (the last four need 24 to 32 GB memory)
+- Everyday: Ministral 3 3B, Qwen3 4B Instruct, Nemotron 3 Nano 4B, Qwen3.5 4B
+- Best quality: Granite 4.2 8B, Ministral 3 8B, Qwen3.5 9B, gpt-oss 20B (MoE), Qwen3 30B-A3B, Nemotron 3 Nano 30B-A3B, Qwen3.6 35B-A3B (the last four need 24 to 32 GB memory)
 - Coding: Qwen3 Coder 30B-A3B
 - Uncensored (huihui-ai "abliterated" builds): Granite 4.0 H-Tiny, Qwen3.5 2B / 4B / 9B, Qwen3 4B, gpt-oss 20B, Qwen3 30B-A3B, Qwen3.6 35B-A3B
 
@@ -77,5 +77,5 @@ Default choice: the most capable model that fits the GPU; on CPU it must also be
 ## Not verified here
 - Real downloads of the big MoE models (17 to 22 GB) and their GPU behaviour. The engine runs with `-fit on`, which is meant to
   keep dense layers on the GPU and push expert weights to the CPU for MoE models; this should be confirmed on a Windows GPU PC.
-- Speed of Gemma 4 and gpt-oss on any hardware. Their numbers are estimates from the formula above.
-- The vision projector of Gemma 4 / Qwen3.6 (only SmolVLM and Qwen3.5 4B were run).
+- GPU speed of every model. Their numbers are estimates from the formula above.
+- The vision projector of Ministral 3 and Qwen3.6 (only SmolVLM and Qwen3.5 4B were run).
