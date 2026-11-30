@@ -61,7 +61,11 @@ on a second port when enough memory is free, does read-only work (Plan posture, 
 - Live tests (opt-in; without their environment variables they skip and report "ok" without running anything): a real llama-server and model: chat, file tools, edit with approval, code sandbox, web, HF download/resume.
 - `npm test` (56): i18n parity (Hindi = English keys), markdown rendering and safety, titles, per-model settings, setup cancel, stream/attachment/export logic.
 - `npm run e2e`: 105 browser checks against the mock backend (race conditions, approvals, terminal, git, undo, attachments...).
-- The real desktop app was also driven under a virtual display (auto-load, chat through the Rust command and event channel).
+- `e2e/desktop.mjs`: the **real desktop app** (debug build with the frontend inside) driven through WebKitWebDriver + tauri-driver under
+  Xvfb, with a real llama-server and real models: load from the menu, answer, calculator tool, Stop, context slider (checks the engine
+  really runs with the new `-c`), pictures (text-only model refuses clearly, vision model sees a real picture), PDF/Word reading,
+  delete Cancel/Esc with real files, a real Code-mode bug fix by a 4B model (tests pass, Undo all reverts it), terminal, killing the
+  engine mid-answer and recovering, Restore to here, the helper model (a second engine), and Ctrl+Q leaving no engine behind.
 
 ## Known limits
 - GPU speed and the Windows installer must be measured on a real Windows PC (CI builds them).

@@ -65,6 +65,7 @@ jobs:
             - **Pictures in chat fixed** for the desktop app; **Cancel** in delete questions really cancels (in-app dialog); a context size picked in the chat is the one Settings shows.
             - **Context window**: a slider in the chat and in Settings (4k to 128k, with the memory each size needs); 10k to 20k by default, chosen for your PC; optional compressed cache to fit more.
             - **Agent**: empty, looping or unfinished answers are re-prompted automatically; tests are run after edits; Plan mode has an Approve button; a calmer temperature in Code mode; a slightly longer start-up prompt with clearer tool rules; optional helper model (a small second model for lookups).
+            - **Recovery**: if the engine crashes or runs out of memory the app says so and starts the model again (once by itself during an answer); Code mode has **Restore to here** on a message and a `project_map` tool so the agent sees the project; Quit stops every engine and the AI browser.
             - **Terminal** is one screen with an inline prompt; the close button minimises to the taskbar (tray option in Settings), the tray shows the engine status; Ctrl+Q quits.
             - Settings regrouped; download details everywhere (percent, size, speed, time left); engine install and Settings > AI & Models rebuilt earlier in 1.4.1.
 
