@@ -39,3 +39,4 @@ jobs:
           node e2e/csp.mjs
           node e2e/projects.mjs
           node e2e/menu.mjs
+          node e2e/commands.mjs

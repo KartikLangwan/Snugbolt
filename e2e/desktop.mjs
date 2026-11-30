@@ -167,6 +167,21 @@ await step("helper", async () => {
   ok(Number(ps) >= 2, "a second engine runs for the helper (" + ps + " llama-server processes)");
   ok((await lastAi()).length > 0, "and answered: " + (await lastAi()).slice(0, 100));
 });
+await step("browser-tabs", async () => {
+  // Needs tauri-driver with SNUGBOLT_BROWSER (a Chrome/Chromium), SNUGBOLT_BROWSER_ALLOW_LOCAL=1 and the test shop on 127.0.0.1:8765.
+  await (await $("//div[contains(@class,'modeswitch')]//button[contains(.,'Chat')]")).click(); await newChat();
+  await pickModel("4B");
+  await (await $(".composer .icon-btn[aria-haspopup='menu']")).click(); await b.pause(300);
+  if ((await b.execute(() => document.querySelector("[data-testid=menu-browser]")?.getAttribute("aria-checked"))) !== "true") await (await $("[data-testid=menu-browser]")).click();
+  await b.keys("Escape");
+  await send("Use the browser: open http://127.0.0.1:8765/ and then open http://127.0.0.1:8765/prices.html in a new tab. Tell me what the Orion kettle costs.");
+  await idle(900000);
+  const tabs = await b.execute(() => document.querySelectorAll("[data-testid=browser-tab]").length);
+  ok(tabs >= 2, "the real model opened a second tab in the AI browser (" + tabs + " tabs in the panel)");
+  ok(await b.execute(() => (document.querySelector(".bp img")?.getAttribute("src") ?? "").startsWith("data:image/")), "the Browser panel shows the page the AI opened");
+  ok(await b.execute(() => { const i = document.querySelector(".bp img"); return !!i && i.naturalWidth < i.clientWidth * 1.6; }), "the page is laid out for the panel (readable, not a shrunk desktop page)");
+  ok((await lastAi()).includes("47"), "and answered from the page: " + (await lastAi()).slice(0, 80));
+});
 await step("quit-clean", async () => {
   await b.keys(["Control", "q"]).catch(() => {}); await b.pause(3000); // the app closes, so the session ends here
   const left = execSync("ps aux | grep -c '[l]lama-server' || true").toString().trim();

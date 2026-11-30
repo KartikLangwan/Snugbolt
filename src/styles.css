@@ -862,3 +862,6 @@ body.resizing { cursor: col-resize; user-select: none; }
 .sb-head .am { margin-right: 2px; }
 .research-chip { background: color-mix(in srgb, var(--blue) 14%, var(--panel)); }
 .research-chip > svg:last-child { opacity: .6; }
+.goal-bar { display: flex; align-items: center; gap: 8px; max-width: 820px; width: 100%; margin: 0 auto 6px; padding: 6px 8px 6px 12px; border-radius: 12px; background: color-mix(in srgb, var(--blue) 9%, var(--panel)); border: 1px solid color-mix(in srgb, var(--blue) 25%, var(--line)); font-size: 13px; animation: pop .18s ease; }
+.goal-bar > svg { color: var(--blue); flex: none; } .goal-bar b { color: var(--blue); flex: none; }
+.goal-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

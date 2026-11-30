@@ -277,6 +277,8 @@ export function ChatScreen(p: Props) {
         }
         setItems((x) => [...x, { kind: "user", key: "u" + Date.now(), text }]);
       }
+      // Deep research takes minutes: say so right away, under the question.
+      if (research && !isCode && !regenerate) setItems((x) => [...x, { kind: "notice", key: "r" + Date.now(), text: t("research.notice") }]);
       if (cid === null) return;
       if (isTesting()) await stopQuickTest(); // the user's message always wins over the background tool check
       p.onBusy(cid);
@@ -434,6 +436,7 @@ export function ChatScreen(p: Props) {
 
   const composer = (
     <>
+    {goal && <div className="goal-bar" data-testid="goal-bar"><Icon name="target" size={14} /><b>{t("goal.label")}</b><span className="goal-t" title={goal}>{goal}</span><button className="icon-btn sm" onClick={() => { setGoal(""); toast.info(t("goal.cleared")); }} aria-label={t("goal.remove")} title={t("goal.remove")}><Icon name="x" size={13} /></button></div>}
     {!cloudSel && <ResourceNotice usage={usage} thermal={thermal} model={loadedModel} ctx={p.engine.ctx || effective(p.engine.model).ctx} isCode={isCode} onSetCtx={setCtx} onManage={p.onManage} />}
     <Composer
       value={input} onChange={setInput} onSend={() => {

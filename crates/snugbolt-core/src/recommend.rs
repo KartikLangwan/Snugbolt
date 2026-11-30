@@ -149,13 +149,17 @@ pub fn tiers(picks: &[Pick], uncensored: bool) -> Vec<Option<String>> {
     good.sort_by_key(|p| p.rank);
     let mut chosen: Vec<&Pick> = Vec::new();
     if let (Some(&best), Some(&first)) = (good.last(), good.first()) {
-        let light: &Pick = good.iter().copied().filter(|p| p.rank >= 40).min_by_key(|p| p.size_bytes).unwrap_or(first);
+        // MoE models are preferred (the owner's choice): on the CPU the light slot takes the fastest model, not the smallest file,
+        // so a mixture-of-experts model with few active weights wins over a slower dense one.
+        let light: &Pick = good.iter().copied().filter(|p| p.rank >= 40)
+            .min_by_key(|p| match p.est_tps { Some(t) => (0, std::cmp::Reverse((t * 10.0) as i64), p.size_bytes), None => (1, std::cmp::Reverse(0), p.size_bytes) })
+            .unwrap_or(first);
         chosen.push(light);
         if light.repo != best.repo {
             let target = (light.rank as i32 + best.rank as i32) / 2;
             let mid = good.iter().copied()
                 .filter(|p| p.rank > light.rank && p.rank < best.rank)
-                .min_by_key(|p| ((p.rank as i32 - target).abs(), std::cmp::Reverse((p.est_tps.unwrap_or(1000.0) * 10.0) as i64)));
+                .min_by_key(|p| ((p.rank as i32 - target).abs() - if p.moe { 10 } else { 0 }, std::cmp::Reverse((p.est_tps.unwrap_or(1000.0) * 10.0) as i64)));
             if let Some(m) = mid { chosen.push(m); }
             chosen.push(best);
         }
@@ -328,6 +332,14 @@ mod tests {
         assert!(dense.est_tps.unwrap() < 8.0, "a dense 4B is too slow on CPU to be the default");
         let tiny = recommend(catalog(), 0, 4 * GB);
         assert_eq!(tiny.default_repo.as_deref(), Some("unsloth/Qwen3.5-2B-GGUF"), "with 4 GB RAM and no GPU only a small model is sensible");
+    }
+
+    #[test]
+    fn moe_models_are_preferred_on_a_pc_without_a_graphics_card() {
+        let cpu = recommend(catalog(), 0, 16 * GB);
+        assert!(cpu.standard.iter().flatten().any(|r| r == "ibm-granite/granite-4.0-h-tiny-GGUF"), "the fast MoE model is one of the top three: {:?}", cpu.standard);
+        let est = |repo: &str| cpu.picks.iter().find(|p| p.repo == repo).and_then(|p| p.est_tps).unwrap_or(0.0);
+        assert!(est("ibm-granite/granite-4.0-h-tiny-GGUF") > est("unsloth/Qwen3.5-4B-GGUF") * 3.0, "and it is several times faster than the dense 4B");
     }
 
     #[test]

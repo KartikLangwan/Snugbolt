@@ -41,6 +41,17 @@ redirects and clicks; page text is trimmed and marked as untrusted data; clickin
 free in Full access); in Code mode opening a page asks first because project files could be smuggled out in a URL.
 `tests/live_browser.rs` drives a real Chromium against a local page (open, read, click by words, type + Enter, screenshot).
 
+Tabs: each tab has its own DevTools connection (`/json/new`, `/json/activate`, `/json/close`); tabs a page opens by itself are
+picked up from `/json/list`. The panel sets the page size to about 1.4 times its own width (`Emulation.setDeviceMetricsOverride`)
+so the picture is readable, and passes the user's clicks, wheel and keys to the page (`Input.dispatchMouseEvent`, `insertText`).
+Before starting, leftover browser processes that use the app's private profile (from a crashed run) are ended; the user's own
+browser is never touched.
+
+## Deep research
+Chat only, switched on by the user (+ menu or `/research`). It adds `prompt::RESEARCH_PROMPT` (plan sub-questions, search, read
+at least four pages, compare, then report; no links, the app shows them) and allows up to `MAX_RESEARCH_STEPS` (16) tool calls
+for that message, an exception to the 3-call rule that the owner approved on 30 Nov 2026.
+
 ## The helper model (sub-agent)
 Optional second small model (Settings > AI & Models, switched on in a chat). Only then the `helper` tool exists. It is started
 on a second port when enough memory is free, does read-only work (Plan posture, no commands, no web) and returns at most

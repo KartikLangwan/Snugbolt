@@ -195,7 +195,9 @@ export function Composer(p: Props) {
     if (sug) {
       if (e.key === "ArrowDown") { e.preventDefault(); setIndex((sug.index + 1) % sug.items.length); return; }
       if (e.key === "ArrowUp") { e.preventDefault(); setIndex((sug.index - 1 + sug.items.length) % sug.items.length); return; }
-      if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); accept(sug.index); return; }
+      // "/goal" typed out in full + Enter runs it (an empty /goal removes the goal); otherwise Enter picks the suggestion.
+      const full = sug.kind === "slash" && e.key === "Enter" && sug.items[sug.index]?.id === "arg:" + p.value.trim().slice(1).toLowerCase();
+      if (!full && (e.key === "Enter" || e.key === "Tab")) { e.preventDefault(); accept(sug.index); return; }
       if (e.key === "Escape") { e.preventDefault(); closeSug(); return; }
     }
     if (e.key !== "Enter") return;
