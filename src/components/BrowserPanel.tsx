@@ -32,7 +32,7 @@ export function BrowserPanel({ active }: { active: boolean }) {
   useEffect(() => {
     if (!active || !s.aiBrowser) return;
     void poll();
-    const id = setInterval(() => void poll(), 1200);
+    const id = setInterval(() => { if (!document.hidden) void poll(); }, 1200); // minimised: no screenshots
     return () => clearInterval(id);
   }, [active, s.aiBrowser, poll]);
 

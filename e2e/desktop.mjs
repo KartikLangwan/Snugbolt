@@ -36,7 +36,7 @@ await b.pause(1500);
 await step("load", async () => { await pickModel("0.8B"); ok(true, "a real model (Qwen3.5 0.8B) loads from the model menu"); });
 await step("banana", async () => { await send("Reply with exactly the word: banana"); await idle(); ok((await lastAi()).toLowerCase().includes("banana"), "a real answer comes back: " + (await lastAi()).slice(0, 60)); });
 await step("calc", async () => { await newChat(); await send("Use the calculator: what is 4821 * 377?"); await idle(); ok((await count(".toolcard")) > 0, "the model calls a tool for maths"); ok((await lastAi()).replace(/[,\s]/g, "").includes("1817517"), "and the answer is right: " + (await lastAi()).slice(0, 80)); });
-await step("stop", async () => { await newChat(); await send("Write a 500 word story about a lighthouse keeper."); await waitFor(".md.live", 60000); const t0 = Date.now(); await (await $(".composer .send.stop")).click(); await idle(20000); ok(Date.now() - t0 < 6000, `Stop ends the answer quickly (${Date.now() - t0} ms)`); ok(!(await exists(".err-row")), "stopping shows no error"); });
+await step("stop", async () => { await newChat(); await send("Write a 500 word story about a lighthouse keeper."); await waitFor(".md.live, .think.live", 90000); // thinking counts: Stop must work then too const t0 = Date.now(); await (await $(".composer .send.stop")).click(); await idle(20000); ok(Date.now() - t0 < 6000, `Stop ends the answer quickly (${Date.now() - t0} ms)`); ok(!(await exists(".err-row")), "stopping shows no error"); });
 await step("ctx", async () => {
   await (await $("[data-testid=ctx-meter]")).click(); await waitFor("[data-testid=ctx-menu]");
   await b.execute(() => { const r = document.querySelector("[data-testid=ctx-menu] input[type=range]"); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; set.call(r, "3"); r.dispatchEvent(new Event("input", { bubbles: true })); r.dispatchEvent(new Event("change", { bubbles: true })); });
@@ -109,7 +109,7 @@ await step("crash", async () => {
   await (await $("//div[contains(@class,'modeswitch')]//button[contains(.,'Chat')]")).click(); await waitFor(".composer textarea");
   await newChat();
   await send("Write a 600 word essay about rivers.");
-  await waitFor(".md.live", 120000);
+  await waitFor(".md.live, .think.live", 120000); // kill it while it is answering or thinking
   execSync("pkill -9 -x llama-server || true");
   await idle(120000);
   const err = (await exists(".err-row")) ? await (await $(".err-row")).getText() : "";

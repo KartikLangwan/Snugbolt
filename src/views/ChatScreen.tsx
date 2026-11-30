@@ -25,7 +25,7 @@ import { setSetting, useSettings } from "../lib/settings";
 import { CloudWarning } from "../components/CloudWarning";
 import { parseActive, resolveActive, type ProviderInfo } from "../lib/cloud";
 import { applyEvent, changesFromItems, itemsFromMessages } from "../lib/stream";
-import type { EngineStatus, Hardware, Item, LocalModel, Mode, Posture } from "../lib/types";
+import type { EngineStatus, Hardware, Item, LocalModel, Mode, Posture, StreamEvent } from "../lib/types";
 import type { Key } from "../i18n";
 import { useT } from "../lib/useT";
 import { titleFrom } from "../lib/title";
@@ -151,8 +151,9 @@ export function ChatScreen(p: Props) {
         setPictures((cur) => [...cur, { name, url }]);
       } catch (e) { picCount.current--; toast.error(cleanError(e)); }
     }
-    if (!visionOk) toast.info(t("pic.noVision"));
-  }, [t, visionOk]);
+    // Only warn about a model that is actually loaded; with none loaded the user picks one next anyway.
+    if (p.engine.running && !visionOk) toast.info(t("pic.noVision"));
+  }, [t, visionOk, p.engine.running]);
 
   const addPaths = useCallback(async (all: string[]) => {
     const isPic = (x: string) => /\.(png|jpe?g|webp|gif|bmp)$/i.test(x);
@@ -224,6 +225,7 @@ export function ChatScreen(p: Props) {
     setBusy(true);
     const run = ++runRef.current;
     const live = (fn: () => void) => { if (runRef.current === run) fn(); };
+    let flush = () => {};
     try {
       let cid = idRef.current;
       if (regenerate) {
@@ -250,14 +252,28 @@ export function ChatScreen(p: Props) {
       if (cid === null) return;
       if (isTesting()) await stopQuickTest(); // the user's message always wins over the background tool check
       p.onBusy(cid);
+      // Tokens are drawn at most every 50 ms instead of one re-render per token: on a PC without a graphics card
+      // every screen update takes CPU away from the model. Anything that is not text is drawn at once.
+      const origin = cloudSel ? `${cloudSel.info.lan ? "lan" : "cloud"}:${cloudSel.info.provider.name}` : "local";
+      let pending: StreamEvent[] = [];
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      flush = () => {
+        if (timer !== null) { clearTimeout(timer); timer = null; }
+        const evs = pending; pending = [];
+        if (evs.length) live(() => setItems((x) => evs.reduce((acc, e) => applyEvent(acc, e, origin), x)));
+      };
       await backend.chatSend(
         { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: cloudSel ? Number(s.temperature) || 0.7 : effective(p.engine.model).temp, web: s.webSearch, searchEngine: String(s.searchEngine), regenerate, editFrom: opts.edit?.from, maxSteps: isCode ? Number(s.maxSteps) || 20 : undefined, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, think: (["auto", "on", "off"].includes(s.thinking) ? s.thinking : "auto") as "auto" | "on" | "off", interpreter: !!s.interpreter, browser: !!s.aiBrowser && !inWeb, helperModel: helperPath, browserWindow: !!s.browserWindow, maxRetries: Math.max(0, Math.min(10, Number(s.maxRetries) || 0)), cloud: cloudSel ? { provider: cloudSel.info.provider.id, model: cloudSel.model } : undefined, customInstructions: buildInstructions({ customInstructions: String(s.customInstructions || ""), personas: String(s.personas || ""), activePersona: String(s.activePersona || ""), memoryOn: !!s.memoryOn, memory: String(s.memory || "[]") }) },
-        (ev) => live(() => {
-          if (ev.type === "tool" && ev.card.status === "pending_approval" && !activeRef.current) toast.info(t("chat.approvalWaiting"));
-          setItems((x) => applyEvent(x, ev, cloudSel ? `${cloudSel.info.lan ? "lan" : "cloud"}:${cloudSel.info.provider.name}` : "local"));
-        }),
+        (ev) => {
+          if (ev.type === "tool" && ev.card.status === "pending_approval" && !activeRef.current) live(() => toast.info(t("chat.approvalWaiting")));
+          pending.push(ev);
+          if (ev.type === "token" || ev.type === "think") { if (timer === null) timer = setTimeout(() => flush(), 50); }
+          else flush();
+        },
       );
+      flush();
     } catch (e) {
+      flush();
       live(() => setItems((x) => applyEvent(x, { type: "error", message: cleanError(e) })));
     } finally {
       if (runRef.current === run) { busyRef.current = false; setBusy(false); p.onBusy(null); }
