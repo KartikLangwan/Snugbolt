@@ -37,3 +37,4 @@ jobs:
           node e2e/context.mjs
           node e2e/browser.mjs
           node e2e/csp.mjs
+          node e2e/projects.mjs

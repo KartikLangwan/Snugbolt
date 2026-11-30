@@ -757,3 +757,38 @@ body.resizing { cursor: col-resize; user-select: none; }
 .drop-overlay { position: absolute; inset: 8px; z-index: 40; display: grid; place-items: center; border: 2px dashed var(--accent); border-radius: 16px; background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(2px); pointer-events: none; animation: pop .15s ease; }
 .drop-overlay > div { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; color: var(--text); }
 .drop-overlay svg { color: var(--accent); }
+/* Code mode projects: sidebar groups, the project chip next to the message box, the name in the top bar. */
+.icon-btn.sm { width: 24px; height: 24px; border-radius: 7px; padding: 0; flex: none; }
+.icon-btn.sm:hover { background: var(--hover); color: var(--text); }
+.proj-label { display: flex; align-items: center; justify-content: space-between; padding-right: 2px; }
+.proj-empty { display: flex; gap: 8px; align-items: flex-start; width: 100%; text-align: left; border: 1px dashed var(--line); background: transparent; color: var(--muted); border-radius: 10px; padding: 10px; font-size: 12.5px; line-height: 1.4; }
+.proj-empty:hover { border-color: var(--blue); color: var(--text); }
+.proj-row { display: flex; align-items: center; gap: 6px; padding: 6px 6px 6px 2px; border-radius: 10px; cursor: pointer; font-weight: 600; color: var(--text); }
+.proj-row:hover { background: var(--hover); }
+.proj.on > .proj-row { color: var(--blue); }
+.proj-row .t { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proj-row .n { font-size: 11px; font-weight: 500; }
+.proj-row .x { opacity: 0; border: 0; background: transparent; color: var(--muted); padding: 3px; border-radius: 6px; display: inline-flex; }
+.proj-row:hover .x, .proj-row:focus-within .x, .proj.on > .proj-row .x { opacity: 1; }
+.proj-row .x:hover { color: var(--blue); background: var(--panel); }
+.proj-fold { border: 0; background: transparent; color: var(--muted); padding: 2px; border-radius: 6px; display: inline-flex; }
+.proj-fold:hover { background: var(--panel); color: var(--text); }
+.proj-sessions { margin-left: 14px; padding-left: 6px; border-left: 1px solid var(--line); }
+.proj.on .proj-sessions { border-left-color: color-mix(in srgb, var(--blue) 45%, var(--line)); }
+.empty-note.sm { padding: 6px 10px; font-size: 12px; }
+.proj.older { margin-top: 6px; }
+.project-chip .chip-t { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-chip.warn { border-color: var(--warn, #d4a017); }
+.menu-item.project-row { padding: 2px 4px 2px 2px; gap: 2px; }
+.project-row .pr-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; text-align: left; border: 0; background: transparent; padding: 7px 8px; border-radius: 8px; color: inherit; }
+.project-row .mi-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.project-row .mi-main { min-width: 0; flex: 1; }
+.mt-project { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--muted); padding: 0 8px; height: 26px; border-radius: 8px; background: var(--panel-2); max-width: 220px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.proj-row .x.del:hover { color: var(--bad); }
+/* Narrow window: the side panel is a drawer over the chat, so the chat keeps its width. */
+.rp-wrap.drawer { position: absolute; top: 0; right: 0; bottom: 0; z-index: 35; width: min(360px, 88vw); background: var(--bg); box-shadow: -12px 0 40px rgba(0,0,0,.18); animation: drawer-in .18s ease; }
+.drawer-backdrop { position: absolute; inset: 0; z-index: 34; background: rgba(0,0,0,.12); }
+@keyframes drawer-in { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+.icon-btn.on { color: var(--blue); background: var(--blue-soft); }
+.composer .model-chip { max-width: 220px; } .composer .model-chip .chip-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer .project-chip .chip-t { max-width: 120px; }

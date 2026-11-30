@@ -44,7 +44,7 @@ const push = (chat_id: number, role: string, content: string, origin = "local"):
 export const mock = {
   async appInfo(): Promise<AppInfo> { return { name: "Snugbolt", version: "0.2.0", portable: false, tagline: "Fast AI that stays home.", data_dir: "(browser preview)", runtime: "browser" }; },
   async listChats(): Promise<Chat[]> { return [...db.chats].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updated_at - a.updated_at || b.id - a.id); },
-  async createChat(title: string, mode: string): Promise<Chat> { const c: Chat = { id: db.nc++, title, mode, updated_at: nowS(), pinned: false }; db.chats.push(c); return c; },
+  async createChat(title: string, mode: string, project?: string): Promise<Chat> { const c: Chat = { id: db.nc++, title, mode, updated_at: nowS(), pinned: false, project: mode === "code" ? project ?? "" : "" }; db.chats.push(c); return c; },
   async pinChat(id: number, pinned: boolean) { const c = db.chats.find((x) => x.id === id); if (c) c.pinned = pinned; },
   async searchChats(q: string): Promise<SearchHit[]> {
     const needle = q.trim().toLowerCase();
@@ -103,7 +103,7 @@ export const mock = {
   async listWorkspaces() { return workspaces; },
   async addWorkspace(p: string) { if (!workspaces.includes(p)) workspaces = [...workspaces, p]; return workspaces; },
   async removeWorkspace(p: string) { workspaces = workspaces.filter((x) => x !== p); return workspaces; },
-  async pickFolder() { return "/home/you/projects/another-project"; },
+  async pickFolder() { return (window as unknown as { __pickFolder?: string }).__pickFolder ?? "/home/you/projects/another-project"; }, // tests set __pickFolder
   async workspaceDir(rel: string): Promise<Entry[]> {
     const tree: Record<string, Entry[]> = {
       "": [{ name: "src", path: "src", is_dir: true }, { name: "tests", path: "tests", is_dir: true }, { name: "Cargo.toml", path: "Cargo.toml", is_dir: false }, { name: "README.md", path: "README.md", is_dir: false }],

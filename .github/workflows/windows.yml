@@ -59,10 +59,14 @@ jobs:
             - `Snugbolt-portable.zip`: no install, all data stays next to the app
 
             **New in 1.4.2:**
+            - **Projects in Code mode** (like Claude Code): each session works in one project folder and only that folder. The sidebar lists your projects with their sessions under them; click a project to start a session there, click a session to open it in its project. The project chip next to the message box switches projects quickly. Deleting a project asks first and deletes its sessions (history); the files in the folder are never touched.
+            - **Sessions keep running in the background**: open another chat or session while one is answering (or waiting for your approval) and it carries on, with a spinner in the sidebar; open it again to approve or stop. A message sent meanwhile waits and goes out when the other answer is done.
+            - **Lighter while the model works**: the screen is redrawn at most 20 times a second while an answer streams, and endless animations are gone, so more of the processor goes to the model on PCs without a graphics card.
             - A message sent while a model is still loading waits and goes out by itself once the model is ready (it used to be ignored).
-            - Notices appear at the top of the window, so they never cover the message box or the model menu.
-            - Dragging files or pictures onto the chat shows where they will land.
-            - Checked like a user in the real desktop app with real models: model switching, pictures with a vision model, documents, a real code fix by a 4B model with tests and Undo all, terminal, engine crash recovery, Restore to here, helper model and a clean quit.
+            - Narrow windows: the side panel opens as a drawer over the chat, so the chat keeps its width.
+            - Notices appear at the top of the window; dragging files or pictures onto the chat shows where they land; the AI browser stops taking screenshots while the app is minimised.
+            - Fixes: "this model cannot see pictures" no longer shows when no model is loaded; search no longer lists a chat twice; Settings > General groups start-up options; persona buttons say "Use in chats".
+            - Checked like a user in the real desktop app with real models: model switching, pictures with a vision model, documents, a real code fix by a 4B model with tests and Undo all, terminal, engine crash recovery, Restore to here, helper model, projects and a clean quit.
 
             **In 1.4.1:**
             - **AI browser** (Settings > Connections, off by default): a Browser panel beside the chat. The AI opens pages, reads, clicks, types and looks at screenshots (vision models). It uses your Edge or Chrome with an empty profile; pages on your PC or home network are never opened by the AI; clicking and typing are asked first.

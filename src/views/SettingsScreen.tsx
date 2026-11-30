@@ -37,9 +37,9 @@ const SECTIONS: Section[] = [
   { id: "general", title: "settings.general", group: "sg.basics", fields: [
     { kind: "select", setting: "lang", sub: "set.sub.language", label: "set.language", help: "set.language.help", options: LANGUAGES.map((l) => ({ value: l.id, label: l.label })) },
     { kind: "toggle", setting: "autoload", sub: "set.sub.start", label: "set.autoload" },
+    { kind: "toggle", setting: "startup", label: "set.startup", help: "set.startup.help" },
+    { kind: "toggle", setting: "closeToTray", label: "set.closeToTray", help: "set.closeToTray.help" },
     { kind: "toggle", setting: "updateCheck", sub: "set.sub.updates", label: "set.updateCheck", help: "set.updateCheck.help" },
-    { kind: "toggle", setting: "startup", sub: "set.sub.start", label: "set.startup", help: "set.startup.help" },
-    { kind: "toggle", setting: "closeToTray", sub: "set.sub.start", label: "set.closeToTray", help: "set.closeToTray.help" },
   ] },
   { id: "appearance", title: "settings.appearance", group: "sg.basics", special: "accent", fields: [
     { kind: "select", setting: "theme", label: "set.theme", options: [{ value: "system", label: "set.theme.system", tr: true }, { value: "light", label: "set.theme.light", tr: true }, { value: "dark", label: "set.theme.dark", tr: true }] },
@@ -111,7 +111,7 @@ function PersonasEditor() {
           <input aria-label={t("persona.name")} placeholder={t("persona.name")} value={p.name} maxLength={40} onChange={(e) => save(list.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
           <textarea rows={3} aria-label={t("persona.prompt")} placeholder={t("persona.prompt")} value={p.prompt} maxLength={1000} onChange={(e) => save(list.map((x, j) => (j === i ? { ...x, prompt: e.target.value } : x)))} />
           <div className="row gap" style={{ justifyContent: "flex-start" }}>
-            <button className={"btn sm" + (s.activePersona === p.id ? " active" : "")} onClick={() => setSetting("activePersona", s.activePersona === p.id ? "" : p.id)}>{s.activePersona === p.id ? "✓ " : ""}{t("persona.menu")}</button>
+            <button className={"btn sm" + (s.activePersona === p.id ? " active" : "")} onClick={() => setSetting("activePersona", s.activePersona === p.id ? "" : p.id)}>{s.activePersona === p.id ? <><Icon name="check" size={13} />{t("persona.active")}</> : t("persona.use")}</button>
             <button className="btn sm" onClick={() => { save(list.filter((_, j) => j !== i)); if (s.activePersona === p.id) setSetting("activePersona", ""); }}><Icon name="trash" size={13} />{t("persona.delete")}</button>
           </div>
         </div>

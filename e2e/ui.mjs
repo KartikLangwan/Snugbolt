@@ -63,9 +63,12 @@ await send("What is the latest stable Rust version?");
 await p.waitForSelector(".tool-step, .toolcard, .md.live", { timeout: 5000 });
 await p.click(`.chat-item:has-text("${aTitle}")`);
 await p.waitForTimeout(1500);
-const aText = await p.locator(".thread").innerText();
+const aText = await p.locator(".screen-slot:not([hidden]) .thread").innerText();
 ok(aText.includes("Hello! I'm running") && !aText.includes("Based on the search results"), "switching chats mid-answer does not leak B's answer into A");
-ok(await p.locator(".composer .send").isVisible() && !(await p.locator(".composer .send.stop").count()), "composer is not stuck busy after switching");
+ok(await p.locator(".screen-slot:not([hidden]) .composer .send").isVisible() && !(await p.locator(".screen-slot:not([hidden]) .composer .send.stop").count()), "composer is not stuck busy after switching");
+ok((await p.locator(".chat-item .spin").count()) === 1, "the other chat keeps answering in the background (spinner in the sidebar)");
+await p.waitForSelector(".chat-item .spin", { state: "detached", timeout: 30000 });
+ok((await p.locator(".screen-slot").count()) === 1, "its hidden screen is dropped once the answer is done");
 
 // A is usable again; regenerate does not duplicate the user message
 const usersBefore = await p.locator(".msg-user").count();
@@ -108,7 +111,7 @@ await p.waitForSelector(".attach-row .file-chip:has-text('notes.md')");
 await send("Summarize this document"); await p.waitForSelector(".msg-actions", { timeout: 15000 }); await idle();
 ok((await p.locator(".msg-user .file-chip:has-text('notes.md')").count()) === 1, "the sent message shows the document as a chip");
 ok(!(await p.locator(".msg-user").last().innerText()).includes("Project notes"), "the document text is not dumped into the bubble");
-ok((await p.locator(".thread").innerText()).includes("I read notes.md"), "the model received the document");
+ok((await p.locator(".screen-slot:not([hidden]) .thread").innerText()).includes("I read notes.md"), "the model received the document");
 ok((await p.locator(".attach-row").count()) === 0, "attachments are cleared after sending");
 
 // attachments only (no typed text) still sends
@@ -251,8 +254,12 @@ await p.click(".modeswitch button:has-text('Chat')"); await p.waitForTimeout(300
 await p.click(".modeswitch button:has-text('Code')"); await p.waitForTimeout(300);
 await p.click("text=New session");
 await send("Fix the bug where parse() creates empty tokens");
-await p.waitForSelector(".toolcard.pending_approval", { timeout: 15000 });
-await p.click(".tc-actions .btn:has-text('Reject')");
+{ const hint = await p.locator(".screen-slot:not([hidden]) .cf-hint").innerText(); ok(/other answer/i.test(hint), "a new session waits while the other one is still answering: " + hint); }
+ok((await p.locator(".chat-item .spin").count()) === 1, "the session waiting for approval keeps running in the background");
+await p.click(".chat-item:has(.spin)");
+await p.waitForSelector(".screen-slot:not([hidden]) .toolcard.pending_approval", { timeout: 5000 });
+ok(true, "opening it again shows its approval card, still waiting");
+await p.click(".screen-slot:not([hidden]) .tc-actions .btn:has-text('Reject')");
 await p.waitForSelector(".msg-actions:last-of-type, .md", { timeout: 15000 }); await idle();
 ok(await p.locator(".toolcard.rejected").count() >= 1, "rejecting an edit shows a rejected card and the answer continues");
 

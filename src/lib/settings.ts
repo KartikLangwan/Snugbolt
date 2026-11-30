@@ -55,6 +55,8 @@ export interface Settings {
   contextSet: boolean;
   projectInstructions: boolean;
   interpreter: boolean;
+  /** Code mode: the project new sessions start in (one of the added folders). */
+  activeProject: string;
   thinking: string;
   customInstructions: string;
   welcomeDone: boolean;
@@ -122,6 +124,7 @@ export const DEFAULTS: Settings = {
   contextSet: false,
   projectInstructions: true,
   interpreter: true,
+  activeProject: "",
   thinking: "auto",
   customInstructions: "",
   welcomeDone: false,

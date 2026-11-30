@@ -46,6 +46,16 @@ Optional second small model (Settings > AI & Models, switched on in a chat). Onl
 on a second port when enough memory is free, does read-only work (Plan posture, no commands, no web) and returns at most
 1500 characters, so the main model's context stays free. It stops when the main model is unloaded.
 
+## Projects and sessions (Code mode)
+Each Code session belongs to one project folder (`chats.project` in SQLite; older sessions have none and keep working in every
+added folder). The folder is checked against the user's list when the session is created and again on every message
+(`AppState::session_roots`), so the agent, `@file` search, the Files panel and the terminal only ever see that project.
+Deleting a project asks first, then deletes its sessions (with their pictures and undo records); files on disk are never touched.
+
+The page keeps a session that is still answering mounted but hidden when another one is opened ("parked" in `App.tsx`), so a
+long task or a pending approval carries on and comes back as it was. There is one engine slot, so a message sent in another
+session meanwhile waits and goes out when the running answer is done.
+
 ## Safety model
 - Paths are resolved and must stay inside a workspace folder (symlinks and `..` cannot escape).
 - Dangerous commands (`rm -rf /`, `format`, `curl | sh`, ...) never run, in any mode.
@@ -56,16 +66,18 @@ on a second port when enough memory is free, does read-only work (Plan posture, 
 - No telemetry. Network use is limited to what the user asks: search, model downloads, engine updates.
 
 ## Testing
-- `cargo test`: core (85), runtime (86) and shell (1) unit tests, including real git repos, streaming commands, cancel/timeout,
+- `cargo test`: core (107), runtime (105) and shell unit tests, including real git repos, streaming commands, cancel/timeout,
   the sandbox and its escape attempts, Hugging Face parsing, engine arguments.
 - Live tests (opt-in; without their environment variables they skip and report "ok" without running anything): a real llama-server and model: chat, file tools, edit with approval, code sandbox, web, HF download/resume.
-- `npm test` (56): i18n parity (Hindi = English keys), markdown rendering and safety, titles, per-model settings, setup cancel, stream/attachment/export logic.
-- `npm run e2e`: 105 browser checks against the mock backend (race conditions, approvals, terminal, git, undo, attachments...).
+- `npm test` (70): i18n parity (Hindi = English keys), markdown rendering and safety, titles, per-model settings, setup cancel, stream/attachment/export logic.
+- `npm run e2e` and the other `e2e/*.mjs` suites: about 230 browser checks against the mock backend (race conditions, approvals,
+  terminal, git, undo, attachments, engine install, catalog, context slider, AI browser, CSP, projects and background sessions).
 - `e2e/desktop.mjs`: the **real desktop app** (debug build with the frontend inside) driven through WebKitWebDriver + tauri-driver under
   Xvfb, with a real llama-server and real models: load from the menu, answer, calculator tool, Stop, context slider (checks the engine
   really runs with the new `-c`), pictures (text-only model refuses clearly, vision model sees a real picture), PDF/Word reading,
   delete Cancel/Esc with real files, a real Code-mode bug fix by a 4B model (tests pass, Undo all reverts it), terminal, killing the
-  engine mid-answer and recovering, Restore to here, the helper model (a second engine), and Ctrl+Q leaving no engine behind.
+  engine mid-answer and recovering, Restore to here, the helper model (a second engine), a message sent while a model loads,
+  the session's project stored by the real backend, and Ctrl+Q leaving no engine behind.
 
 ## Known limits
 - GPU speed and the Windows installer must be measured on a real Windows PC (CI builds them).

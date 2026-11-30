@@ -37,7 +37,11 @@ fn app_info(st: tauri::State<AppState>) -> AppInfo {
 #[tauri::command(async)]
 fn list_chats(st: tauri::State<AppState>) -> Res<Vec<Chat>> { st.store.lock().unwrap().list_chats().map_err(err) }
 #[tauri::command(async)]
-fn create_chat(st: tauri::State<AppState>, title: String, mode: String) -> Res<Chat> { st.store.lock().unwrap().create_chat(&title, &mode, now()).map_err(err) }
+fn create_chat(st: tauri::State<AppState>, title: String, mode: String, project: Option<String>) -> Res<Chat> {
+    // A Code session belongs to one of the user's project folders (checked here, so the page cannot invent one).
+    let project = match project.filter(|p| mode == "code" && !p.is_empty()) { Some(p) => { st.check_root(&p)?; p } None => String::new() };
+    st.store.lock().unwrap().create_chat_in(&title, &mode, &project, now()).map_err(err)
+}
 #[tauri::command(async)]
 fn rename_chat(st: tauri::State<AppState>, id: i64, title: String) -> Res<()> { st.store.lock().unwrap().rename_chat(id, &title).map_err(err) }
 /// Deleting a chat also deletes its pictures and undo records, so nothing of it is left on disk.
@@ -704,6 +708,10 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     st.cancel.store(false, Ordering::Relaxed);
     let m = if opts.mode == "code" { Mode::Code } else { Mode::Chat };
     let posture = match opts.posture.as_str() { "plan" => Posture::Plan, "accept_edits" => Posture::AcceptEdits, "full" => Posture::Full, _ => Posture::Ask };
+    // Code mode works in the session's own project folder only.
+    let code_roots: Vec<PathBuf> = if m == Mode::Code {
+        match st.session_roots(opts.chat_id) { Ok(r) => r, Err(e) => { let _ = on_event.send(StreamEvent::Error { message: e }); return Ok(()); } }
+    } else { Vec::new() };
 
     {
         let store = st.store.lock().unwrap();
@@ -793,7 +801,7 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
         sys.push_str(&format!("\nThe user's own instructions:\n{}", ci.chars().take(2500).collect::<String>()));
     }
     if m == Mode::Code && opts.project_instructions {
-        let ws0 = Workspace::new(st.workspaces().into_iter().map(PathBuf::from).collect());
+        let ws0 = Workspace::new(code_roots.clone());
         if let Some((name, text)) = ws0.project_instructions(1500) { sys.push_str(&format!("\nProject notes from {name} (follow them):\n{text}")); }
     }
     let mut budget = (ctx * 6 / 10).saturating_sub(estimate_tokens(&sys) + 400 + image_cost);
@@ -805,7 +813,7 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     let mut convo = vec![ChatMsg::new("system", &sys)];
     convo.extend(msgs.drain(start..));
 
-    let ws = if m == Mode::Code { Workspace::new(st.workspaces().into_iter().map(PathBuf::from).collect()) } else { Workspace::default() };
+    let ws = if m == Mode::Code { Workspace::new(code_roots) } else { Workspace::default() };
     let (mut client, origin) = match cloud_client.take() { Some((c, name)) if name.starts_with("lan:") => (c, name), Some((c, name)) => (c, format!("cloud:{name}")), None => (ChatClient::local(base, st.cancel.clone()), "local".to_string()) };
     // Code mode needs exact tool arguments and file edits: a calmer temperature there means fewer invented names and typos.
     client.temperature = if m == Mode::Code { opts.temperature.clamp(0.0, 0.4) } else { opts.temperature.clamp(0.0, 2.0) };
@@ -1293,8 +1301,9 @@ fn git_diff(st: tauri::State<AppState>, root: String, path: String, untracked: b
 
 /// `@file` suggestions across every project folder (paths are relative to their folder).
 #[tauri::command(async)]
-fn workspace_files(st: tauri::State<AppState>, query: String) -> Vec<String> {
-    Workspace::new(st.workspaces().into_iter().map(PathBuf::from).collect()).find_files(&query, 12)
+fn workspace_files(st: tauri::State<AppState>, query: String, root: Option<String>) -> Vec<String> {
+    let roots: Vec<PathBuf> = match root.as_deref().filter(|r| !r.is_empty()) { Some(r) => st.check_root(r).into_iter().collect(), None => st.workspaces().into_iter().map(PathBuf::from).collect() };
+    Workspace::new(roots).find_files(&query, 12)
 }
 
 /// Undo an applied edit from its saved record, then mark the stored tool card as undone.

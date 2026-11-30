@@ -20,6 +20,9 @@ pub struct Chat {
     pub updated_at: i64,
     #[serde(default)]
     pub pinned: bool,
+    /// Code mode: the project folder this session works in ("" = chat, or a session from before projects).
+    #[serde(default)]
+    pub project: String,
 }
 
 /// One search result: a chat whose title or text matches.
@@ -74,18 +77,33 @@ impl Store {
         if has_pinned == 0 {
             conn.execute_batch("ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;")?;
         }
+        // Older databases have no `project` column (Code sessions were not tied to a folder).
+        let has_project: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('chats') WHERE name='project'", [], |r| r.get(0))?;
+        if has_project == 0 {
+            conn.execute_batch("ALTER TABLE chats ADD COLUMN project TEXT NOT NULL DEFAULT '';")?;
+        }
         Ok(Self { conn })
     }
 
     pub fn create_chat(&self, title: &str, mode: &str, now: i64) -> Result<Chat, StoreError> {
-        self.conn.execute("INSERT INTO chats(title,mode,updated_at) VALUES(?1,?2,?3)", params![title, mode, now])?;
-        Ok(Chat { id: self.conn.last_insert_rowid(), title: title.into(), mode: mode.into(), updated_at: now, pinned: false })
+        self.create_chat_in(title, mode, "", now)
+    }
+
+    /// A new chat; for a Code session `project` is the folder it works in.
+    pub fn create_chat_in(&self, title: &str, mode: &str, project: &str, now: i64) -> Result<Chat, StoreError> {
+        self.conn.execute("INSERT INTO chats(title,mode,updated_at,project) VALUES(?1,?2,?3,?4)", params![title, mode, now, project])?;
+        Ok(Chat { id: self.conn.last_insert_rowid(), title: title.into(), mode: mode.into(), updated_at: now, pinned: false, project: project.into() })
     }
 
     pub fn list_chats(&self) -> Result<Vec<Chat>, StoreError> {
-        let mut st = self.conn.prepare("SELECT id,title,mode,updated_at,pinned FROM chats ORDER BY pinned DESC, updated_at DESC, id DESC")?;
-        let rows = st.query_map([], |r| Ok(Chat { id: r.get(0)?, title: r.get(1)?, mode: r.get(2)?, updated_at: r.get(3)?, pinned: r.get::<_, i64>(4)? != 0 }))?;
+        let mut st = self.conn.prepare("SELECT id,title,mode,updated_at,pinned,project FROM chats ORDER BY pinned DESC, updated_at DESC, id DESC")?;
+        let rows = st.query_map([], |r| Ok(Chat { id: r.get(0)?, title: r.get(1)?, mode: r.get(2)?, updated_at: r.get(3)?, pinned: r.get::<_, i64>(4)? != 0, project: r.get(5)? }))?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The project folder of a Code session ("" when it has none).
+    pub fn chat_project(&self, id: i64) -> Result<String, StoreError> {
+        self.conn.query_row("SELECT project FROM chats WHERE id=?1", params![id], |r| r.get(0)).map_err(|e| match e { rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound, e => e.into() })
     }
 
     pub fn rename_chat(&self, id: i64, title: &str) -> Result<(), StoreError> {
@@ -238,6 +256,10 @@ mod tests {
     fn delete_cascades_and_errors_on_missing() {
         let s = Store::open_in_memory().unwrap();
         let c = s.create_chat("x", "chat", 1).unwrap();
+        assert_eq!(s.chat_project(c.id).unwrap(), "");
+        let code = s.create_chat_in("fix it", "code", "/work/app", 2).unwrap();
+        assert_eq!(s.chat_project(code.id).unwrap(), "/work/app");
+        assert_eq!(s.list_chats().unwrap().iter().find(|x| x.id == code.id).unwrap().project, "/work/app");
         s.add_message(c.id, "user", "m", "local", 2).unwrap();
         s.delete_chat(c.id).unwrap();
         assert!(s.messages(c.id).unwrap().is_empty());
@@ -304,7 +326,7 @@ mod tests {
         }
         let s = Store::open(&p).unwrap();
         let l = s.list_chats().unwrap();
-        assert_eq!((l[0].title.as_str(), l[0].pinned), ("legacy", false));
+        assert_eq!((l[0].title.as_str(), l[0].pinned, l[0].project.as_str()), ("legacy", false, ""));
         s.set_pinned(l[0].id, true).unwrap();
         assert!(Store::open(&p).unwrap().list_chats().unwrap()[0].pinned, "opening twice is fine");
     }

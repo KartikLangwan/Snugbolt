@@ -5,6 +5,7 @@ import { prettyModel } from "./ModelPicker";
 import { groupByDay } from "../lib/stream";
 import type { Mode, SearchHit } from "../lib/types";
 import { useT } from "../lib/useT";
+import { projectName } from "./ProjectPicker";
 
 interface Props {
   mode: Mode;
@@ -26,6 +27,14 @@ interface Props {
   busyChats?: number[];
   /** Opened in a browser: Code mode and model management stay in the desktop app. */
   web?: boolean;
+  /** Code mode: the added project folders and the one new sessions start in. */
+  projects?: string[];
+  activeProject?: string;
+  /** Select a project and start a new session in it. */
+  onPickProject?: (path: string) => void;
+  onAddProject?: () => void;
+  /** Delete a project and its sessions (asks first; files on disk stay). */
+  onRemoveProject?: (path: string) => void;
 }
 
 export function Sidebar(p: Props) {
@@ -50,6 +59,18 @@ export function Sidebar(p: Props) {
     return () => { live = false; clearTimeout(timer); };
   }, [q]);
   const label = { today: t("nav.today"), yesterday: t("nav.yesterday"), earlier: t("nav.earlier") };
+  // Code mode: sessions live under their project. Sessions from before projects (or of a removed folder) are listed apart.
+  const projects = p.projects ?? [];
+  const [folded, setFolded] = useState<Record<string, boolean>>({});
+  const byProject = useMemo(() => {
+    const m = new Map<string, Chat[]>(projects.map((x) => [x, []]));
+    const other: Chat[] = [];
+    for (const c of rows) { const list = c.project ? m.get(c.project) : undefined; if (list) list.push(c); else other.push(c); }
+    return { m, other };
+  }, [rows, projects]);
+  const searching = q.trim().length > 0;
+  // Text matches, minus chats already listed by their title.
+  const extraHits = useMemo(() => hits.filter((h) => !rows.some((r) => r.id === h.chat_id)), [hits, rows]);
 
   const renderItem = (c: Chat) => (
     <div key={c.id} className={"chat-item" + (c.id === p.activeId ? " active" : "") + (confirmDel === c.id ? " confirming" : "")} onClick={() => p.onOpen(c.id)} onDoubleClick={() => { setEditing(c.id); setDraft(c.title); }}>
@@ -86,26 +107,57 @@ export function Sidebar(p: Props) {
 
       <button className="newchat" onClick={p.onNew}><Icon name="plus" size={16} />{p.mode === "code" ? t("nav.newSession") : t("nav.newChat")}</button>
 
-      <label className="searchbox"><Icon name="search" size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("nav.searchChats")} aria-label={t("nav.searchChats")} /></label>
+      <label className="searchbox"><Icon name="search" size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={p.mode === "code" ? t("nav.searchSessions") : t("nav.searchChats")} aria-label={p.mode === "code" ? t("nav.searchSessions") : t("nav.searchChats")} /></label>
 
       <div className="chat-list">
-        {rows.length === 0 && <div className="empty-note">{p.mode === "code" ? t("nav.noSessions") : t("nav.noChats")}</div>}
-        {pinned.length > 0 && (
+        {p.mode === "code" && (
+          <div className="projects" data-testid="projects">
+            <div className="group-label proj-label">{t("project.title")}<button className="icon-btn sm" onClick={p.onAddProject} title={t("project.add")} aria-label={t("project.add")} data-testid="sb-add-project"><Icon name="plus" size={14} /></button></div>
+            {projects.length === 0 && <button className="proj-empty" onClick={p.onAddProject}><Icon name="folder" size={15} /><span>{t("project.empty")}</span></button>}
+            {projects.map((x) => {
+              const list = byProject.m.get(x) ?? [];
+              if (searching && list.length === 0) return null;
+              const open = searching || !folded[x];
+              const on = x === p.activeProject;
+              return (
+                <div key={x} className={"proj" + (on ? " on" : "")}>
+                  <div className="proj-row" onClick={() => p.onPickProject?.(x)} title={x} data-testid="project-row">
+                    <button className="proj-fold" onClick={(e) => { e.stopPropagation(); setFolded((f) => ({ ...f, [x]: open })); }} aria-label={open ? t("project.collapse") : t("project.expand")} aria-expanded={open}><Icon name={open ? "chevronDown" : "chevronRight"} size={13} /></button>
+                    <Icon name={on ? "folderOpen" : "folder"} size={15} />
+                    <span className="t">{projectName(x)}</span>
+                    {list.length > 0 && <span className="muted n">{list.length}</span>}
+                    <button className="x" onClick={(e) => { e.stopPropagation(); p.onPickProject?.(x); }} title={t("project.newIn")} aria-label={t("project.newIn")}><Icon name="plus" size={14} /></button>
+                    <button className="x del" onClick={(e) => { e.stopPropagation(); p.onRemoveProject?.(x); }} title={t("project.remove")} aria-label={t("project.remove")} data-testid="project-delete"><Icon name="trash" size={14} /></button>
+                  </div>
+                  {open && <div className="proj-sessions">{list.length === 0 ? <div className="empty-note sm">{t("project.noSessions")}</div> : list.map((c) => renderItem(c))}</div>}
+                </div>
+              );
+            })}
+            {byProject.other.length > 0 && (
+              <div className="proj older">
+                <div className="group-label">{t("project.older")}</div>
+                {byProject.other.map((c) => renderItem(c))}
+              </div>
+            )}
+          </div>
+        )}
+        {p.mode !== "code" && rows.length === 0 && <div className="empty-note">{t("nav.noChats")}</div>}
+        {p.mode !== "code" && pinned.length > 0 && (
           <div>
             <div className="group-label">{t("nav.pinned")}</div>
             {pinned.map((c) => renderItem(c))}
           </div>
         )}
-        {groups.map((g) => (
+        {p.mode !== "code" && groups.map((g) => (
           <div key={g.key}>
             <div className="group-label">{label[g.key]}</div>
             {g.rows.map((c) => renderItem(c))}
           </div>
         ))}
-        {hits.length > 0 && (
+        {extraHits.length > 0 && (
           <div>
             <div className="group-label">{t("nav.searchHits")}</div>
-            {hits.map((h) => (
+            {extraHits.map((h) => (
               <button key={h.chat_id} className="hit" onClick={() => p.onOpen(h.chat_id, h.mode === "code" ? "code" : "chat")}>
                 <span className="t">{h.title}</span><span className="muted sn">{h.snippet}</span>
               </button>

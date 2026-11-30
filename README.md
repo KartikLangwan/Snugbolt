@@ -47,7 +47,8 @@ may ask you to confirm the first time.
 - An accurate context meter, read from the engine itself
 
 **Code** (in the spirit of Claude Code)
-- Add project folders; four permission modes: Plan, Ask, Accept edits, Full access
+- **Projects** like Claude Code: each session works in one project folder; the sidebar lists projects with their sessions, a chip next to the message box switches projects, deleting a project deletes its history (never its files)
+- Sessions keep running in the background while you open another one (approvals wait for you there); four permission modes: Plan, Ask, Accept edits, Full access
 - Read, search, edit, write and run commands; every edit is a diff you approve; undo one edit or the whole session
 - Files, Changes (with git; open any changed file or show it in Explorer), a real-feeling Terminal and a Browser side panel; slash commands, `@file` mentions, a live task list
 - Safe by design: paths cannot leave the project, dangerous commands never run, edits refuse to overwrite newer work
@@ -72,7 +73,7 @@ may ask you to confirm the first time.
 
 **Everything else**
 - Chats in local SQLite, settings in the app's data folder (portable mode keeps them), storage and cache cleaning, chat backup
-- Lives in the system tray: starts hidden with Windows (on by default), closing the window keeps it there
+- Starts hidden with Windows (on by default); the close button minimises to the taskbar (or to the tray, in Settings); Ctrl+Q quits and stops every engine
 - Calm light and dark themes, accent colours, text size, reduced motion; English and Hindi
 
 <table>

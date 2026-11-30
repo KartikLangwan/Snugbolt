@@ -259,7 +259,7 @@ fn dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Value, String> {
     match cmd {
         "app_info" => val(crate::app_info(st())),
         "list_chats" => val(crate::list_chats(st())?),
-        "create_chat" => val(crate::create_chat(st(), arg(a, "title")?, arg(a, "mode")?)?),
+        "create_chat" => val(crate::create_chat(st(), arg(a, "title")?, arg(a, "mode")?, None)?), // browser access has no Code mode, so no project
         "rename_chat" => val(crate::rename_chat(st(), arg(a, "id")?, arg(a, "title")?)?),
         "delete_chat" => val(crate::delete_chat(st(), arg(a, "id")?)?),
         "pin_chat" => val(crate::pin_chat(st(), arg(a, "id")?, arg(a, "pinned")?)?),

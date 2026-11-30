@@ -210,6 +210,13 @@ impl AppState {
         }
     }
     pub fn save_workspaces(&self, v: &[String]) -> Result<(), String> { self.save_json_list("workspaces.json", v) }
+    /// The folders a Code session may touch: its own project, or (for a session from before projects) every added folder.
+    pub fn session_roots(&self, chat_id: i64) -> Result<Vec<PathBuf>, String> {
+        let project = self.store.lock().unwrap().chat_project(chat_id).unwrap_or_default();
+        if project.is_empty() { return Ok(self.workspaces().into_iter().map(PathBuf::from).collect()); }
+        self.check_root(&project).map(|p| vec![p]).map_err(|_| format!(
+            "This session works in {project}, which is no longer in your projects or no longer exists. Add the folder again, or start a new session in another project."))
+    }
     pub fn external_models(&self) -> Vec<String> { self.json_list("external_models.json") }
     pub fn save_external_models(&self, v: &[String]) -> Result<(), String> { self.save_json_list("external_models.json", v) }
 

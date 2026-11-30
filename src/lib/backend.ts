@@ -15,7 +15,8 @@ import type {
   Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, SelfTestEvent, StreamEvent, SystemUsage, ThermalStatus, BrowserState, PageInfo, TermEvent,
 } from "./types";
 
-export interface Chat { id: number; title: string; mode: string; updated_at: number; pinned?: boolean }
+/** `project`: the folder a Code session works in ("" for chats and for sessions from before projects). */
+export interface Chat { id: number; title: string; mode: string; updated_at: number; pinned?: boolean; project?: string }
 export interface Message { id: number; chat_id: number; role: string; content: string; origin: string; created_at: number }
 export interface AppInfo { name: string; version: string; portable: boolean; tagline: string; data_dir: string; runtime: "tauri" | "browser" | "web" }
 export type Fit = "gpu" | "tight" | "partial" | "too_big";
@@ -111,7 +112,7 @@ export const backend = {
     return { ...(await invoke<Omit<AppInfo, "runtime">>("app_info")), runtime: inWeb ? "web" : "tauri" };
   },
   listChats: (): Promise<Chat[]> => (live ? invoke("list_chats") : mock.listChats()),
-  createChat: (title: string, mode: string): Promise<Chat> => (live ? invoke("create_chat", { title, mode }) : mock.createChat(title, mode)),
+  createChat: (title: string, mode: string, project?: string): Promise<Chat> => (live ? invoke("create_chat", { title, mode, project: project || null }) : mock.createChat(title, mode, project)),
   renameChat: (id: number, title: string): Promise<void> => (live ? invoke("rename_chat", { id, title }) : mock.renameChat(id, title)),
   deleteChat: (id: number): Promise<void> => (live ? invoke("delete_chat", { id }) : mock.deleteChat(id)),
   pinChat: (id: number, pinned: boolean): Promise<void> => (live ? invoke("pin_chat", { id, pinned }) : mock.pinChat(id, pinned)),
@@ -171,7 +172,7 @@ export const backend = {
   termCwd: (root: string): Promise<string> => (live ? invoke("term_cwd", { root }) : Promise.resolve(root)),
   gitStatus: (root: string): Promise<GitStatus> => (live ? invoke("git_status", { root }) : mock.gitStatus()),
   gitDiff: (root: string, path: string, untracked: boolean): Promise<DiffLine[]> => (live ? invoke("git_diff", { root, path, untracked }) : mock.gitDiff(path)),
-  workspaceFiles: (query: string): Promise<string[]> => (live ? invoke("workspace_files", { query }) : mock.workspaceFiles(query)),
+  workspaceFiles: (query: string, root?: string): Promise<string[]> => (live ? invoke("workspace_files", { query, root: root || null }) : mock.workspaceFiles(query)),
   undoEdit: (chatId: number, cardId: string): Promise<void> => (live ? invoke("undo_edit", { chatId, cardId }) : mock.undoEdit(cardId)),
 
   webStart: (port: number, lan: boolean): Promise<WebStatus> => (inTauri ? invoke("web_start", { port, lan }) : Promise.reject(new Error("Browser access is set up in the desktop app."))),

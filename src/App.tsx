@@ -11,6 +11,8 @@ import { runQuickTest, scoreFor } from "./lib/toolTest";
 import { Toasts } from "./components/Toasts";
 import { ConfirmHost } from "./components/ConfirmHost";
 import { toast } from "./lib/toast";
+import { confirmDialog } from "./lib/confirm";
+import { projectName } from "./components/ProjectPicker";
 import { backend, inTauri, inWeb, type AppInfo, type Chat, type UpdateInfo } from "./lib/backend";
 import { openExternal } from "./lib/external";
 import { Icon } from "./lib/icons";
@@ -43,7 +45,12 @@ export default function App() {
   const [hw, setHw] = useState<Hardware | null>(null);
   const [loadingId, setLoadingId] = useState<string | null>(null);
   const [workspaces, setWorkspaces] = useState<string[]>([]);
-  const [fresh, setFresh] = useState<Record<Mode, number>>({ chat: 0, code: 0 }); // bump to reset a screen
+  const [fresh, setFresh] = useState<Record<Mode, number>>({ chat: 0, code: 0 }); // the visible screen's key; a new key = a new screen
+  // A session that is still answering keeps running in the background when another one is opened (like Claude Code):
+  // its screen is parked, hidden, and comes back as it was (approvals included) when the session is opened again.
+  const [parked, setParked] = useState<Record<Mode, { key: number; chatId: number } | null>>({ chat: null, code: null });
+  const keySeq = useRef(1);
+  const busySlot = useRef<Record<Mode, number | null>>({ chat: null, code: null }); // key of the screen that is answering
   // The chat that is answering and its mode. The other mode's screen stays mounted (hidden) only while it
   // is still answering, so switching modes or opening Settings never cuts an answer off.
   // Tracked per mode: one screen finishing (or being refused) must never clear the other one's marker.
@@ -196,15 +203,52 @@ export default function App() {
   const openSettings = useCallback((section = "general") => { setSettingsSection(section); setScreen("settings"); }, []);
   const manage = useCallback(() => { setSettingsSection("models"); setScreen("settings"); }, []);
 
+  const showRef = useRef<(m: Mode, id: number | null) => void>(() => {});
+  // Code mode: one project per session. New sessions start in the active project.
+  const activeProject = workspaces.includes(String(settings.activeProject)) ? String(settings.activeProject) : workspaces[0] ?? "";
+  /** Select a project and start a new session in it. */
+  const pickProject = useCallback((path: string) => {
+    setSetting("activeProject", path);
+    setMode("code"); showRef.current("code", null); setScreen("main");
+  }, []);
   const addFolder = useCallback(async () => {
     try {
       const p = await backend.pickFolder();
-      if (p) setWorkspaces(await backend.addWorkspace(p));
+      if (p) { setWorkspaces(await backend.addWorkspace(p)); pickProject(p); }
     } catch (e) { toast.error(String(e)); }
-  }, []);
+  }, [pickProject]);
+  /** Delete a project: it leaves the list and its sessions (history, pictures, undo records) are deleted. Files on disk stay. */
+  const removeFolder = useCallback(async (path: string) => {
+    const sessions = chats.filter((c) => c.mode === "code" && c.project === path);
+    const name = projectName(path);
+    const ok = await confirmDialog(sessions.length ? t("project.deleteAsk", { name, n: sessions.length }) : t("project.deleteAskEmpty", { name }), t("project.delete"));
+    if (!ok) return;
+    try {
+      if (busy.code !== null && sessions.some((c) => c.id === busy.code)) await backend.cancelChat();
+      for (const c of sessions) await backend.deleteChat(c.id);
+      if (sessions.some((c) => c.id === active.code)) showRef.current("code", null);
+      setWorkspaces(await backend.removeWorkspace(path));
+      toast.info(sessions.length ? t("project.removed", { name, n: sessions.length }) : t("project.removedEmpty", { name }));
+    } catch (e) { toast.error(String(e)); }
+    await refreshChats();
+  }, [chats, busy.code, active.code, refreshChats, t]);
+  const openFolder = useCallback((path: string) => { void backend.openPath(".", "open", path).catch((e) => toast.error(String(e))); }, []);
 
   const goMode = useCallback((m: Mode) => { setMode(m); setScreen("main"); }, []);
-  const newChat = useCallback(() => { setActive((a) => ({ ...a, [mode]: null })); setFresh((f) => ({ ...f, [mode]: f[mode] + 1 })); setScreen("main"); }, [mode]);
+  /** Open a session (or a new one with null) in mode `m`. A screen that is answering is parked instead of dropped. */
+  const show = useCallback((m: Mode, id: number | null) => {
+    const pk = parked[m];
+    if (pk && id !== null && pk.chatId === id) { setParked((x) => ({ ...x, [m]: null })); setFresh((f) => ({ ...f, [m]: pk.key })); setActive((a) => ({ ...a, [m]: id })); return; }
+    if (id !== null && id === active[m]) return; // already open
+    if (!pk && busy[m] !== null && busySlot.current[m] === fresh[m] && active[m] !== null) setParked((x) => ({ ...x, [m]: { key: fresh[m], chatId: active[m]! } }));
+    setActive((a) => ({ ...a, [m]: id })); setFresh((f) => ({ ...f, [m]: keySeq.current++ }));
+  }, [parked, busy, fresh, active]);
+  // A parked screen whose answer finished is no longer needed: its messages are saved.
+  useEffect(() => {
+    for (const m of ["chat", "code"] as const) if (parked[m] && busySlot.current[m] !== parked[m]!.key) setParked((x) => ({ ...x, [m]: null }));
+  }, [busy, parked]);
+  showRef.current = show;
+  const newChat = useCallback(() => { show(mode, null); setScreen("main"); }, [mode, show]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -240,7 +284,7 @@ export default function App() {
       ...(["plan", "ask", "accept_edits", "full"] as const).map((pst) => act("posture-" + pst, t(`posture.${pst}` as const), "shield", () => setSetting("posture", pst), t("nav.code"))),
       ...models.map((m) => act("model-" + m.id, prettyModel(m.id), "cpu", () => void loadModel(m), t("palette.loadModel"))),
     ];
-    for (const c of chats) items.push({ id: "chat-" + c.id, label: c.title, hint: c.mode === "code" ? t("nav.code") : t("nav.chat"), icon: c.mode === "code" ? "code" : "chat", group: "chats", run: () => { setMode(c.mode === "code" ? "code" : "chat"); setActive((a) => ({ ...a, [c.mode === "code" ? "code" : "chat"]: c.id })); setScreen("main"); } });
+    for (const c of chats) items.push({ id: "chat-" + c.id, label: c.title, hint: c.mode === "code" ? t("nav.code") : t("nav.chat"), icon: c.mode === "code" ? "code" : "chat", group: "chats", run: () => { const m = c.mode === "code" ? "code" : "chat"; setMode(m); show(m, c.id); setScreen("main"); } });
     return items;
   }, [chats, models, mode, t, newChat, goMode, loadModel, openSettings]);
 
@@ -253,7 +297,12 @@ export default function App() {
           mode={mode} chats={chats} activeId={screen === "main" ? activeId : null}
           engineRunning={engine.running} engineModel={engine.model}
           onMode={goMode} onNew={newChat}
-          onOpen={(id, m) => { const target = m ?? mode; setMode(target); setActive((a) => ({ ...a, [target]: id })); setScreen("main"); }}
+          onOpen={(id, m) => {
+            const target = m ?? mode; setMode(target); show(target, id); setScreen("main");
+            const pr = chats.find((c) => c.id === id)?.project; // opening a session selects its project
+            if (target === "code" && pr && workspaces.includes(pr)) setSetting("activeProject", pr);
+          }}
+          projects={workspaces} activeProject={activeProject} onPickProject={pickProject} onAddProject={() => void addFolder()} onRemoveProject={(x) => void removeFolder(x)}
           onPin={async (id, pinned) => { try { await backend.pinChat(id, pinned); await refreshChats(); } catch (e) { toast.error(String(e)); } }}
           busyChats={[busy.chat, busy.code].filter((x): x is number => x !== null)}
           onDelete={async (id) => {
@@ -261,7 +310,7 @@ export default function App() {
               const m: Mode = chats.find((c) => c.id === id)?.mode === "code" ? "code" : "chat";
               if (busy.chat === id || busy.code === id) await backend.cancelChat();
               await backend.deleteChat(id);
-              if (active[m] === id) { setActive((a) => ({ ...a, [m]: null })); setFresh((f) => ({ ...f, [m]: f[m] + 1 })); }
+              if (active[m] === id) show(m, null);
             } catch (e) { toast.error(String(e)); }
             await refreshChats();
           }}
@@ -274,17 +323,32 @@ export default function App() {
       {settings.sidebarOpen && <Resizer setting="sidebarWidth" side="left" min={220} max={440} fallback={276} label={t("nav.resize")} style={{ left: (Number(settings.sidebarWidth) || 276) - 3 }} />}
       <main className="main">
         {!settings.sidebarOpen && <button className="icon-btn floating" onClick={() => setSetting("sidebarOpen", true)} aria-label={t("nav.expand")} title={t("nav.expand")}><Icon name="sidebar" /></button>}
-        {(["chat", "code"] as const).map((m) => (mode === m || busy[m] !== null) && (
-          <div key={m} className="screen-slot" hidden={!((screen === "main" || screen === "settings") && mode === m)}>
+        {(["chat", "code"] as const).flatMap((m) => [
+          ...(mode === m || busy[m] !== null ? [{ m, key: fresh[m], chatId: active[m], fg: true }] : []),
+          ...(parked[m] ? [{ m, key: parked[m]!.key, chatId: parked[m]!.chatId as number | null, fg: false }] : []),
+        ]).map(({ m, key, chatId, fg }) => (
+          <div key={m + key} className="screen-slot" hidden={!(fg && (screen === "main" || screen === "settings") && mode === m)}>
             <ChatScreen
-              key={m + fresh[m]} mode={m} active={screen === "main" && mode === m} chatId={active[m]} title={chats.find((c) => c.id === active[m])?.title ?? ""}
-              onChatCreated={async (id) => { setActive((a) => ({ ...a, [m]: id })); await refreshChats(); }}
+              mode={m} active={fg && screen === "main" && mode === m} chatId={chatId} title={chats.find((c) => c.id === chatId)?.title ?? ""}
+              onChatCreated={async (id) => { if (fg) setActive((a) => ({ ...a, [m]: id })); await refreshChats(); }}
               onChanged={refreshChats}
-              onBusy={(id) => setBusyState((b) => (b[m] === id ? b : { ...b, [m]: id }))}
+              onBusy={(id) => {
+                // Only one answer runs at a time: a screen that was refused must not clear the marker of the one that runs.
+                if (id !== null) { if (busySlot.current[m] !== null && busySlot.current[m] !== key) return; busySlot.current[m] = key; }
+                else { if (busySlot.current[m] !== key) return; busySlot.current[m] = null; }
+                setBusyState((b) => (b[m] === id ? b : { ...b, [m]: id }));
+              }}
               engine={engine} models={models} hw={hw} loadingId={loadingId}
               onLoad={(x) => void loadModel(x)} onUnload={() => void unload()} onCancelLoad={() => void cancelLoad()} onManage={manage} refreshEngine={refreshEngine} onNewChat={newChat}
-              workspaces={workspaces} onAddFolder={() => void addFolder()}
-              onRemoveFolder={async (p) => { try { setWorkspaces(await backend.removeWorkspace(p)); } catch (e) { toast.error(String(e)); } }}
+              {...(() => {
+                // The session's own project; a session from before projects works in every added folder.
+                const cur = m === "code" ? chats.find((c) => c.id === chatId) : undefined;
+                const legacy = !!cur && !cur.project;
+                const project = cur ? cur.project ?? "" : activeProject;
+                return { project, legacy, roots: m !== "code" ? [] : legacy ? workspaces : project && workspaces.includes(project) ? [project] : [] };
+              })()}
+              otherBusy={(["chat", "code"] as const).some((mm) => busy[mm] !== null && !(mm === m && busySlot.current[mm] === key))}
+              projects={workspaces} onPickProject={pickProject} onAddFolder={() => void addFolder()} onRemoveFolder={(x) => void removeFolder(x)} onOpenFolder={openFolder}
             />
           </div>
         ))}
@@ -297,7 +361,7 @@ export default function App() {
         // Settings open as their own full window: only settings, with room to read them.
         <div className="settings-overlay" role="dialog" aria-modal="true" aria-label={t("settings.title")}>
           <Suspense fallback={<div className="screen-loading"><span className="spin" /></div>}>
-            <SettingsScreen info={info} hw={hw} initialSection={settingsSection} onModels={() => setScreen("models")} loadingId={loadingId} onLoad={(m) => void loadModel(m)} onUnload={() => void unload()} onLoadByName={loadByName} onBack={() => setScreen("main")} onCleared={async () => { setActive({ chat: null, code: null }); setFresh((f) => ({ chat: f.chat + 1, code: f.code + 1 })); await refreshChats(); }} />
+            <SettingsScreen info={info} hw={hw} initialSection={settingsSection} onModels={() => setScreen("models")} loadingId={loadingId} onLoad={(m) => void loadModel(m)} onUnload={() => void unload()} onLoadByName={loadByName} onBack={() => setScreen("main")} onCleared={async () => { setParked({ chat: null, code: null }); setActive({ chat: null, code: null }); setFresh({ chat: keySeq.current++, code: keySeq.current++ }); await refreshChats(); }} />
           </Suspense>
         </div>
       )}
