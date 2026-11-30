@@ -3,6 +3,7 @@ import { Icon } from "../lib/icons";
 import type { InstallEvent } from "../lib/types";
 import { useT } from "../lib/useT";
 import { useState } from "react";
+import { confirmDialog } from "../lib/confirm";
 import { ProgressDetails } from "./ProgressDetails";
 
 type T = ReturnType<typeof useT>;
@@ -63,7 +64,7 @@ export function EngineCard() {
           {busy ? <><span className="spin" />{installText(t, es.install)}</> : <><Icon name="download" size={15} />{e.installed ? t("models.engine.reinstall") : t("setup.install")}</>}
         </button>
         {busy && <button className="btn" onClick={() => void cancelInstall()}>{t("rec.cancel")}</button>}
-        {(e.installed || e.broken) && !busy && <button className="btn" onClick={() => { if (window.confirm(t("engine.uninstall.confirm"))) void uninstallEngine(); }}><Icon name="trash" size={14} />{t("engine.uninstall")}</button>}
+        {(e.installed || e.broken) && !busy && <button className="btn" onClick={() => void confirmDialog(t("engine.uninstall.confirm"), t("engine.uninstall")).then((yes) => { if (yes) void uninstallEngine(); })}><Icon name="trash" size={14} />{t("engine.uninstall")}</button>}
       </div>
       {busy && <div className="bar"><i style={{ width: barWidth(es.install) }} /></div>}
       {busy && es.install && es.install.stage !== "check" && <ProgressDetails done={es.install.done} total={es.install.total} rate={es.install.rate} />}

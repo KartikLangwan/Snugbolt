@@ -9,6 +9,7 @@ import { cancelDownload, deleteModel, dismissDownload, importModel, useEngineSto
 import { Icon } from "../lib/icons";
 import { toast, cleanError } from "../lib/toast";
 import { useT } from "../lib/useT";
+import { confirmDialog } from "../lib/confirm";
 import { ProgressDetails } from "./ProgressDetails";
 import { ModelCaps, useToolsOk } from "./ModelCaps";
 
@@ -91,7 +92,7 @@ export function ModelList(p: Props) {
   const [selfTest, setSelfTest] = useState<{ done: number; total: number } | SelfTestReport | null>(null);
 
   const remove = async (m: LocalModel) => {
-    if (!window.confirm(m.external ? t("models.confirmRemove") : t("models.confirmDelete"))) return;
+    if (!(await confirmDialog(m.external ? t("models.confirmRemove") : t("models.confirmDelete"), m.external ? t("models.remove") : t("models.delete")))) return;
     await deleteModel(m);
   };
   const importFile = async () => {

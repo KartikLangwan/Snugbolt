@@ -17,6 +17,7 @@ import { CloudEditor } from "./CloudEditor";
 import { McpEditor } from "./McpEditor";
 import { DEFAULT_PERSONAS, parseMemory, parsePersonas, type Persona } from "../lib/instructions";
 import { toast } from "../lib/toast";
+import { confirmDialog } from "../lib/confirm";
 import { useT } from "../lib/useT";
 
 type Opt = { value: string; label: string; tr?: boolean };
@@ -360,13 +361,13 @@ export function SettingsScreen({ info, hw, initialSection, onBack, onCleared, on
   };
 
   const clearAll = async () => {
-    if (!window.confirm(t("set.clearAll.confirm"))) return;
+    if (!(await confirmDialog(t("set.clearAll.confirm"), t("set.clearAll")))) return;
     await backend.clearAll();
     await onCleared();
     setNotice(t("set.clearAll.done"));
   };
   const forget = async () => {
-    if (!window.confirm(t("set.forget.confirm"))) return;
+    if (!(await confirmDialog(t("set.forget.confirm"), t("set.forget")))) return;
     for (const k of ["memory", "personas", "activePersona", "customInstructions"] as const) setSetting(k, DEFAULTS[k]);
     try { await backend.hfTokenClear(); } catch { /* no token stored */ }
     setNotice(t("set.forget.done"));

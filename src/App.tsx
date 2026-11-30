@@ -8,6 +8,7 @@ import { prettyModel } from "./components/ModelPicker";
 import { effective } from "./lib/modelPrefs";
 import { runQuickTest, scoreFor } from "./lib/toolTest";
 import { Toasts } from "./components/Toasts";
+import { ConfirmHost } from "./components/ConfirmHost";
 import { toast } from "./lib/toast";
 import { backend, inTauri, inWeb, type AppInfo, type Chat, type UpdateInfo } from "./lib/backend";
 import { openExternal } from "./lib/external";
@@ -264,6 +265,7 @@ export default function App() {
         <UpdateDialog info={update} portable={!!info?.portable} onLater={() => setUpdateDialog(false)} onSkip={() => { setSetting("skippedVersion", update.latest); setUpdateDialog(false); }} />
       )}
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} items={paletteItems} />
+      <ConfirmHost />
       <Toasts />
     </div>
   );

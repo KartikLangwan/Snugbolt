@@ -125,8 +125,14 @@ export function ChatScreen(p: Props) {
   const ctxUsed = useMemo(() => ctxExact || 300 + items.reduce((n, it) => n + (it.kind === "user" || it.kind === "ai" ? estimateTokens(it.text) : 0), 0), [items, ctxExact]);
   const usage = useSystemUsage(p.active && p.engine.running && !cloudSel);
   const loadedModel = p.models.find((x) => x.id === p.engine.model);
-  /** Restart the model with another context window size (remembered for this model); the chat stays. */
-  const setCtx = useCallback((n: number) => { if (loadedModel) { setPref(loadedModel.id, { ctx: n }); p.onLoad(loadedModel); } }, [loadedModel, p]);
+  /** Restart the model with another context window size; the chat stays. */
+  const setCtx = useCallback((n: number) => {
+    if (!loadedModel) return;
+    // One number everywhere: the general setting (what Settings shows) changes, and a per-model override that would hide it is dropped.
+    setSetting("context", n);
+    setPref(loadedModel.id, { ctx: undefined });
+    p.onLoad(loadedModel);
+  }, [loadedModel, p]);
   const lastStats = useMemo(() => { const last = [...items].reverse().find((i) => i.kind === "ai"); return last?.kind === "ai" ? last.stats : undefined; }, [items]);
 
   const visionOk = !!p.models.find((m) => m.id === p.engine.model)?.vision;

@@ -615,6 +615,7 @@ export const en = {
   "plan.approve.help": "Switches to Ask mode (you approve each change) and starts the plan.",
   "plan.approveMsg": "The plan is approved. Carry it out now, step by step.",
   "models.openFolder": "Open models folder",
+  "confirm.cancel": "Cancel",
 } as const;
 
 export type Key = keyof typeof en;

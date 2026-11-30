@@ -19,6 +19,10 @@ await p.click("[data-testid=ctx-menu] .menu-item:has-text('32k')");
 await p.waitForFunction(() => document.querySelector("[data-testid=ctx-meter]")?.textContent?.includes("32k"), null, { timeout: 10000 });
 await p.waitForSelector(".model-chip .dot.on");
 ok(true, "choosing 32k restarts the model with the bigger window");
+// the same number shows in Settings
+await p.keyboard.press("Control+4"); await p.waitForSelector(".settings-overlay"); await p.click(".nav-item:has-text('AI & Models')");
+ok((await p.locator(".setting:has-text('Context length') select").inputValue()) === "32768", "a size chosen in the chat is the one Settings shows");
+await p.keyboard.press("Escape"); await p.waitForSelector(".empty-hero, .thread, .chat-layout");
 // low memory: cause is the context window, one click lowers it
 await p.evaluate(() => { window.__freeMb = 700; });
 await p.click("text=New chat");

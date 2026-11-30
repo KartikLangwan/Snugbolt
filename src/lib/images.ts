@@ -27,23 +27,30 @@ export function fitSize(w: number, h: number, max = MAX_SIDE): { w: number; h: n
   return { w: Math.max(1, Math.round(w * k)), h: Math.max(1, Math.round(h * k)) };
 }
 
+/** A picture file as a `data:` URL. The desktop window only allows `data:` images (its security policy has no `blob:`),
+ *  so a file from the picker or the clipboard is read this way instead of through an object URL. */
+export function readAsDataUrl(b: Blob): Promise<string> {
+  return new Promise((ok, bad) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result));
+    r.onerror = () => bad(new Error("That file could not be read."));
+    r.readAsDataURL(b);
+  });
+}
+
 /** Decode a picture, shrink it and re-encode as JPEG (transparent areas become white). */
 export async function downscale(src: Blob | string): Promise<string> {
-  const url = typeof src === "string" ? src : URL.createObjectURL(src);
-  try {
-    const img = new Image();
-    img.decoding = "async";
-    await new Promise<void>((ok, bad) => { img.onload = () => ok(); img.onerror = () => bad(new Error("That file is not a picture the app can read.")); img.src = url; });
-    const { w, h } = fitSize(img.naturalWidth, img.naturalHeight);
-    const c = document.createElement("canvas");
-    c.width = w; c.height = h;
-    const g = c.getContext("2d");
-    if (!g) throw new Error("Pictures are not available here.");
-    g.fillStyle = "#fff";
-    g.fillRect(0, 0, w, h);
-    g.drawImage(img, 0, 0, w, h);
-    return c.toDataURL("image/jpeg", 0.85);
-  } finally {
-    if (typeof src !== "string") URL.revokeObjectURL(url);
-  }
+  const url = typeof src === "string" ? src : await readAsDataUrl(src);
+  const img = new Image();
+  img.decoding = "async";
+  await new Promise<void>((ok, bad) => { img.onload = () => ok(); img.onerror = () => bad(new Error("That file is not a picture the app can read.")); img.src = url; });
+  const { w, h } = fitSize(img.naturalWidth, img.naturalHeight);
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const g = c.getContext("2d");
+  if (!g) throw new Error("Pictures are not available here.");
+  g.fillStyle = "#fff";
+  g.fillRect(0, 0, w, h);
+  g.drawImage(img, 0, 0, w, h);
+  return c.toDataURL("image/jpeg", 0.85);
 }
