@@ -698,6 +698,17 @@ export const en = {
   "set.helper.none": "No helper",
   "rec.checked": "Tools {score}",
   "rec.checked.help": "Snugbolt's own tool-calling check, run for this model while building the catalog.",
+  "heat.gpu": "Your graphics card is {c}°C (limit {limit}°C).",
+  "heat.cpu": "Your processor is {c}°C (limit {limit}°C).",
+  "heat.slowed": "The model was slowed down on purpose to cool it, so answers are slower now. It speeds up again by itself when the temperature drops.",
+  "heat.title": "Temperature. Snugbolt slows the model down when it passes your limit.",
+  "set.heat.guard": "Temperature guard",
+  "set.heat.guard.help": "Reads the temperature of the graphics card (NVIDIA) and, where Windows reports it, the processor. Above your limit the model is slowed down automatically, and a note says why. It speeds up again when things cool down.",
+  "set.heat.gpu": "Graphics card limit (°C)",
+  "set.heat.cpu": "Processor limit (°C)",
+  "set.heat.now": "Right now",
+  "set.heat.none": "Not reported by this PC",
+  "set.heat.idle": "Load a model to see the temperatures.",
 } as const;
 
 export type Key = keyof typeof en;

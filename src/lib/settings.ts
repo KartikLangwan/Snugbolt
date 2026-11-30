@@ -39,6 +39,10 @@ export interface Settings {
   closeToTray: boolean;
   /** The AI browser (side panel, tools for the model). Off by default. */
   aiBrowser: boolean;
+  /** Temperature guard: slows the model down when the graphics card or processor gets too hot. */
+  thermalGuard: boolean;
+  gpuLimit: number;
+  cpuLimit: number;
   /** The helper model (sub-agent): which installed model file, and whether it is switched on for chats. */
   helperModel: string;
   helperOn: boolean;
@@ -102,6 +106,9 @@ export const DEFAULTS: Settings = {
   maxRetries: 3,
   closeToTray: false,
   aiBrowser: false,
+  thermalGuard: true,
+  gpuLimit: 80,
+  cpuLimit: 88,
   helperModel: "",
   helperOn: false,
   browserWindow: false,

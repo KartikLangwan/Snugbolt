@@ -806,6 +806,7 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     let ws = if m == Mode::Code { Workspace::new(st.workspaces().into_iter().map(PathBuf::from).collect()) } else { Workspace::default() };
     let (mut client, origin) = match cloud_client.take() { Some((c, name)) if name.starts_with("lan:") => (c, name), Some((c, name)) => (c, format!("cloud:{name}")), None => (ChatClient::local(base, st.cancel.clone()), "local".to_string()) };
     client.temperature = opts.temperature.clamp(0.0, 2.0);
+    if !is_cloud { client.throttle = Some(st.throttle.clone()); } // the temperature guard may slow the local model down
     if !is_cloud { client.thinking = match opts.think.as_deref() { Some("on") => Some(true), Some("off") => Some(false), _ => None }; }
     let mut host = host::TauriHost::new(app.clone(), opts.chat_id, on_event.clone(), ws.roots().first().cloned(), opts.web, opts.search_engine.clone(), std::time::Duration::from_secs(opts.cmd_timeout_secs.unwrap_or(120).clamp(5, 1800)));
     host.origin = origin;
@@ -1141,6 +1142,19 @@ fn browser_clear_data(st: tauri::State<AppState>) -> Res<()> {
     snugbolt_runtime::browser::Browser::clear_profile(&st.browser_profile()).map_err(err)
 }
 
+/// Temperature guard settings (from Settings > Hardware): on/off and the limits in degrees.
+#[tauri::command]
+fn set_thermal(st: tauri::State<AppState>, on: bool, gpu_limit: u32, cpu_limit: u32) {
+    st.thermal_on.store(on, Ordering::Relaxed);
+    st.gpu_limit.store(gpu_limit.clamp(60, 95), Ordering::Relaxed);
+    st.cpu_limit.store(cpu_limit.clamp(60, 100), Ordering::Relaxed);
+    if !on { st.throttle.store(0, Ordering::Relaxed); }
+}
+
+/// The last temperatures and what the guard is doing (updated every few seconds while a model is loaded).
+#[tauri::command]
+fn thermal_status(st: tauri::State<AppState>) -> host::ThermalStatus { st.thermal.lock().unwrap().clone() }
+
 /// Close button behaviour: minimise to the taskbar (default: Windows then shows its normal hover preview) or hide to the tray.
 #[tauri::command]
 fn set_close_to_tray(st: tauri::State<AppState>, on: bool) { st.close_to_tray.store(on, Ordering::Relaxed); }
@@ -1324,6 +1338,16 @@ fn main() {
             install::prune_old(&data_dir.join("engine")); // engine versions that were still in use at the last update
             let store = Store::open(&data_dir.join("chats.db"))?;
             app.manage(AppState::new(store, data_dir, paths::is_portable(&exe_dir)));
+            // Temperature guard: every few seconds while a model is loaded (nothing runs, nothing is read otherwise).
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(std::time::Duration::from_secs(4));
+                    let st = handle.state::<AppState>();
+                    let running = st.engine.lock().unwrap().as_mut().map(|e| e.is_running()).unwrap_or(false);
+                    if running { st.thermal_step(); } else if st.throttle.swap(0, Ordering::Relaxed) > 0 || st.thermal.lock().unwrap().hot.is_some() { *st.thermal.lock().unwrap() = Default::default(); }
+                });
+            }
             // System tray: closing the window hides it here; click the icon (or Open) to bring it back.
             {
                 use tauri::menu::{Menu, MenuItem};
@@ -1377,7 +1401,7 @@ fn main() {
             hardware_info, system_status, open_path, open_models_folder, engine_status, engine_install, cancel_install, engine_uninstall, reveal_model,
             recommend_models, benchmark_model, self_test, list_models, import_model, delete_model, hf_search, hf_files, hf_token_status, hf_token_set, hf_token_clear, download_model, cancel_download, load_model, cancel_load, unload_model,
             list_workspaces, add_workspace, remove_workspace, workspace_dir,
-            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, cloud_list, cloud_save, cloud_set_key, cloud_clear_key, cloud_fetch_models, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, web_start, web_stop, web_status, storage_info, clear_cache, export_chats, import_chats, settings_read, settings_write, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update, update_install, autostart_set, set_close_to_tray, set_tray_status, browser_state, browser_shot, browser_go, browser_back, browser_reload, browser_close, browser_external, browser_clear_data, quit_app, launched_at_login
+            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, cloud_list, cloud_save, cloud_set_key, cloud_clear_key, cloud_fetch_models, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, web_start, web_stop, web_status, storage_info, clear_cache, export_chats, import_chats, settings_read, settings_write, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update, update_install, autostart_set, set_close_to_tray, set_tray_status, set_thermal, thermal_status, browser_state, browser_shot, browser_go, browser_back, browser_reload, browser_close, browser_external, browser_clear_data, quit_app, launched_at_login
         ])
         .run(tauri::generate_context!())
         .expect("error while running Snugbolt");

@@ -21,16 +21,18 @@ pub struct ChatClient {
     pub purpose: Option<String>,
     /// Upper limit for the answer length (None = the server's default).
     pub max_tokens: Option<u32>,
+    /// Milliseconds to wait for every received token (set by the temperature guard; 0 = full speed). Waiting makes the engine wait too.
+    pub throttle: Option<Arc<std::sync::atomic::AtomicU32>>,
 }
 
 impl ChatClient {
     pub fn local(base_url: String, cancel: Arc<AtomicBool>) -> Self {
-        Self { base_url, api_key: None, model: "local".into(), temperature: 0.7, cancel, thinking: None, path: "/v1/chat/completions".into(), purpose: None, max_tokens: None }
+        Self { base_url, api_key: None, model: "local".into(), temperature: 0.7, cancel, thinking: None, path: "/v1/chat/completions".into(), purpose: None, max_tokens: None, throttle: None }
     }
 
     /// A cloud (or other remote) OpenAI-compatible endpoint with the user's own key.
     pub fn cloud(base_url: &str, key: String, model: String, cancel: Arc<AtomicBool>) -> Self {
-        Self { base_url: base_url.trim_end_matches('/').to_string(), api_key: Some(key), model, temperature: 0.7, cancel, thinking: None, path: "/chat/completions".into(), purpose: Some(if crate::cloud::is_lan(base_url) { "Network chat".into() } else { "Cloud chat".into() }), max_tokens: None }
+        Self { base_url: base_url.trim_end_matches('/').to_string(), api_key: Some(key), model, temperature: 0.7, cancel, thinking: None, path: "/chat/completions".into(), purpose: Some(if crate::cloud::is_lan(base_url) { "Network chat".into() } else { "Cloud chat".into() }), max_tokens: None, throttle: None }
     }
 }
 
@@ -134,12 +136,13 @@ impl Llm for ChatClient {
         // The request runs on its own thread so Stop works at once, even while the engine is still reading
         // a long prompt (no bytes arrive yet) or a cloud connection has stalled. That thread has its own
         // stop flag: the shared one is reset by the next message, which must not revive an old request.
+        let throttle = self.throttle.clone();
         let req_cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel::<Piece>();
         {
             let req_cancel = req_cancel.clone();
             std::thread::spawn(move || {
-                let r = send_and_parse(agent, &url, key.as_deref(), &model, body, &tx, &req_cancel);
+                let r = send_and_parse(agent, &url, key.as_deref(), &model, body, &tx, &req_cancel, throttle);
                 let _ = tx.send(Piece::Done(r));
             });
         }
@@ -179,7 +182,8 @@ enum Piece {
     Done(Result<LlmReply, String>),
 }
 
-fn send_and_parse(agent: ureq::Agent, url: &str, key: Option<&str>, model: &str, body: Value, tx: &std::sync::mpsc::Sender<Piece>, cancel: &AtomicBool) -> Result<LlmReply, String> {
+#[allow(clippy::too_many_arguments)]
+fn send_and_parse(agent: ureq::Agent, url: &str, key: Option<&str>, model: &str, body: Value, tx: &std::sync::mpsc::Sender<Piece>, cancel: &AtomicBool, throttle: Option<Arc<std::sync::atomic::AtomicU32>>) -> Result<LlmReply, String> {
     let mut req = agent.post(url).set("Content-Type", "application/json");
     if let Some(k) = key.filter(|k| !k.is_empty()) {
         req = req.set("Authorization", &format!("Bearer {k}"));
@@ -212,7 +216,11 @@ fn send_and_parse(agent: ureq::Agent, url: &str, key: Option<&str>, model: &str,
             let _ = tx.send(match d { Delta::Text(t) => Piece::Text(t.to_string()), Delta::Think(t) => Piece::Think(t.to_string()) });
         },
         cancel,
-        &mut || { let _ = tx.send(Piece::Alive); },
+        &mut || {
+            let _ = tx.send(Piece::Alive);
+            // Temperature guard: waiting here makes the engine wait too (it cannot send into a full connection).
+            if let Some(ms) = throttle.as_ref().map(|t| t.load(Ordering::Relaxed)).filter(|m| *m > 0) { std::thread::sleep(std::time::Duration::from_millis(ms as u64)); }
+        },
     )
 }
 
@@ -237,8 +245,8 @@ pub fn parse_sse_with_tick<R: BufRead>(reader: R, on_delta: &mut dyn FnMut(Delta
             break; // dropping the connection stops generation in llama-server
         }
         let line = line.map_err(|e| format!("stream error: {e}"))?;
-        tick();
         let Some(data) = line.strip_prefix("data:") else { continue };
+        tick();
         let data = data.trim();
         if data == "[DONE]" {
             break;

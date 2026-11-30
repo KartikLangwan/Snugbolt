@@ -137,6 +137,8 @@ export default function App() {
   }, [settings.updateCheck]);
   // Start with Windows: keep the system entry in line with the setting (and with where the app is installed).
   useEffect(() => { if (inTauri) void backend.autostartSet(!!settings.startup).catch(() => {}); }, [settings.startup]);
+  // Temperature guard settings go to the app (it reads the temperatures and paces the model).
+  useEffect(() => { void backend.setThermal(!!settings.thermalGuard, Number(settings.gpuLimit) || 80, Number(settings.cpuLimit) || 88).catch(() => {}); }, [settings.thermalGuard, settings.gpuLimit, settings.cpuLimit]);
   // Window close button: minimise to the taskbar (default) or hide to the tray.
   useEffect(() => { void backend.setCloseToTray(!!settings.closeToTray).catch(() => {}); }, [settings.closeToTray]);
   // The tray icon's hover text: what the engine is doing.

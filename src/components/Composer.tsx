@@ -45,7 +45,7 @@ interface Props {
   /** Include the Code-mode commands (/plan, /terminal, ...) in the / list. */
   slashCode?: boolean;
   /** How full the model's context window is (shown next to the hint). */
-  ctx?: { used: number; total: number; exact: boolean; last?: { tokens: number; tps: number }; /** Size of the loaded model file (for the memory estimate in the size menu). */ modelBytes?: number; /** Free memory now, MB. */ freeMb?: number; /** Restart the model with a bigger / smaller context window. */ onSet?: (n: number) => void };
+  ctx?: { used: number; total: number; exact: boolean; last?: { tokens: number; tps: number }; /** Size of the loaded model file (for the memory estimate in the size menu). */ modelBytes?: number; /** Free memory now, MB. */ freeMb?: number; /** Temperatures (shown next to the speed; red when the guard is slowing the model). */ temp?: { gpu_c: number | null; cpu_c: number | null; hot: string | null }; /** Restart the model with a bigger / smaller context window. */ onSet?: (n: number) => void };
   /** Code mode: `@` file mentions. */
   fileSearch?: (query: string) => Promise<string[]>;
 }
@@ -68,12 +68,13 @@ const ctxK = (n: number) => `${Math.round(n / 1024)}k`;
 const kfmt = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n));
 
 /** How full the model's context window is: exact numbers from the engine when it reports them. Click it to change the size. */
-function ContextMeter({ used, total, exact, last, modelBytes, freeMb, onSet }: NonNullable<Props["ctx"]>) {
+function ContextMeter({ used, total, exact, last, modelBytes, freeMb, temp, onSet }: NonNullable<Props["ctx"]>) {
   const t = useT();
   const pct = Math.min(100, (used / Math.max(1, total)) * 100);
   const level = pct >= 85 ? "bad" : pct >= 60 ? "warn" : "ok";
   const body = (
     <>
+      {temp && (temp.gpu_c ?? temp.cpu_c) != null && <span className={"mono cm-temp" + (temp.hot ? " hot" : "")} title={t("heat.title")} data-testid="temp-chip">{temp.gpu_c != null ? `GPU ${temp.gpu_c}°` : `CPU ${temp.cpu_c}°`}</span>}
       {last && last.tps > 0 && <span className="mono cm-speed">{last.tps.toFixed(1)} tok/s</span>}
       <span className="cm-ring" style={{ ["--p" as string]: `${pct}%` }} aria-hidden />
       <span className="mono">{exact ? "" : "~"}{kfmt(used)} / {ctxK(total)}</span>

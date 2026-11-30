@@ -52,6 +52,25 @@ pub struct AppState {
     pub browser_show: AtomicBool,
     /// The helper model (sub-agent): a small second engine, started on first use when memory allows.
     pub helper: Mutex<Option<Engine>>,
+    /// Temperature guard: pause (ms) per received token, the guard\'s settings and the last reading.
+    pub throttle: Arc<std::sync::atomic::AtomicU32>,
+    pub thermal_on: AtomicBool,
+    pub gpu_limit: std::sync::atomic::AtomicU32,
+    pub cpu_limit: std::sync::atomic::AtomicU32,
+    pub thermal: Mutex<ThermalStatus>,
+}
+
+#[derive(Serialize, Clone, Default)]
+pub struct ThermalStatus {
+    pub gpu_c: Option<u32>,
+    pub cpu_c: Option<u32>,
+    /// What is over its limit right now ("gpu" / "cpu"), if anything.
+    pub hot: Option<snugbolt_runtime::thermal::Hot>,
+    /// The pause per token the guard applies (0 = full speed).
+    pub delay_ms: u32,
+    pub gpu_limit: u32,
+    pub cpu_limit: u32,
+    pub guard: bool,
 }
 
 impl AppState {
@@ -61,6 +80,7 @@ impl AppState {
             loading: AtomicBool::new(false), busy: AtomicBool::new(false), installing: AtomicBool::new(false), cancel: Arc::new(AtomicBool::new(false)), install_cancel: AtomicBool::new(false), load_cancel: AtomicBool::new(false),
             approvals: Mutex::new(HashMap::new()), downloads: Mutex::new(HashMap::new()), search_cache: Mutex::new(QueryCache::default()), term_busy: AtomicBool::new(false), term_cancel: AtomicBool::new(false), term_cwd: Mutex::new(HashMap::new()),
             secrets: Arc::new(Keychain), mcp: Mutex::new(HashMap::new()), mcp_errors: Mutex::new(HashMap::new()), web: Mutex::new(None), close_to_tray: AtomicBool::new(false), browser: Mutex::new(None), browser_show: AtomicBool::new(false), helper: Mutex::new(None),
+            throttle: Arc::new(std::sync::atomic::AtomicU32::new(0)), thermal_on: AtomicBool::new(true), gpu_limit: std::sync::atomic::AtomicU32::new(snugbolt_runtime::thermal::DEFAULT_GPU_LIMIT), cpu_limit: std::sync::atomic::AtomicU32::new(snugbolt_runtime::thermal::DEFAULT_CPU_LIMIT), thermal: Mutex::new(ThermalStatus::default()),
         }
     }
     pub fn providers(&self) -> Vec<Provider> {
@@ -148,6 +168,17 @@ impl AppState {
         let url = e.base_url();
         *g = Some(e);
         Ok(url)
+    }
+    /// One step of the temperature guard (called every few seconds while a model is loaded).
+    pub fn thermal_step(&self) {
+        use snugbolt_runtime::thermal;
+        let (gl, cl) = (self.gpu_limit.load(Ordering::Relaxed), self.cpu_limit.load(Ordering::Relaxed));
+        let guard = self.thermal_on.load(Ordering::Relaxed);
+        let t = thermal::read();
+        let cur = self.throttle.load(Ordering::Relaxed);
+        let (delay, hot) = if guard { thermal::control(cur, &t, gl, cl) } else { (0, None) };
+        self.throttle.store(delay, Ordering::Relaxed);
+        *self.thermal.lock().unwrap() = ThermalStatus { gpu_c: t.gpu_c, cpu_c: t.cpu_c, hot, delay_ms: delay, gpu_limit: gl, cpu_limit: cl, guard };
     }
     pub fn models_dir(&self) -> PathBuf { self.data_dir.join("models") }
     pub fn images_dir(&self) -> PathBuf { self.data_dir.join("images") }

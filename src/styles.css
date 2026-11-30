@@ -735,3 +735,5 @@ body.resizing { cursor: col-resize; user-select: none; }
 .sk.w40 { width: 40%; } .sk.w60 { width: 60%; } .sk.w70 { width: 70%; } .sk.w90 { width: 90%; }
 @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 [data-motion="reduced"] .sk, :root[data-reduce-motion] .sk { animation: none; }
+.cm-temp { opacity: .85; } .cm-temp.hot { color: var(--bad); font-weight: 700; animation: pulseHot 1.4s infinite; }
+@keyframes pulseHot { 50% { opacity: .55; } }

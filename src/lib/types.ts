@@ -97,3 +97,5 @@ export interface SystemUsage { ram_free_mb: number; ram_total_mb: number; vram_f
 
 export interface BrowserState { available: boolean; running: boolean; url: string; title: string }
 export interface PageInfo { url: string; title: string }
+
+export interface ThermalStatus { gpu_c: number | null; cpu_c: number | null; hot: "gpu" | "cpu" | null; delay_ms: number; gpu_limit: number; cpu_limit: number; guard: boolean }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Composer } from "../components/Composer";
 import { AiMsg, ErrorRow, NoticeRow, SourcesRow, ThinkBlock, UserMsg, Working } from "../components/Messages";
 import { ResourceNotice } from "../components/ResourceNotice";
-import { useSystemUsage } from "../lib/useUsage";
+import { useSystemUsage, useThermal } from "../lib/useUsage";
 import { setPref } from "../lib/modelPrefs";
 import { InstallInline } from "../components/EngineInstall";
 import { ModelPicker, prettyModel } from "../components/ModelPicker";
@@ -124,6 +124,7 @@ export function ChatScreen(p: Props) {
   const ctxExact = useMemo(() => { const last = [...items].reverse().find((i) => i.kind === "ai"); return last?.kind === "ai" && last.stats?.context && items[items.length - 1] === last ? last.stats.context : 0; }, [items]);
   const ctxUsed = useMemo(() => ctxExact || 300 + items.reduce((n, it) => n + (it.kind === "user" || it.kind === "ai" ? estimateTokens(it.text) : 0), 0), [items, ctxExact]);
   const usage = useSystemUsage(p.active && p.engine.running && !cloudSel);
+  const thermal = useThermal(p.active && p.engine.running && !cloudSel);
   const loadedModel = p.models.find((x) => x.id === p.engine.model);
   /** Restart the model with another context window size; the chat stays. */
   const setCtx = useCallback((n: number) => {
@@ -323,7 +324,7 @@ export function ChatScreen(p: Props) {
 
   const composer = (
     <>
-    {!cloudSel && <ResourceNotice usage={usage} model={loadedModel} ctx={p.engine.ctx || effective(p.engine.model).ctx} isCode={isCode} onSetCtx={setCtx} onManage={p.onManage} />}
+    {!cloudSel && <ResourceNotice usage={usage} thermal={thermal} model={loadedModel} ctx={p.engine.ctx || effective(p.engine.model).ctx} isCode={isCode} onSetCtx={setCtx} onManage={p.onManage} />}
     <Composer
       value={input} onChange={setInput} onSend={() => void send()} onStop={() => void backend.cancelChat()} busy={busy}
       placeholder={isCode ? t("chat.placeholderCode") : t("chat.placeholder")}
@@ -340,7 +341,7 @@ export function ChatScreen(p: Props) {
       sendDisabled={p.loadingId !== null}
       focusTick={focusTick}
       onSlash={slash} slashCode={isCode}
-      ctx={ctxWindow > 0 ? { used: ctxUsed, total: ctxWindow, exact: ctxExact > 0, last: lastStats, modelBytes: cloudSel ? undefined : loadedModel?.size_bytes, freeMb: usage?.ram_free_mb, onSet: cloudSel || !loadedModel ? undefined : setCtx } : undefined}
+      ctx={ctxWindow > 0 ? { used: ctxUsed, total: ctxWindow, exact: ctxExact > 0, last: lastStats, modelBytes: cloudSel ? undefined : loadedModel?.size_bytes, temp: cloudSel ? undefined : thermal ?? undefined, freeMb: usage?.ram_free_mb, onSet: cloudSel || !loadedModel ? undefined : setCtx } : undefined}
       fileSearch={isCode && p.workspaces.length ? (q) => backend.workspaceFiles(q) : undefined}
     />
     </>

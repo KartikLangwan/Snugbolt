@@ -9,6 +9,7 @@ import { EngineCard } from "../components/EngineInstall";
 import { ModelList } from "../components/ModelList";
 import { Recommended } from "../components/Recommended";
 import { refresh as refreshStore, useEngineStore } from "../lib/engineStore";
+import { useThermal } from "../lib/useUsage";
 import { Icon, type IconName } from "../lib/icons";
 import { LANGUAGES, type Key, type Lang } from "../i18n";
 import { DEFAULTS, setSetting, useSettings, type Settings, type Theme } from "../lib/settings";
@@ -173,6 +174,30 @@ function BrowserSettings() {
       {toggle("browserWindow", "set.browser.window", "set.browser.window.help")}
       <div className="setting"><div><div className="label">{t("set.browser.clear")}</div><div className="help">{t("set.browser.clear.help")}</div></div>
         <button className="btn" onClick={() => void confirmDialog(t("set.browser.clear.confirm"), t("set.browser.clear")).then(async (yes) => { if (yes) { try { await backend.browserClearData(); toast.ok(t("set.browser.cleared")); } catch (e) { toast.error(String(e)); } } })}><Icon name="trash" size={14} />{t("set.browser.clear")}</button></div>
+    </>
+  );
+}
+
+/** Temperature guard: live readings, on/off and the limits. */
+function HeatSettings() {
+  const t = useT();
+  const s = useSettings();
+  const { engine } = useEngineStore();
+  const th = useThermal(engine.running);
+  const temp = (c: number | null | undefined) => (c == null ? t("set.heat.none") : `${c}°C`);
+  const limit = (key: "gpuLimit" | "cpuLimit", label: Key, min: number, max: number) => (
+    <div className="setting"><span className="label">{t(label)}</span>
+      <input type="number" min={min} max={max} aria-label={t(label)} value={Number(s[key])} onChange={(e) => { const n = Number(e.target.value); if (e.target.value !== "" && !Number.isNaN(n)) setSetting(key, Math.min(max, Math.max(min, n))); }} /></div>
+  );
+  return (
+    <>
+      <h3 className="sub-h">{t("set.heat.guard")}</h3>
+      <div className="setting"><div><div className="label">{t("set.heat.guard")}</div><div className="help">{t("set.heat.guard.help")}</div></div>
+        <button role="switch" aria-checked={!!s.thermalGuard} aria-label={t("set.heat.guard")} className={"toggle" + (s.thermalGuard ? " on" : "")} onClick={() => setSetting("thermalGuard", !s.thermalGuard)} data-testid="sw-thermalGuard" /></div>
+      {limit("gpuLimit", "set.heat.gpu", 60, 95)}
+      {limit("cpuLimit", "set.heat.cpu", 60, 100)}
+      <div className="setting" data-testid="heat-now"><span className="label">{t("set.heat.now")}</span>
+        <span className={th?.hot ? "pill bad" : "muted"}>{engine.running && th ? `GPU ${temp(th.gpu_c)} · CPU ${temp(th.cpu_c)}${th.hot ? ` · ${th.delay_ms} ms` : ""}` : t("set.heat.idle")}</span></div>
     </>
   );
 }
@@ -466,6 +491,7 @@ export function SettingsScreen({ info, hw, initialSection, onBack, onCleared, on
                   <div className="setting"><span className="label">{t("set.hw.cpu")}</span><span>{hw ? `${hw.cpu_name || "CPU"} · ${t("set.hw.threads", { n: hw.cpu_threads })}` : "…"}</span></div>
                   <div className="setting"><span className="label">{t("set.hw.ram")}</span><span>{hw ? `${(hw.ram_mb / 1024).toFixed(1)} GB` : "…"}</span></div>
                   <div className="setting"><span className="label">{t("set.hw.gpu")}</span><span>{hw ? (hw.gpu_name ? `${hw.gpu_name} · ${(hw.vram_mb / 1024).toFixed(1)} GB` : t("set.hw.none")) : "…"}</span></div>
+                  <HeatSettings />
                 </>
               )}
               {section.special === "shortcuts" && (

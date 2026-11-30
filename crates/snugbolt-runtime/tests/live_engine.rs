@@ -195,3 +195,34 @@ fn real_model_tool_report() {
     let tps = out.as_ref().ok().map(|o| if o.gen_ms > 0 { o.tokens as f32 * 1000.0 / o.gen_ms as f32 } else { 0.0 }).unwrap_or(0.0);
     eprintln!("REPORT quick={correct}/{} valid={valid} calls={calls} avg_ms={} | code_task_ok={file_ok} tools={used:?} secs={:.0} gen_tps={tps:.1}", QUICK.len(), ms_sum / QUICK.len() as u64, t1.elapsed().as_secs_f32());
 }
+
+/// The temperature guard's pause really slows a running model down (tokens per second drops) and lifting it restores speed.
+#[test]
+fn real_throttle_slows_the_model_and_lifting_it_restores_speed() {
+    use snugbolt_core::agent::Llm;
+    let Some((bin, model)) = env() else { return };
+    let logs = tempfile::tempdir().unwrap();
+    let eng = Engine::start(&bin, &model, &EngineOpts { ctx: 4096, ..Default::default() }, logs.path(), 300).expect("engine starts");
+    let throttle = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let mut client = ChatClient::local(eng.base_url(), Arc::new(AtomicBool::new(false)));
+    client.temperature = 0.0; client.thinking = Some(false); client.max_tokens = Some(40);
+    client.throttle = Some(throttle.clone());
+    let msgs = [ChatMsg::new("user", "Count from 1 to 40 separated by spaces.")];
+    let mut tps = |label: &str| {
+        let t0 = Instant::now();
+        let r = client.complete(&msgs, None, &mut |_| {}).expect("answers");
+        let secs = t0.elapsed().as_secs_f32();
+        let rate = r.tokens as f32 / secs;
+        eprintln!("{label}: {} tokens in {secs:.1}s = {rate:.1} tok/s", r.tokens);
+        rate
+    };
+    let _warm = tps("warm-up");
+    let full = tps("full speed");
+    throttle.store(120, std::sync::atomic::Ordering::Relaxed);
+    let slow = tps("guard on (120 ms per token)");
+    throttle.store(0, std::sync::atomic::Ordering::Relaxed);
+    let back = tps("guard off again");
+    assert!(slow < 9.0, "slowed to under 9 tok/s (was {slow})");
+    assert!(slow < full * 0.8 || full < 11.0, "slower than before: {slow} vs {full}");
+    assert!(back > slow, "speed is restored: {back} vs {slow}");
+}

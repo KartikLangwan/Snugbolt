@@ -12,7 +12,7 @@ import type { Attachment } from "./attachments";
 import type { CloudProvider, ProviderInfo } from "./cloud";
 import type { McpConfig, McpServerInfo } from "./mcp";
 import type {
-  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, SelfTestEvent, StreamEvent, SystemUsage, BrowserState, PageInfo, TermEvent,
+  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, SelfTestEvent, StreamEvent, SystemUsage, ThermalStatus, BrowserState, PageInfo, TermEvent,
 } from "./types";
 
 export interface Chat { id: number; title: string; mode: string; updated_at: number; pinned?: boolean }
@@ -190,6 +190,8 @@ export const backend = {
   setCloseToTray: (on: boolean): Promise<void> => (inTauri ? invoke("set_close_to_tray", { on }) : Promise.resolve()),
   setTrayStatus: (text: string): Promise<void> => (inTauri ? invoke("set_tray_status", { text }) : Promise.resolve()),
   quitApp: (): Promise<void> => (inTauri ? invoke("quit_app") : Promise.resolve()),
+  thermalStatus: (): Promise<ThermalStatus> => (live ? invoke("thermal_status") : Promise.resolve(mockThermal())),
+  setThermal: (on: boolean, gpuLimit: number, cpuLimit: number): Promise<void> => (live ? invoke("set_thermal", { on, gpuLimit, cpuLimit }) : Promise.resolve()),
   browserState: (): Promise<BrowserState> => (live ? invoke("browser_state") : mock.browserState()),
   browserShot: (): Promise<string | null> => (live ? invoke("browser_shot") : mock.browserShot()),
   browserGo: (url: string, showWindow?: boolean): Promise<PageInfo> => (live ? invoke("browser_go", { url, showWindow: showWindow ?? null }) : mock.browserGo(url)),
@@ -273,6 +275,12 @@ export const backend = {
     return typeof r === "string" ? r : null;
   },
 };
+
+/** Browser preview only: a fake reading; the browser tests set `window.__gpuTemp` to see the warning. */
+function mockThermal(): ThermalStatus {
+  const t = (window as unknown as { __gpuTemp?: number }).__gpuTemp ?? 62;
+  return { gpu_c: t, cpu_c: 58, hot: t > 80 ? "gpu" : null, delay_ms: t > 80 ? 60 : 0, gpu_limit: 80, cpu_limit: 88, guard: true };
+}
 
 /** Mirror of snugbolt_core::fit::estimate_fit for browser preview only. Parity is unit-tested. */
 export function estimateFitMirror(model: number, vram: number, ram: number): Fit {

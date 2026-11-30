@@ -17,6 +17,7 @@ pub mod llm;
 pub mod netlog;
 pub mod process;
 pub mod sandbox;
+pub mod thermal;
 pub mod update;
 pub mod web;
 

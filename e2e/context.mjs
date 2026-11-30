@@ -22,6 +22,15 @@ await p.click("[data-testid=ctx-apply]");
 await p.waitForFunction(() => document.querySelector("[data-testid=ctx-meter]")?.textContent?.includes("32k"), null, { timeout: 10000 });
 await p.waitForSelector(".model-chip .dot.on");
 ok(true, "choosing 32k restarts the model with the bigger window");
+// heat: the guard names the part and says the model was slowed down on purpose
+ok((await p.locator("[data-testid=temp-chip]").count()) === 1, "the meter shows the temperature");
+await p.evaluate(() => { window.__gpuTemp = 86; });
+await p.waitForSelector("[data-testid=hot-note]", { timeout: 15000 });
+const heat = await p.locator("[data-testid=hot-note]").innerText();
+ok(heat.includes("86") && heat.includes("graphics card") && heat.includes("slowed down"), "above the limit a note says which part is hot and that the model was slowed down");
+await p.evaluate(() => { window.__gpuTemp = 62; });
+await p.waitForFunction(() => !document.querySelector("[data-testid=hot-note]"), null, { timeout: 15000 });
+ok(true, "the note goes away when it has cooled");
 // the same number shows in Settings
 await p.keyboard.press("Control+4"); await p.waitForSelector(".settings-overlay"); await p.click(".nav-item:has-text('AI & Models')");
 ok((await p.locator(".setting:has-text('Context length') .cs-value").innerText()) === "32k", "a size chosen in the chat is the one Settings shows");
