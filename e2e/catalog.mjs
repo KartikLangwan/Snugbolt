@@ -8,7 +8,7 @@ const b = await chromium.launch();
 const p = await b.newPage({ viewport: { width: 1360, height: 1500 } });
 const errors = [];
 p.on("pageerror", (e) => errors.push(String(e))); p.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
-await p.goto(URL + "/?fresh=1"); await p.waitForSelector(".rec-card");
+await p.goto(URL + "/?fresh=1"); await p.waitForSelector("[data-testid=rec-top]");
 ok((await p.locator("[data-testid=rec-top] .rec-card").count()) === 3, "only three top models are shown at first");
 ok((await p.locator("[data-testid=rec-best]").count()) === 1 && (await p.locator("[data-testid=rec-best]").innerText()).includes("Qwen3.5 4B"), "one of them is the best for this PC");
 ok((await p.locator("[data-testid=rec-all]").count()) === 0, "the full catalog is hidden until More options is pressed");
