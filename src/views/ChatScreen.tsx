@@ -182,12 +182,15 @@ export function ChatScreen(p: Props) {
   }, [addPaths]);
 
   // Drag documents onto the window (desktop app only).
+  const [dropping, setDropping] = useState(false);
   useEffect(() => {
     if (!inTauri || !p.active) return;
     let un: (() => void) | undefined;
     let dead = false;
     void import("@tauri-apps/api/webview").then(({ getCurrentWebview }) => getCurrentWebview().onDragDropEvent((e) => {
-      if (e.payload.type === "drop") void addPaths(e.payload.paths);
+      const k = e.payload.type;
+      setDropping(k === "enter" || k === "over");
+      if (k === "drop") void addPaths(e.payload.paths);
     })).then((f) => { if (dead) f(); else un = f; }).catch(() => {});
     return () => { dead = true; un?.(); };
   }, [addPaths, p.active]);
@@ -375,6 +378,7 @@ export function ChatScreen(p: Props) {
 
   return (
     <div className="chat-layout">
+      {dropping && <div className="drop-overlay" aria-hidden><div><Icon name="paperclip" size={28} /><b>{t("attach.drop")}</b><span className="muted">{t("attach.dropHelp")}</span></div></div>}
       {cloudAsk && <CloudWarning provider={cloudAsk.provider} model={cloudAsk.model} onResult={cloudAsk.resolve} />}
       <div className="chat-main">
         {(() => {

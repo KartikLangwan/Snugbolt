@@ -1,6 +1,6 @@
 [package]
 name = "snugbolt-core"
-version = "1.4.1"
+version = "1.4.2"
 edition = "2021"
 description = "Snugbolt core: prompt, tool validation, storage, model fit. No UI, no network, no Tauri."
 publish = false

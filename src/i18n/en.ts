@@ -52,6 +52,8 @@ export const en = {
   "picker.noModel": "Choose a model",
   "picker.loading": "Loading model...",
   "chat.queued": "Will send when the model is ready",
+  "attach.drop": "Drop files or pictures here",
+  "attach.dropHelp": "Documents are read as text; pictures go to a model that can see.",
   "picker.loaded": "Loaded in {ms} ms",
   "picker.manage": "Manage models",
   "picker.unload": "Unload model",

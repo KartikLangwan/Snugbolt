@@ -754,3 +754,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 /* Notices sit at the top so they never cover the message box, the send button or the model menu. */
 .toasts { top: 56px; bottom: auto; }
 .crash-bar { top: 64px; bottom: auto; }
+.chat-layout { position: relative; }
+.drop-overlay { position: absolute; inset: 8px; z-index: 40; display: grid; place-items: center; border: 2px dashed var(--accent); border-radius: 16px; background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(2px); pointer-events: none; animation: pop .15s ease; }
+.drop-overlay > div { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; color: var(--text); }
+.drop-overlay svg { color: var(--accent); }

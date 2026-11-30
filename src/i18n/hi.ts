@@ -54,6 +54,8 @@ export const hi: Record<Key, string> = {
   "picker.noModel": "मॉडल चुनें",
   "picker.loading": "मॉडल लोड हो रहा है...",
   "chat.queued": "मॉडल तैयार होते ही भेजा जाएगा",
+  "attach.drop": "फ़ाइलें या तस्वीरें यहाँ छोड़ें",
+  "attach.dropHelp": "दस्तावेज़ टेक्स्ट की तरह पढ़े जाते हैं; तस्वीरें देखने वाले मॉडल को जाती हैं।",
   "picker.loaded": "{ms} ms में लोड हुआ",
   "picker.manage": "मॉडल मैनेज करें",
   "picker.unload": "मॉडल हटाएँ",

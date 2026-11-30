@@ -58,7 +58,13 @@ jobs:
             - `Snugbolt_*_x64-setup.exe`: installer
             - `Snugbolt-portable.zip`: no install, all data stays next to the app
 
-            **New in 1.4.1:**
+            **New in 1.4.2:**
+            - A message sent while a model is still loading waits and goes out by itself once the model is ready (it used to be ignored).
+            - Notices appear at the top of the window, so they never cover the message box or the model menu.
+            - Dragging files or pictures onto the chat shows where they will land.
+            - Checked like a user in the real desktop app with real models: model switching, pictures with a vision model, documents, a real code fix by a 4B model with tests and Undo all, terminal, engine crash recovery, Restore to here, helper model and a clean quit.
+
+            **In 1.4.1:**
             - **AI browser** (Settings > Connections, off by default): a Browser panel beside the chat. The AI opens pages, reads, clicks, types and looks at screenshots (vision models). It uses your Edge or Chrome with an empty profile; pages on your PC or home network are never opened by the AI; clicking and typing are asked first.
             - **Models re-checked for tool calling** on a real engine (docs/MODELS.md): models that failed (LFM2.5, SmolLM3, Granite 4.2 3B, Jan-v1) were removed; added Granite 4.0 H-Tiny (fast hybrid MoE), Ministral 3, Nemotron 3 Nano, Qwen3 4B/30B-A3B and matching uncensored builds. The top three for your PC come first; **More options** shows categories (Fast MoE, Everyday, Best quality, Vision, Coding, Uncensored). Empty slots show where to find or import models instead of blank space.
             - **Temperature guard**: reads the graphics card and the processor's own sensor (never the motherboard); above your limit the model is slowed down automatically with a clear note, and speeds up again when cool. Each part can be switched off.
@@ -67,7 +73,7 @@ jobs:
             - **Agent**: empty, looping or unfinished answers are re-prompted automatically; tests are run after edits; Plan mode has an Approve button; a calmer temperature in Code mode; a slightly longer start-up prompt with clearer tool rules; optional helper model (a small second model for lookups).
             - **Recovery**: if the engine crashes or runs out of memory the app says so and starts the model again (once by itself during an answer); Code mode has **Restore to here** on a message and a `project_map` tool so the agent sees the project; Quit stops every engine and the AI browser.
             - **Terminal** is one screen with an inline prompt; the close button minimises to the taskbar (tray option in Settings), the tray shows the engine status; Ctrl+Q quits.
-            - Settings regrouped; download details everywhere (percent, size, speed, time left); engine install and Settings > AI & Models rebuilt earlier in 1.4.1.
+            - Settings regrouped; download details everywhere (percent, size, speed, time left); engine install and Settings > AI & Models rebuilt.
 
             **In 1.4**
             - New owl look, calmer low-glare light and dark themes, Settings in their own window
