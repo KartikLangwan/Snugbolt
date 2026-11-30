@@ -159,7 +159,7 @@ await step("helper", async () => {
   await (await $("//div[contains(@class,'modeswitch')]//button[contains(.,'Code')]")).click(); await waitFor(".chat-layout");
   await pickModel("4B"); await newChat();
   await (await $(".cr-left .icon-btn")).click(); await (await $("[data-testid=menu-helper]")).click(); await b.keys("Escape");
-  await send("Use the helper tool to find out what the function in src/math.js does, then tell me in one sentence.");
+  await send("Call helper(task) with the task: tell me what the function in src/math.js does. Then answer in one sentence.");
   await idle(900000);
   const used = (await b.$$("//div[contains(@class,'toolcard')][contains(.,'Ask the helper model')]")).length;
   ok(used > 0, "the main model asked the helper model (" + used + " helper calls)");
