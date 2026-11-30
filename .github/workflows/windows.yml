@@ -59,15 +59,14 @@ jobs:
             - `Snugbolt-portable.zip`: no install, all data stays next to the app
 
             **New in 1.4.1:**
-            - Engine install fixed: one install with live progress that stays visible on every screen, a stalled download now fails fast and resumes, and the app updates at once when it finishes (no restart). "Install engine" really installs the engine; it no longer opens the model catalog.
-            - Settings > AI & Models is now the one place for everything: engine (install, reinstall, uninstall), all your models (downloaded and imported) with load, delete / remove, show in folder and per-model settings, downloads in progress, and recommended models that say "Installed" when they are already on your PC.
-            - Model catalog reorganised: "Best for your PC" on top, then Standard and Uncensored models, each in three tiers (Lightest, Balanced, Best), with tool-calling, vision, MoE and efficient-architecture icons; new models: Granite 4.2 and Nemotron 3 Nano.
-            - The agent no longer stalls or gives up half way: an empty, looping or "I will do it" reply, a task list left unfinished, or an engine that stops answering is re-prompted automatically (up to 3 times, set in Settings > Chat), with a "Retrying (1/3)" line; a silent engine is detected after 60 s.
-            - Context window: pick the size in Settings or click the meter in the chat (4k to 128k, with the memory each needs); the model restarts with it and the chat stays. A low-memory warning names the cause (context or model) with a one-click fix, and a model that failed the tool check is flagged in Code mode.
-            - Changes panel and edit cards: Open, Show in Explorer and Copy path for each changed file; a missing file explains why and offers Open in Explorer and Retry.
-            - Recommended models never ask you to download a model or the engine again once they are there; a stopped model download continues where it stopped.
-            - A missing llama-server.exe (for example removed by an antivirus) is explained instead of silently showing "not installed".
-            - Engine builds now come from llama.cpp's nightly pre-releases (with a fallback when the GitHub API is limited); Snugbolt lives in the system tray; a clearer first-run screen; Settings rebuilt with one AI & Models page.
+            - **AI browser** (Settings > Connections, off by default): a Browser panel beside the chat. The AI opens pages, reads, clicks, types and looks at screenshots (vision models). It uses your Edge or Chrome with an empty profile; pages on your PC or home network are never opened by the AI; clicking and typing are asked first.
+            - **Models re-checked for tool calling** on a real engine (docs/MODELS.md): models that failed (LFM2.5, SmolLM3, Granite 4.2 3B, Jan-v1) were removed; added Granite 4.0 H-Tiny (fast hybrid MoE), Ministral 3, Nemotron 3 Nano, Qwen3 4B/30B-A3B and matching uncensored builds. The top three for your PC come first; **More options** shows categories (Fast MoE, Everyday, Best quality, Vision, Coding, Uncensored). Empty slots show where to find or import models instead of blank space.
+            - **Temperature guard**: reads the graphics card and the processor's own sensor (never the motherboard); above your limit the model is slowed down automatically with a clear note, and speeds up again when cool. Each part can be switched off.
+            - **Pictures in chat fixed** for the desktop app; **Cancel** in delete questions really cancels (in-app dialog); a context size picked in the chat is the one Settings shows.
+            - **Context window**: a slider in the chat and in Settings (4k to 128k, with the memory each size needs); 10k to 20k by default, chosen for your PC; optional compressed cache to fit more.
+            - **Agent**: empty, looping or unfinished answers are re-prompted automatically; tests are run after edits; Plan mode has an Approve button; a calmer temperature in Code mode; a slightly longer start-up prompt with clearer tool rules; optional helper model (a small second model for lookups).
+            - **Terminal** is one screen with an inline prompt; the close button minimises to the taskbar (tray option in Settings), the tray shows the engine status; Ctrl+Q quits.
+            - Settings regrouped; download details everywhere (percent, size, speed, time left); engine install and Settings > AI & Models rebuilt earlier in 1.4.1.
 
             **In 1.4**
             - New owl look, calmer low-glare light and dark themes, Settings in their own window
