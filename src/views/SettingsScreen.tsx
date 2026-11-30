@@ -3,7 +3,8 @@ import { useEffect } from "react";
 import { backend, inWeb, type AppInfo, type NetEvent, type StorageItem, type WebStatus } from "../lib/backend";
 import { openExternal } from "../lib/external";
 import { fmtBytes, prettyModel } from "../components/ModelPicker";
-import { CTX_OPTIONS, kvBytes } from "../lib/resources";
+import { kvBytes } from "../lib/resources";
+import { ContextSlider } from "../components/ContextSlider";
 import { EngineCard } from "../components/EngineInstall";
 import { ModelList } from "../components/ModelList";
 import { Recommended } from "../components/Recommended";
@@ -36,6 +37,7 @@ const SECTIONS: Section[] = [
     { kind: "toggle", setting: "autoload", label: "set.autoload" },
     { kind: "toggle", setting: "updateCheck", label: "set.updateCheck", help: "set.updateCheck.help" },
     { kind: "toggle", setting: "startup", label: "set.startup", help: "set.startup.help" },
+    { kind: "toggle", setting: "closeToTray", label: "set.closeToTray", help: "set.closeToTray.help" },
   ] },
   { id: "appearance", title: "settings.appearance", group: "sg.basics", special: "accent", fields: [
     { kind: "select", setting: "theme", label: "set.theme", options: [{ value: "system", label: "set.theme.system", tr: true }, { value: "light", label: "set.theme.light", tr: true }, { value: "dark", label: "set.theme.dark", tr: true }] },
@@ -137,20 +139,17 @@ function MemoryEditor() {
 
 interface ModelHandlers { loadingId: string | null; onLoad: (m: LocalModel) => void; onUnload: () => Promise<void> | void; onLoadByName: (fileName: string) => Promise<void>; onModels: () => void }
 
-/** Context window size with the memory it costs, for the model that is loaded (or the first one). */
+/** Context window size: the same slider as in the chat. It is the general setting, so a size chosen in the chat shows here. */
 function ContextSetting() {
   const t = useT();
   const s = useSettings();
   const { engine, models } = useEngineStore();
   const m = models.find((x) => x.id === engine.model) ?? models[0];
   const val = Number(s.context) || 8192;
-  const opts = (CTX_OPTIONS as readonly number[]).includes(val) ? [...CTX_OPTIONS] : [...CTX_OPTIONS, val].sort((a, b) => a - b);
   return (
-    <div className="setting">
+    <div className="setting col">
       <div><div className="label">{t("set.context")}</div><div className="help">{t("set.context.help")} {m ? t("set.context.est", { gb: (kvBytes(m.size_bytes, val) / 1024 ** 3).toFixed(1), model: prettyModel(m.id) }) : ""}</div></div>
-      <select value={val} onChange={(e) => setSetting("context", Number(e.target.value))} aria-label={t("set.context")}>
-        {opts.map((n) => <option key={n} value={n}>{Math.round(n / 1024)}k ({n.toLocaleString()})</option>)}
-      </select>
+      <ContextSlider value={val} onChange={(n) => { setSetting("context", n); setSetting("contextSet", true); }} modelBytes={m?.size_bytes} />
     </div>
   );
 }

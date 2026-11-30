@@ -45,6 +45,8 @@ pub struct AppState {
     pub mcp: Mutex<HashMap<String, Arc<Mutex<McpClient>>>>,
     pub mcp_errors: Mutex<HashMap<String, String>>,
     pub web: Mutex<Option<crate::web::WebServer>>,
+    /// The window's close button hides the app to the tray (true) or minimises it to the taskbar (false, the default).
+    pub close_to_tray: AtomicBool,
 }
 
 impl AppState {
@@ -53,7 +55,7 @@ impl AppState {
             store: Mutex::new(store), data_dir, portable, hardware: Mutex::new(None), engine: Mutex::new(None), opts: Mutex::new(EngineOpts::default()),
             loading: AtomicBool::new(false), busy: AtomicBool::new(false), installing: AtomicBool::new(false), cancel: Arc::new(AtomicBool::new(false)), install_cancel: AtomicBool::new(false), load_cancel: AtomicBool::new(false),
             approvals: Mutex::new(HashMap::new()), downloads: Mutex::new(HashMap::new()), search_cache: Mutex::new(QueryCache::default()), term_busy: AtomicBool::new(false), term_cancel: AtomicBool::new(false), term_cwd: Mutex::new(HashMap::new()),
-            secrets: Arc::new(Keychain), mcp: Mutex::new(HashMap::new()), mcp_errors: Mutex::new(HashMap::new()), web: Mutex::new(None),
+            secrets: Arc::new(Keychain), mcp: Mutex::new(HashMap::new()), mcp_errors: Mutex::new(HashMap::new()), web: Mutex::new(None), close_to_tray: AtomicBool::new(false),
         }
     }
     pub fn providers(&self) -> Vec<Provider> {

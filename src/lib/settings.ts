@@ -36,6 +36,9 @@ export interface Settings {
   cmdTimeout: number;
   maxSteps: number;
   maxRetries: number;
+  closeToTray: boolean;
+  /** The start-up context size was chosen for this PC once; after that it is the user's. */
+  contextSet: boolean;
   projectInstructions: boolean;
   interpreter: boolean;
   thinking: string;
@@ -91,6 +94,8 @@ export const DEFAULTS: Settings = {
   cmdTimeout: 120,
   maxSteps: 20,
   maxRetries: 3,
+  closeToTray: false,
+  contextSet: false,
   projectInstructions: true,
   interpreter: true,
   thinking: "auto",

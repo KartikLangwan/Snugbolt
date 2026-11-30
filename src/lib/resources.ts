@@ -1,6 +1,6 @@
 // Is there enough memory for the model and its context window? Rough numbers, shown with "about".
 
-export const CTX_OPTIONS = [4096, 8192, 16384, 32768, 65536, 131072] as const;
+export const CTX_OPTIONS = [4096, 8192, 12288, 16384, 20480, 32768, 65536, 131072] as const;
 const GB = 1024 ** 3;
 
 /** Memory the context window (KV cache) needs: about 50 KB per token for every GB of model file. An estimate, not a measurement. */
@@ -28,4 +28,13 @@ export function assess(freeMb: number, totalMb: number, modelBytes: number, ctx:
   let fixCtx: number | undefined;
   if (cause === "context") for (const c of [...CTX_OPTIONS].reverse()) if (c < ctx && freeMb + (kv - kvBytes(modelBytes, c)) / 1024 ** 2 >= 1536) { fixCtx = c; break; }
   return { level: "low", cause, fixCtx, freeMb, kvGb: kv / GB };
+}
+
+/** The context window a PC starts with: 12k on 8 GB, 16k on 16 GB (20k with a 6 GB+ graphics card), up to 20k on big machines.
+ *  The agent needs room for its instructions, the tool list and tool results, so small windows are not the default. */
+export function suggestContext(ramMb: number, vramMb: number): number {
+  if (ramMb <= 6 * 1024) return 8192;
+  if (ramMb <= 10 * 1024) return 12288;
+  if (ramMb <= 20 * 1024) return vramMb >= 6 * 1024 ? 20480 : 16384;
+  return 20480;
 }

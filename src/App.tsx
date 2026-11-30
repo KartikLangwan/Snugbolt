@@ -6,6 +6,7 @@ import { Resizer } from "./components/Resizer";
 import { UpdateDialog } from "./components/UpdateDialog";
 import { prettyModel } from "./components/ModelPicker";
 import { effective } from "./lib/modelPrefs";
+import { suggestContext } from "./lib/resources";
 import { runQuickTest, scoreFor } from "./lib/toolTest";
 import { Toasts } from "./components/Toasts";
 import { ConfirmHost } from "./components/ConfirmHost";
@@ -68,6 +69,9 @@ export default function App() {
     void refreshChats();
     void refreshEngine();
   }, [refreshChats, refreshEngine]);
+
+  // First start (or first start of this version): pick the context window for this PC, once. After that it is the user's.
+  useEffect(() => { if (hw && !getSettings().contextSet) { setSetting("context", suggestContext(hw.ram_mb, hw.vram_mb)); setSetting("contextSet", true); } }, [hw]);
 
   // Theme + language on <html>. "System" follows Windows live when the user switches light/dark.
   useEffect(() => {
@@ -133,6 +137,14 @@ export default function App() {
   }, [settings.updateCheck]);
   // Start with Windows: keep the system entry in line with the setting (and with where the app is installed).
   useEffect(() => { if (inTauri) void backend.autostartSet(!!settings.startup).catch(() => {}); }, [settings.startup]);
+  // Window close button: minimise to the taskbar (default) or hide to the tray.
+  useEffect(() => { void backend.setCloseToTray(!!settings.closeToTray).catch(() => {}); }, [settings.closeToTray]);
+  // The tray icon's hover text: what the engine is doing.
+  useEffect(() => {
+    const model = engine.model ? prettyModel(engine.model) : "";
+    const text = loadingId ? t("tray.loading") : busy.chat !== null || busy.code !== null ? t("tray.answering", { model }) : engine.running ? t("tray.ready", { model }) : t("tray.idle");
+    void backend.setTrayStatus("Snugbolt · " + text).catch(() => {});
+  }, [engine.running, engine.model, loadingId, busy.chat, busy.code, t]);
   const [updateDialog, setUpdateDialog] = useState(true);
 
   // First run: nothing is set up yet, so open the welcome screen once.
@@ -179,6 +191,7 @@ export default function App() {
       else if (k === "4") { e.preventDefault(); openSettings(); }
       else if (k === "n") { e.preventDefault(); newChat(); }
       else if (k === "b") { e.preventDefault(); setSetting("sidebarOpen", !getSettings().sidebarOpen); }
+      else if (k === "q") { e.preventDefault(); void backend.quitApp(); }
       else if (k === "k") { e.preventDefault(); setPaletteOpen((o) => !o); }
       else if (k === "/") { e.preventDefault(); setSettingsSection("shortcuts"); setScreen("settings"); }
     };
@@ -195,6 +208,7 @@ export default function App() {
       act("models", t("nav.models"), "cpu", () => setScreen("models"), "Ctrl+3"),
       act("settings", t("nav.settings"), "settings", () => openSettings(), "Ctrl+4"),
       act("diag", t("palette.diagnostics"), "alert", () => { setSettingsSection("diagnostics"); setScreen("settings"); }),
+      act("quit", t("palette.quit"), "x", () => void backend.quitApp(), "Ctrl+Q"),
       act("theme", t("palette.theme"), "eye", () => setSetting("theme", document.documentElement.dataset.theme === "dark" ? "light" : "dark")),
       act("sidebar", t("palette.sidebar"), "sidebar", () => setSetting("sidebarOpen", !getSettings().sidebarOpen), "Ctrl+B"),
       ...(["plan", "ask", "accept_edits", "full"] as const).map((pst) => act("posture-" + pst, t(`posture.${pst}` as const), "shield", () => setSetting("posture", pst), t("nav.code"))),

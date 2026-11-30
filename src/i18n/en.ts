@@ -616,6 +616,18 @@ export const en = {
   "plan.approveMsg": "The plan is approved. Carry it out now, step by step.",
   "models.openFolder": "Open models folder",
   "confirm.cancel": "Cancel",
+  "term.copy": "Copy all output",
+  "term.copied": "Terminal output copied",
+  "set.closeToTray": "Close button hides to the tray",
+  "set.closeToTray.help": "Off (default): the window minimises to the taskbar. On: it hides in the tray instead. Quit with Ctrl+Q or the tray menu.",
+  "tray.loading": "loading a model…",
+  "tray.answering": "answering ({model})",
+  "tray.ready": "ready ({model})",
+  "tray.idle": "no model loaded",
+  "palette.quit": "Quit Snugbolt",
+  "ctx.tokens": "tokens",
+  "ctx.needs": "About {gb} of memory for this window",
+  "ctx.apply": "Apply and restart the model",
 } as const;
 
 export type Key = keyof typeof en;

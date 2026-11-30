@@ -1072,6 +1072,23 @@ fn autostart_set(on: bool) -> Res<()> {
     Ok(())
 }
 
+/// Close button behaviour: minimise to the taskbar (default: Windows then shows its normal hover preview) or hide to the tray.
+#[tauri::command]
+fn set_close_to_tray(st: tauri::State<AppState>, on: bool) { st.close_to_tray.store(on, Ordering::Relaxed); }
+
+/// The text shown when the pointer rests on the tray icon (engine and model status), set by the page.
+#[tauri::command]
+fn set_tray_status(app: AppHandle, text: String) {
+    if let Some(tray) = app.tray_by_id("main") { let _ = tray.set_tooltip(Some(text.chars().take(120).collect::<String>())); }
+}
+
+/// Really quit: stops the engine, then exits (also reachable from the tray menu).
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    if let Some(st) = app.try_state::<AppState>() { if let Some(mut e) = st.engine.lock().unwrap().take() { e.stop(); } }
+    app.exit(0);
+}
+
 #[tauri::command]
 fn launched_at_login() -> bool { std::env::args().any(|a| a == "--autostart") }
 
@@ -1271,7 +1288,13 @@ fn main() {
         .on_window_event(|w, ev| {
             // The close button hides to the tray; Quit in the tray menu really exits.
             if let tauri::WindowEvent::CloseRequested { api, .. } = ev {
-                if w.label() == "main" { api.prevent_close(); let _ = w.hide(); return; }
+                if w.label() == "main" {
+                    api.prevent_close();
+                    // Default: minimise (the taskbar icon stays and Windows shows its hover preview). Optional: hide to the tray.
+                    let to_tray = w.try_state::<AppState>().map(|st| st.close_to_tray.load(Ordering::Relaxed)).unwrap_or(false);
+                    if to_tray { let _ = w.hide(); } else { let _ = w.minimize(); }
+                    return;
+                }
             }
             // Stop the engine process when the app closes, so no llama-server is left behind.
             if let tauri::WindowEvent::Destroyed = ev {
@@ -1285,7 +1308,7 @@ fn main() {
             hardware_info, system_status, open_path, open_models_folder, engine_status, engine_install, cancel_install, engine_uninstall, reveal_model,
             recommend_models, benchmark_model, self_test, list_models, import_model, delete_model, hf_search, hf_files, hf_token_status, hf_token_set, hf_token_clear, download_model, cancel_download, load_model, cancel_load, unload_model,
             list_workspaces, add_workspace, remove_workspace, workspace_dir,
-            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, cloud_list, cloud_save, cloud_set_key, cloud_clear_key, cloud_fetch_models, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, web_start, web_stop, web_status, storage_info, clear_cache, export_chats, import_chats, settings_read, settings_write, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update, update_install, autostart_set, launched_at_login
+            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, cloud_list, cloud_save, cloud_set_key, cloud_clear_key, cloud_fetch_models, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, web_start, web_stop, web_status, storage_info, clear_cache, export_chats, import_chats, settings_read, settings_write, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update, update_install, autostart_set, set_close_to_tray, set_tray_status, quit_app, launched_at_login
         ])
         .run(tauri::generate_context!())
         .expect("error while running Snugbolt");

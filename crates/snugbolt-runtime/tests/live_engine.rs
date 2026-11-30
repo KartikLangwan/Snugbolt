@@ -145,3 +145,51 @@ fn real_vision_model_sees_a_picture() {
     assert!(out.final_text.to_lowercase().contains("red"), "model should say red, said: {}", out.final_text);
     eng.stop();
 }
+
+/// Model check used to choose the catalog: the app's own quick tool check (6 cases), plus a real Code-mode task
+/// (find and read a file, then answer from it). Prints one `REPORT` line. Needs a real model.
+#[test]
+fn real_model_tool_report() {
+    use snugbolt_core::agent::Llm;
+    use snugbolt_core::selftest::{judge, CASES, QUICK};
+    use snugbolt_core::tools::{openai_tools_for, ToolFlags};
+    let Some((bin, model)) = env() else { return };
+    let logs = tempfile::tempdir().unwrap();
+    let ctx: u32 = std::env::var("SNUGBOLT_TEST_CTX").ok().and_then(|v| v.parse().ok()).unwrap_or(8192);
+    let eng = Engine::start(&bin, &model, &EngineOpts { ctx, ..Default::default() }, logs.path(), 600).expect("engine starts");
+    let flags = ToolFlags::default();
+    let tools = openai_tools_for(Mode::Chat, flags);
+    let sys = snugbolt_core::prompt::build_system_prompt_for("2026-11-30", Mode::Chat, flags);
+    let mut client = ChatClient::local(eng.base_url(), Arc::new(AtomicBool::new(false)));
+    client.temperature = 0.0; client.thinking = Some(false); client.max_tokens = Some(160);
+    let (mut correct, mut valid, mut calls, mut ms_sum) = (0, 0, 0, 0u64);
+    for &i in QUICK {
+        let case = &CASES[i];
+        let t0 = Instant::now();
+        let r = client.complete(&[ChatMsg::new("system", &sys), ChatMsg::new("user", case.prompt)], Some(&tools), &mut |_| {});
+        let ms = t0.elapsed().as_millis() as u64; ms_sum += ms;
+        if let Ok(reply) = r {
+            let text_calls = if reply.tool_calls.is_empty() { snugbolt_core::tools::parse_text_tool_calls(&reply.content).0 } else { vec![] };
+            let first = reply.tool_calls.first().map(|c| (c.name.as_str(), &c.args)).or_else(|| text_calls.first().map(|(n, a)| (n.as_str(), a)));
+            let res = judge(case, first, ms);
+            if res.ok { correct += 1; } if res.valid { valid += 1; } if first.is_some() { calls += 1; }
+            eprintln!("  case {:?}: ok={} got={:?} {}ms", case.prompt, res.ok, res.got, ms);
+        } else { eprintln!("  case {:?}: ERROR {:?}", case.prompt, r.err()); }
+    }
+    // Code mode: really find and read a file.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("docs")).unwrap();
+    std::fs::write(dir.path().join("docs/notes.txt"), "The secret code word is PINEAPPLE.\n").unwrap();
+    let ws = Workspace::new(vec![dir.path().to_path_buf()]);
+    let mut c2 = ChatClient::local(eng.base_url(), Arc::new(AtomicBool::new(false)));
+    c2.temperature = 0.2;
+    let mut host = H { tokens: String::new(), cards: vec![] };
+    let sys2 = snugbolt_core::prompt::build_system_prompt("2026-11-30", Mode::Code);
+    let mut msgs = vec![ChatMsg::new("system", &sys2), ChatMsg::new("user", "Find the file notes.txt in this project, read it and tell me the secret code word.")];
+    let t1 = Instant::now();
+    let out = run_agent(&mut c2, &mut host, &ws, Mode::Code, Posture::Ask, 12, &mut msgs);
+    let used: Vec<String> = host.cards.iter().map(|c| c.name.clone()).collect();
+    let file_ok = out.as_ref().map(|o| o.final_text.to_uppercase().contains("PINEAPPLE")).unwrap_or(false);
+    let tps = out.as_ref().ok().map(|o| if o.gen_ms > 0 { o.tokens as f32 * 1000.0 / o.gen_ms as f32 } else { 0.0 }).unwrap_or(0.0);
+    eprintln!("REPORT quick={correct}/{} valid={valid} calls={calls} avg_ms={} | code_task_ok={file_ok} tools={used:?} secs={:.0} gen_tps={tps:.1}", QUICK.len(), ms_sum / QUICK.len() as u64, t1.elapsed().as_secs_f32());
+}

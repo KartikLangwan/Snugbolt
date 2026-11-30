@@ -11,17 +11,20 @@ p.on("pageerror", (e) => errors.push(String(e))); p.on("console", (m) => { if (m
 await p.goto(URL); await p.waitForSelector(".empty-hero");
 await p.click(".model-chip"); await p.click(".menu-item:has-text('Qwen3 4B')"); await p.waitForSelector(".model-chip .dot.on");
 ok((await p.locator("[data-testid=ctx-meter]").count()) === 1, "the context meter is there as soon as a model runs");
-ok((await p.locator("[data-testid=ctx-meter]").innerText()).includes("8k"), "it shows the current window (8k)");
+ok((await p.locator("[data-testid=ctx-meter]").innerText()).includes("20k"), "it shows the window chosen for this PC (20k on 16 GB with a 6 GB card)");
 await p.click("[data-testid=ctx-meter]");
 const menu = await p.locator("[data-testid=ctx-menu]").innerText();
-ok(menu.includes("32k") && menu.includes("128k") && menu.includes("GB"), "the menu offers bigger sizes with the memory each needs");
-await p.click("[data-testid=ctx-menu] .menu-item:has-text('32k')");
+ok(menu.includes("32k") && menu.includes("128k") && menu.includes("GB"), "the slider shows its sizes and the memory the chosen one needs");
+ok((await p.locator("[data-testid=ctx-menu] input[type=range]").count()) === 1, "the context size is a slider");
+await p.locator("[data-testid=ctx-menu] input[type=range]").fill("5");
+ok((await p.locator("[data-testid=ctx-menu] .cs-value").innerText()) === "32k", "moving the slider shows the chosen size");
+await p.click("[data-testid=ctx-apply]");
 await p.waitForFunction(() => document.querySelector("[data-testid=ctx-meter]")?.textContent?.includes("32k"), null, { timeout: 10000 });
 await p.waitForSelector(".model-chip .dot.on");
 ok(true, "choosing 32k restarts the model with the bigger window");
 // the same number shows in Settings
 await p.keyboard.press("Control+4"); await p.waitForSelector(".settings-overlay"); await p.click(".nav-item:has-text('AI & Models')");
-ok((await p.locator(".setting:has-text('Context length') select").inputValue()) === "32768", "a size chosen in the chat is the one Settings shows");
+ok((await p.locator(".setting:has-text('Context length') .cs-value").innerText()) === "32k", "a size chosen in the chat is the one Settings shows");
 await p.keyboard.press("Escape"); await p.waitForSelector(".empty-hero, .thread, .chat-layout");
 // low memory: cause is the context window, one click lowers it
 await p.evaluate(() => { window.__freeMb = 700; });
@@ -34,7 +37,7 @@ await p.waitForFunction(() => !document.querySelector("[data-testid=ctx-meter]")
 ok(true, "one click lowers the context window");
 // Settings: context select with the memory estimate
 await p.keyboard.press("Control+4"); await p.waitForSelector(".settings-overlay"); await p.click(".nav-item:has-text('AI & Models')");
-ok((await p.locator(".setting:has-text('Context length') select").count()) === 1, "Settings has a context size select");
+ok((await p.locator(".setting:has-text('Context length') input[type=range]").count()) === 1, "Settings has the same context slider");
 ok((await p.locator(".setting:has-text('Context length')").innerText()).includes("extra memory"), "with the memory it costs");
 ok((await p.locator("[data-testid=model-list] .cap.vision").count()) >= 1, "the model list shows capability icons");
 ok(errors.length === 0, "no console errors" + (errors.length ? ": " + errors[0] : ""));

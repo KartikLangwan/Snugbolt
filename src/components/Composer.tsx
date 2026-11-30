@@ -5,7 +5,7 @@ import type { Attachment } from "../lib/attachments";
 import type { Persona } from "../lib/instructions";
 import { useSettings } from "../lib/settings";
 import { Popover } from "./Popover";
-import { CTX_OPTIONS, fmtGb, kvBytes } from "../lib/resources";
+import { ContextSlider } from "./ContextSlider";
 import { useT } from "../lib/useT";
 
 interface Props {
@@ -75,28 +75,27 @@ function ContextMeter({ used, total, exact, last, modelBytes, freeMb, onSet }: N
   );
   if (!onSet) return <span className={"ctx-meter " + level} title={t("ctx.help", { used: used.toLocaleString(), total: total.toLocaleString() })}>{body}</span>;
   return (
-    <Popover up align="right" width={290} trigger={({ toggle }) => (
+    <Popover up align="right" width={310} trigger={({ toggle }) => (
       <span className={"ctx-meter " + level} title={t("ctx.help", { used: used.toLocaleString(), total: total.toLocaleString() })}>
-        <button className="ctx-btn" onClick={toggle} aria-haspopup="menu" data-testid="ctx-meter">{body}<Icon name="chevronDown" size={12} /></button>
+        <button className="ctx-btn" onClick={toggle} aria-haspopup="dialog" data-testid="ctx-meter">{body}<Icon name="chevronDown" size={12} /></button>
       </span>
     )}>
-      {(close) => (
-        <div className="menu" role="menu" data-testid="ctx-menu">
-          <div className="menu-head">{t("ctx.raise")}</div>
-          {CTX_OPTIONS.map((n) => {
-            const kv = modelBytes ? kvBytes(modelBytes, n) : 0;
-            const more = modelBytes && n > total ? kv - kvBytes(modelBytes, total) : 0;
-            const tight = !!freeMb && more > 0 && more / 1024 ** 2 > freeMb - 1024;
-            return (
-              <button key={n} role="menuitem" className={"menu-item" + (n === total ? " active" : "")} disabled={n === total} onClick={() => { close(); onSet(n); }}>
-                <span className="ctx-opt"><b>{ctxK(n)}</b><span className="muted">{modelBytes ? `≈ ${fmtGb(kv)}` : ""}{n === total ? ` · ${t("ctx.current")}` : tight ? ` · ${t("ctx.mayNotFit")}` : ""}</span></span>
-              </button>
-            );
-          })}
-          <div className="menu-note">{t("ctx.raise.help")}</div>
-        </div>
-      )}
+      {(close) => <CtxPopover total={total} modelBytes={modelBytes} freeMb={freeMb} onSet={(n) => { close(); onSet(n); }} />}
     </Popover>
+  );
+}
+
+/** The slider popover: choose a size, then Apply (the model restarts with it; the chat stays). */
+function CtxPopover({ total, modelBytes, freeMb, onSet }: { total: number; modelBytes?: number; freeMb?: number; onSet: (n: number) => void }) {
+  const t = useT();
+  const [draft, setDraft] = useState(total);
+  return (
+    <div className="menu ctx-pop" role="dialog" data-testid="ctx-menu">
+      <div className="menu-head">{t("ctx.raise")}</div>
+      <ContextSlider value={draft} onChange={setDraft} modelBytes={modelBytes} freeMb={freeMb} current={total} />
+      <button className="btn-primary cs-apply" disabled={draft === total} onClick={() => onSet(draft)} data-testid="ctx-apply">{t("ctx.apply")}</button>
+      <div className="menu-note">{t("ctx.raise.help")}</div>
+    </div>
   );
 }
 
