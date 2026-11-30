@@ -50,6 +50,30 @@ await step("ctx", async () => {
   const real = execSync("ps aux | grep llama-server | grep -v grep").toString();
   ok(/ -c 16384 /.test(real), "the engine really runs with -c 16384");
 });
+await step("compact", async () => {
+  // A 4k window: a few long answers fill it, and the older part must be compacted (not dropped), then the chat goes on.
+  await pickModel("0.8B"); await newChat();
+  await (await $("[data-testid=ctx-meter]")).click(); await waitFor("[data-testid=ctx-menu]");
+  await b.execute(() => { const r = document.querySelector("[data-testid=ctx-menu] input[type=range]"); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; set.call(r, "0"); r.dispatchEvent(new Event("input", { bubbles: true })); r.dispatchEvent(new Event("change", { bubbles: true })); });
+  await (await $("[data-testid=ctx-apply]")).click();
+  await b.waitUntil(async () => (await (await $("[data-testid=ctx-meter]")).getText()).includes("4k"), { timeout: 180000, interval: 1000 });
+  await waitFor(".model-chip .dot.on", 180000);
+  await send("My name is Kartik and my shop is called Orion Kettles. Remember the code word ZEBRA-41."); await idle();
+  for (let i = 0; i < 6 && !(await exists("[data-testid=compact-note]")); i++) {
+    await send(`Write about 300 words about the history of tea, part ${i + 1}. Do not use any tool.`); await idle(300000);
+  }
+  ok(await exists("[data-testid=compact-note]"), "a full 4k window is compacted automatically (a note says so)");
+  const db = (process.env.HOME ?? "/root") + "/.local/share/app.snugbolt.desktop/chats.db";
+  const sum = execFileSync("python3", ["-c", "import sqlite3,sys,json; r=sqlite3.connect(sys.argv[1]).execute(\"select content from messages where role='summary' order by id desc limit 1\").fetchone(); print(json.loads(r[0])['text'] if r else '')", db]).toString();
+  console.log("SUMMARY:", sum.slice(0, 600));
+  ok(sum.length > 40, "the summary is stored with the chat");
+  await send("What is the code word I asked you to remember? Answer with the code word only."); await idle();
+  ok((await lastAi()).toUpperCase().includes("ZEBRA"), "after compacting, the model still knows facts from the start: " + (await lastAi()).slice(0, 60));
+  // Back to the normal window for the next steps.
+  await (await $("[data-testid=ctx-meter]")).click(); await waitFor("[data-testid=ctx-menu]");
+  await b.execute(() => { const r = document.querySelector("[data-testid=ctx-menu] input[type=range]"); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; set.call(r, "3"); r.dispatchEvent(new Event("input", { bubbles: true })); r.dispatchEvent(new Event("change", { bubbles: true })); });
+  await (await $("[data-testid=ctx-apply]")).click(); await waitFor(".model-chip .dot.on", 180000);
+});
 await step("pic-blind", async () => { await newChat(); const inp = await $("[data-testid=pic-input]"); await b.execute((el) => { el.hidden = false; el.style.display = "block"; }, inp); await inp.setValue(`${L}/assets/red.png`); await b.execute((el) => { el.hidden = true; el.style.display = ""; }, inp); await waitFor(".pic-thumb img", 15000); ok(true, "a picture attaches in the desktop app (the old blob: bug is gone)"); await send("What colour is this picture?"); await waitFor(".err-row", 20000); ok((await (await $(".err-row")).getText()).includes("cannot see pictures"), "a text-only model says clearly that it cannot see pictures"); });
 await step("pic-vision", async () => { await pickModel("2B"); await newChat(); const inp = await $("[data-testid=pic-input]"); await b.execute((el) => { el.hidden = false; el.style.display = "block"; }, inp); await inp.setValue(`${L}/assets/red.png`); await b.execute((el) => { el.hidden = true; el.style.display = ""; }, inp); await waitFor(".pic-thumb img", 15000); await send("What colour is this picture? Answer with one word."); await idle(); await shot("vision"); if (await exists(".err-row")) console.log("ERR ROW:", await (await $(".err-row")).getText()); console.log("THREAD:", (await (await $(".thread")).getText()).slice(0, 400)); const a = (await lastAi()).toLowerCase(); ok(a.includes("red"), "the vision model sees the real picture: " + a.slice(0, 60)); });
 await step("queued", async () => {

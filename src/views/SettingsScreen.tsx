@@ -78,7 +78,7 @@ const SECTIONS: Section[] = [
   { id: "code", title: "settings.code", group: "sg.code", fields: [
     { kind: "select", setting: "posture", sub: "set.sub.safety", label: "set.defaultPosture", options: [{ value: "plan", label: "posture.plan", tr: true }, { value: "ask", label: "posture.ask", tr: true }, { value: "accept_edits", label: "posture.accept_edits", tr: true }, { value: "full", label: "posture.full", tr: true }] },
     { kind: "number", setting: "cmdTimeout", sub: "set.sub.limits", label: "set.cmdTimeout", min: 5, max: 1800 },
-    { kind: "number", setting: "maxSteps", sub: "set.sub.limits", label: "set.maxSteps", help: "set.maxSteps.help", min: 2, max: 50 },
+    { kind: "number", setting: "maxSteps", sub: "set.sub.limits", label: "set.maxSteps", help: "set.maxSteps.help", min: 2, max: 100 },
     { kind: "toggle", setting: "projectInstructions", sub: "set.sub.project", label: "set.projectInstructions" },
   ] },
   { id: "privacy", title: "settings.privacy", group: "sg.data", special: "privacy" },
@@ -224,6 +224,21 @@ function HelperSetting() {
   );
 }
 
+function CompactSetting() {
+  const t = useT();
+  const s = useSettings();
+  const { models } = useEngineStore();
+  return (
+    <div className="setting">
+      <div><div className="label">{t("set.compact")}</div><div className="help">{t("set.compact.help")}</div></div>
+      <select aria-label={t("set.compact")} value={String(s.compactModel || "")} onChange={(e) => setSetting("compactModel", e.target.value)} data-testid="compact-select">
+        <option value="">{t("set.compact.main")}</option>
+        {[...models].filter((m) => m.size_bytes < 2.2 * 1024 ** 3).sort((a, b) => a.size_bytes - b.size_bytes).map((m) => <option key={m.path} value={m.path}>{prettyModel(m.id)} · {fmtBytes(m.size_bytes)}</option>)}
+      </select>
+    </div>
+  );
+}
+
 /** AI & Models: the engine, every model on this PC (downloaded and imported), recommended models and the Hugging Face token. */
 function EnginePane(p: ModelHandlers) {
   const t = useT();
@@ -245,7 +260,7 @@ function EnginePane(p: ModelHandlers) {
       <div className="set-card"><HfTokenEditor /></div>
       <h3>{t("settings.modelBehaviour")}</h3>
       <ContextSetting />
-      <HelperSetting />
+      <HelperSetting /><CompactSetting />
     </>
   );
 }

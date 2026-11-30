@@ -68,6 +68,8 @@ export interface Settings {
   memory: string;
   /** Goals set with /goal, per chat id (JSON object). */
   goals: string;
+  /** Model file that writes compaction summaries ("" = the main model). */
+  compactModel: string;
   modelPrefs: string;
   toolScores: string;
   webAccess: boolean;
@@ -110,8 +112,8 @@ export const DEFAULTS: Settings = {
   hfToken: "",
   posture: "ask",
   cmdTimeout: 120,
-  maxSteps: 20,
-  maxRetries: 3,
+  maxSteps: 40,
+  maxRetries: 5,
   closeToTray: false,
   aiBrowser: false,
   kvQuant: false,
@@ -137,6 +139,7 @@ export const DEFAULTS: Settings = {
   memoryOn: false,
   memory: "[]",
   goals: "{}",
+  compactModel: "",
   modelPrefs: "{}",
   toolScores: "{}",
   webAccess: false,
@@ -151,10 +154,21 @@ const KEY = "snugbolt.settings.v1";
 let state: Settings = load();
 const listeners = new Set<() => void>();
 
+/** Old defaults that were saved with the settings move to the new ones once (the user's own choices stay). */
+function upgrade(st: Settings): Settings {
+  const s2 = st as Settings & { limitsV2?: boolean };
+  if (!s2.limitsV2) {
+    if (Number(s2.maxSteps) === 20) s2.maxSteps = 40;
+    if (Number(s2.maxRetries) === 3) s2.maxRetries = 5;
+    s2.limitsV2 = true;
+  }
+  return s2;
+}
+
 function load(): Settings {
   try {
     const raw = typeof localStorage !== "undefined" ? localStorage.getItem(KEY) : null;
-    return { ...DEFAULTS, ...(raw ? JSON.parse(raw) : {}) };
+    return upgrade({ ...DEFAULTS, ...(raw ? JSON.parse(raw) : {}) });
   } catch {
     return { ...DEFAULTS };
   }
@@ -172,7 +186,7 @@ export async function initSettings(): Promise<void> {
     const { backend } = await import("./backend");
     const raw = await backend.settingsRead();
     if (raw) {
-      state = { ...DEFAULTS, ...JSON.parse(raw) };
+      state = upgrade({ ...DEFAULTS, ...JSON.parse(raw) });
       try { localStorage.setItem(KEY, JSON.stringify(state)); } catch { /* cache only */ }
       listeners.forEach((l) => l());
     } else {

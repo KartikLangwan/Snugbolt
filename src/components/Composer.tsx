@@ -67,6 +67,7 @@ const SLASH: { name: string; id: string; desc: Key; code?: boolean; chat?: boole
   { code: true, name: "changes", id: "changes", desc: "slash.changes" },
   { code: true, name: "undo", id: "undo", desc: "slash.undo" },
   { chat: true, name: "research", id: "research", desc: "slash.research" },
+  { name: "compact", id: "compact", desc: "slash.compact" },
   { name: "goal", id: "goal", desc: "slash.goal", arg: true },
   { name: "memory", id: "memory", desc: "slash.memory", arg: true },
   { name: "web", id: "web", desc: "slash.web" },

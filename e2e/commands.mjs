@@ -48,6 +48,12 @@ await run("/think"); ok((await setting("thinking")) === "on" && (await lastToast
 await run("/think"); await run("/think");
 await run("/copy"); ok((await lastToast()).includes("copied"), "/copy copies the last answer");
 
+// /compact summarises the chat now; on a new empty chat it says there is nothing yet.
+await p.fill(".composer textarea", "And what about day two?"); await p.keyboard.press("Enter"); await idle();
+await run("/compact");
+await p.waitForSelector("[data-testid=compact-note]", { timeout: 5000 });
+ok((await p.locator("[data-testid=compact-note]").last().innerText()).includes("summary"), "/compact summarises the older part and says so in the chat");
+
 // /help opens the list of commands.
 await run("/help");
 await p.waitForSelector("[data-testid=slash-list-chat]");

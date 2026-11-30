@@ -42,6 +42,7 @@ may ask you to confirm the first time.
 **Chat**
 - Streaming answers with tables, code colouring and copy buttons; a **Local** / **Local network** / **Cloud** badge on every answer
 - Stop works instantly (or Esc); answers keep running while you open Settings or switch modes; edit, retry and "continue"
+- Automatic compacting near the end of the context window (and /compact), so long chats and tasks keep their goal; failed steps are retried instead of ending the answer
 - A message queue like Claude Code: keep typing while the AI answers, the next messages go out one by one
 - Pictures for vision models, documents (PDF, Word, Excel, PowerPoint, text, code), web search with source chips
 - A JavaScript sandbox for maths and data, thinking mode for reasoning models, personas and memory notes

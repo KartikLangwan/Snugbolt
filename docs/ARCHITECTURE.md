@@ -47,9 +47,17 @@ so the picture is readable, and passes the user's clicks, wheel and keys to the 
 Before starting, leftover browser processes that use the app's private profile (from a crashed run) are ended; the user's own
 browser is never touched.
 
+## Compacting (core/compact.rs)
+Before each message the app measures the stored history against the room in the window (window minus system prompt and a
+reserve for the answer). At 90 percent the older part is summarised by a model (the main one, or a small one started only
+for this) under fixed headings: goal, done so far, facts, open tasks, last request. The summary is tidied (repeated lines
+dropped), checked (headings alone or an echoed template are rejected; then a summary is built from the messages without a
+model) and stored as a `summary` row covering messages up to an id. The newest messages always stay word for word. During a
+run, old tool results are shortened before the window overflows. `/compact` runs the same thing on demand.
+
 ## Deep research
 Chat only, switched on by the user (+ menu or `/research`). It adds `prompt::RESEARCH_PROMPT` (plan sub-questions, search, read
-at least four pages, compare, then report; no links, the app shows them) and allows up to `MAX_RESEARCH_STEPS` (16) tool calls
+at least eight pages, compare, then report; no links, the app shows them) and allows up to `MAX_RESEARCH_STEPS` (30) tool calls
 for that message, an exception to the 3-call rule that the owner approved on 30 Nov 2026.
 
 ## The helper model (sub-agent)

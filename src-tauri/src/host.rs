@@ -157,6 +157,30 @@ impl AppState {
         }
         f(g.as_mut().expect("started above"))
     }
+    /// Write a conversation summary (compaction). `base` is the main engine; with `compact_model` a small model is started
+    /// just for this and stopped right after, so the main model's memory and speed are not touched.
+    pub fn summarize(&self, base: &str, compact_model: Option<&str>, transcript: &str) -> Result<String, String> {
+        use snugbolt_core::agent::{ChatMsg, Llm};
+        use snugbolt_core::compact::{tidy, usable, SUMMARY_ASK, SUMMARY_SYSTEM};
+        let mut tmp: Option<Engine> = None;
+        let url = match compact_model.map(str::trim).filter(|m| !m.is_empty()) {
+            Some(m) => {
+                let model = std::path::Path::new(m);
+                if !model.is_file() { return Err("The model chosen for summaries was not found. Pick another one in Settings > AI & Models.".into()); }
+                let bin = self.find_binary().ok_or("The engine is not installed.")?;
+                let e = Engine::start(&bin, model, &EngineOpts { ctx: 8192, threads: 0, flash_attn: true, idle_minutes: 0, kv_quant: true }, &self.data_dir.join("logs").join("compact"), 180).map_err(|e| e.to_string())?;
+                let u = e.base_url(); tmp = Some(e); u
+            }
+            None => base.to_string(),
+        };
+        let mut c = snugbolt_runtime::llm::ChatClient::local(url, self.cancel.clone());
+        c.temperature = 0.2; c.thinking = Some(false); c.max_tokens = Some(500);
+        let r = c.complete(&[ChatMsg::new("system", SUMMARY_SYSTEM), ChatMsg::new("user", &format!("{transcript}\n\n{SUMMARY_ASK}"))], None, &mut |_| {});
+        if let Some(mut e) = tmp { e.stop(); }
+        let text = tidy(&r?.content);
+        if usable(&text) { Ok(text) } else { Err("The summary came back empty or repeated, so the conversation was not compacted.".into()) }
+    }
+
     /// The second (helper) engine for `model`, started if needed. Refuses when there is not enough free memory.
     pub fn ensure_helper(&self, model: &std::path::Path) -> Result<String, String> {
         let mut g = self.helper.lock().unwrap();
@@ -445,7 +469,7 @@ impl Host for TauriHost {
             ChatMsg::new("system", "You are a helper for another AI. Do only the task you are given. Use your tools to read files if you need to (you cannot change anything). Reply with at most 8 short lines of facts, no preamble."),
             ChatMsg::new("user", task),
         ];
-        let flags = ToolFlags { web: false, interpreter: false, browser: false, helper: false, recoveries: 1 };
+        let flags = ToolFlags { web: false, interpreter: false, browser: false, helper: false, recoveries: 1, ctx_tokens: 8192 };
         let out = run_agent_with(&mut client, &mut mini, &ws, mode, Posture::Plan, 6, flags, &mut msgs)?;
         let text: String = out.final_text.trim().chars().take(1500).collect();
         Ok(if text.is_empty() { "(the helper had nothing to report)".into() } else { format!("Helper report (from a small model, check anything important):\n{text}") })

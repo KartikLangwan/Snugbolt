@@ -687,6 +687,9 @@ struct SendOpts {
     /// Deep research (Chat): many searches and pages first, then one report.
     #[serde(default)]
     research: bool,
+    /// A small model (file path) that writes compaction summaries instead of the main model ("" / none = the main model).
+    #[serde(default)]
+    compact_model: Option<String>,
     #[serde(default)]
     custom_instructions: Option<String>,
     /// Send this answer to a cloud provider instead of the local engine (only when the user chose so).
@@ -698,6 +701,62 @@ struct SendOpts {
 struct CloudSel { provider: String, model: String }
 
 fn yes() -> bool { true }
+
+/// The stored history the model should see: the newest summary (if any) and the messages after the part it covers.
+fn history_view(all: &[snugbolt_core::store::Message]) -> (Option<String>, Vec<snugbolt_core::store::Message>) {
+    use snugbolt_core::compact::Summary;
+    let last = all.iter().rev().filter(|m| m.role == "summary").find_map(|m| Summary::parse(&m.content));
+    match last {
+        Some(s) => (Some(s.text.clone()), all.iter().filter(|m| m.role != "summary" && m.id > s.upto).cloned().collect()),
+        None => (None, all.iter().filter(|m| m.role != "summary").cloned().collect()),
+    }
+}
+
+/// Compaction: when the history would fill most of the room in the window (or always, for /compact), the older part is
+/// summarised by a model and stored as a "summary" row; the newest messages stay word for word. Returns how many stored
+/// messages the summary now covers (0 = nothing to do).
+#[allow(clippy::too_many_arguments)] // all plain settings of one compaction run
+fn compact_chat_history(st: &AppState, chat_id: i64, code: bool, room: usize, model_ctx: usize, force: bool, base: &str, compact_model: Option<&str>) -> Result<usize, String> {
+    use snugbolt_core::compact::{needed, tokens, transcript, Summary};
+    let all = st.store.lock().unwrap().messages(chat_id).map_err(err)?;
+    let (earlier, rows) = history_view(&all);
+    let to_msgs = |r: &[snugbolt_core::store::Message]| snugbolt_core::agent::history_from_stored(&r.iter().map(|h| (h.role.clone(), h.content.clone())).collect::<Vec<_>>(), code);
+    let hist = tokens(&to_msgs(&rows)) + earlier.as_ref().map(|e| e.len() / 4).unwrap_or(0);
+    if !force && !needed(hist, room) { return Ok(0); }
+    // Keep the newest messages: about half the room (at least the last two), starting on a user message.
+    let mut cut = rows.len();
+    let mut kept = 0usize;
+    while cut > 0 {
+        let t = rows[cut - 1].content.chars().count() / 4 + 4;
+        if rows.len() - cut >= 2 && kept + t > room / 2 { break; }
+        kept += t; cut -= 1;
+        if force && rows.len() - cut >= 2 { break; }
+    }
+    while cut < rows.len() && rows[cut].role != "user" { cut += 1; }
+    if cut == 0 || cut >= rows.len() { return Ok(0); }
+    let max_chars = (model_ctx.saturating_sub(900) * 3).clamp(2000, 24_000);
+    let old_part = to_msgs(&rows[..cut]);
+    // The model writes the summary; if it fails or comes back unusable, one is built from the messages (the goal is never lost).
+    let text = match st.summarize(base, compact_model, &transcript(earlier.as_deref(), &old_part, 600, max_chars)) {
+        Ok(t) => t,
+        Err(e) if e.contains("empty or repeated") => snugbolt_core::compact::extractive(earlier.as_deref(), &old_part),
+        Err(e) => return Err(e),
+    };
+    let upto = rows[cut - 1].id;
+    st.store.lock().unwrap().add_message(chat_id, "summary", &Summary { upto, text }.to_json(), "local", now()).map_err(err)?;
+    Ok(cut)
+}
+
+/// /compact: summarise the chat now (all but the last exchange).
+#[tauri::command(async)]
+fn compact_chat(st: tauri::State<AppState>, chat_id: i64, mode: String, compact_model: Option<String>) -> Res<usize> {
+    if st.busy.load(Ordering::SeqCst) { return Err("Wait until the answer is finished, then compact.".into()); }
+    let base = st.engine.lock().unwrap().as_mut().and_then(|e| if e.is_running() { Some(e.base_url()) } else { None }).ok_or("Load a model first: it writes the summary.")?;
+    let ctx = st.engine.lock().unwrap().as_ref().map(|e| e.n_ctx as usize).filter(|n| *n > 0).unwrap_or(8192);
+    let n = compact_chat_history(&st, chat_id, mode == "code", ctx.saturating_sub(1600), if compact_model.as_deref().map(|m| !m.is_empty()).unwrap_or(false) { 8192 } else { ctx }, true, &base, compact_model.as_deref())?;
+    if n == 0 { return Err("This chat is still short: there is nothing to compact yet.".into()); }
+    Ok(n)
+}
 
 #[tauri::command(async)]
 fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> Res<()> {
@@ -758,9 +817,26 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     let on_lan = cloud_client.as_ref().map(|(_, n)| n.starts_with("lan:")).unwrap_or(false);
     let real_ctx = st.engine.lock().unwrap().as_ref().map(|e| e.n_ctx).filter(|n| *n > 0);
     let ctx = if on_lan { 8_192 } else if is_cloud { 64_000 } else { real_ctx.unwrap_or_else(|| st.opts.lock().unwrap().ctx) as usize };
+    // Auto-compact (local engine): near the end of the window the older part becomes a summary, instead of being dropped.
+    let sys_guess = 500 + opts.custom_instructions.as_deref().map(|c| c.len() / 4).unwrap_or(0) + if m == Mode::Code { 300 } else { 0 };
+    let room = ctx.saturating_sub(sys_guess + 1200);
+    if !is_cloud {
+        let cm = opts.compact_model.as_deref().filter(|c| !c.is_empty());
+        match compact_chat_history(&st, opts.chat_id, m == Mode::Code, room, if cm.is_some() { 8192 } else { ctx }, false, &base, cm) {
+            Ok(0) => {}
+            Ok(n) => { let _ = on_event.send(StreamEvent::Notice { text: format!("compacted:{n}") }); }
+            Err(e) => { let _ = on_event.send(StreamEvent::Notice { text: format!("compact-failed:{e}") }); }
+        }
+    }
     let history = st.store.lock().unwrap().messages(opts.chat_id).map_err(err)?;
+    let (summary, history) = history_view(&history);
     let rows: Vec<(String, String)> = history.iter().map(|h| (h.role.clone(), h.content.clone())).collect();
     let mut msgs: Vec<ChatMsg> = snugbolt_core::agent::history_from_stored(&rows, m == Mode::Code);
+    if let Some(sum) = &summary {
+        // Chat templates want user and assistant turns to alternate: the summary goes in front of the first user message.
+        let sm = snugbolt_core::compact::summary_message(sum);
+        match msgs.first_mut() { Some(f) if f.role == "user" => f.content = format!("{}\n\n{}", sm.content, f.content), _ => msgs.insert(0, sm) }
+    }
     // Pictures: only the newest few are sent (each costs context); older ones become a short note.
     let engine_sees = is_cloud || st.engine.lock().unwrap().as_ref().map(|e| snugbolt_runtime::engine::mmproj_for(&e.model).is_some()).unwrap_or(false);
     let mut pics_left = MAX_PICTURES_SENT;
@@ -794,7 +870,7 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     // A picture in the new message is answered from the picture: no web search or browser for that message (small vision
     // models otherwise go looking for "the picture" online instead of looking at it).
     let pic = image_cost > 0;
-    let flags = ToolFlags { web: opts.web && !pic, interpreter: opts.interpreter, browser: opts.browser && !pic, helper: opts.helper_model.is_some(), recoveries: opts.max_retries.unwrap_or(3) as usize };
+    let flags = ToolFlags { web: opts.web && !pic, interpreter: opts.interpreter, browser: opts.browser && !pic, helper: opts.helper_model.is_some(), recoveries: opts.max_retries.unwrap_or(5) as usize, ctx_tokens: ctx };
     // The real model name goes into the prompt, so "which model are you?" gets a true answer.
     let model_name = match &opts.cloud {
         Some(sel) => sel.model.clone(),
@@ -812,7 +888,8 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
         let ws0 = Workspace::new(code_roots.clone());
         if let Some((name, text)) = ws0.project_instructions(1500) { sys.push_str(&format!("\nProject notes from {name} (follow them):\n{text}")); }
     }
-    let mut budget = (ctx * 6 / 10).saturating_sub(estimate_tokens(&sys) + 400 + image_cost);
+    // Safety net only (compaction above normally keeps the history well inside the window).
+    let mut budget = ctx.saturating_sub(estimate_tokens(&sys) + 1200 + image_cost);
     let mut keep = 0usize;
     for h in msgs.iter().rev() { let t = estimate_tokens(&h.content); if t > budget && keep > 0 { break; } budget = budget.saturating_sub(t); keep += 1; }
     let mut start = msgs.len() - keep;
@@ -835,7 +912,7 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     st.browser_show.store(opts.browser_window, Ordering::Relaxed);
 
     let t0 = std::time::Instant::now();
-    let result = run_agent_with(&mut client, &mut host, &ws, m, posture, if m == Mode::Code { opts.max_steps.unwrap_or(m.max_steps()).clamp(2, 50) } else if research { snugbolt_core::tools::MAX_RESEARCH_STEPS } else { m.max_steps() }, flags, &mut convo);
+    let result = run_agent_with(&mut client, &mut host, &ws, m, posture, if m == Mode::Code { opts.max_steps.unwrap_or(m.max_steps()).clamp(2, 100) } else if research { snugbolt_core::tools::MAX_RESEARCH_STEPS } else { m.max_steps() }, flags, &mut convo);
     host.flush_segment();
     match result {
         Ok(out) => {
@@ -1457,7 +1534,7 @@ fn main() {
             hardware_info, system_status, open_path, open_models_folder, engine_status, engine_install, cancel_install, engine_uninstall, reveal_model,
             recommend_models, benchmark_model, self_test, list_models, import_model, delete_model, hf_search, hf_files, hf_token_status, hf_token_set, hf_token_clear, download_model, cancel_download, load_model, cancel_load, unload_model,
             list_workspaces, add_workspace, remove_workspace, workspace_dir,
-            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, cloud_list, cloud_save, cloud_set_key, cloud_clear_key, cloud_fetch_models, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, web_start, web_stop, web_status, storage_info, clear_cache, export_chats, import_chats, settings_read, settings_write, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update, update_install, autostart_set, set_close_to_tray, set_tray_status, set_thermal, thermal_status, browser_state, browser_shot, browser_go, browser_view, browser_input, browser_tab, browser_back, browser_reload, browser_close, browser_external, browser_clear_data, quit_app, toggle_fullscreen, launched_at_login
+            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, cloud_list, cloud_save, cloud_set_key, cloud_clear_key, cloud_fetch_models, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, web_start, web_stop, web_status, storage_info, clear_cache, export_chats, import_chats, settings_read, settings_write, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update, update_install, autostart_set, set_close_to_tray, set_tray_status, set_thermal, thermal_status, browser_state, browser_shot, browser_go, browser_view, browser_input, browser_tab, compact_chat, browser_back, browser_reload, browser_close, browser_external, browser_clear_data, quit_app, toggle_fullscreen, launched_at_login
         ])
         .run(tauri::generate_context!())
         .expect("error while running Snugbolt");

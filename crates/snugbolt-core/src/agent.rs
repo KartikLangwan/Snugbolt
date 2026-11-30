@@ -209,6 +209,8 @@ pub enum StreamEvent {
     Error { message: String },
     /// The agent is re-prompting or retrying a step (stalled, empty, looping or unfinished): shown as a status line.
     Retry { attempt: u32, max: u32, reason: String },
+    /// A status line from the app (for example "the conversation was compacted").
+    Notice { text: String },
 }
 
 /// A tool provided from outside the app (an MCP server the user added). Never part of the built-in set;
@@ -308,6 +310,12 @@ pub fn detect_check_command(root: &std::path::Path) -> Option<&'static str> {
     None
 }
 
+/// The engine rejected what the model wrote (it could not parse a tool call), not a network or engine failure.
+fn is_bad_output(e: &str) -> bool {
+    let l = e.to_lowercase();
+    l.contains("does not match the expected") || l.contains("failed to parse") || l.contains("parse tool") || l.contains("invalid tool call") || l.contains("could not parse")
+}
+
 fn is_transient(e: &str) -> bool {
     let l = e.to_lowercase();
     ["stalled", "ended unexpectedly", "timed out", "timeout", "connection", "reset"].iter().any(|k| l.contains(k))
@@ -367,6 +375,7 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
     let max_steps = max_steps.max(1);
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut invalid_streak = 0usize;
+    let mut limit_told = false;
     let mut ext = host.external_tools();
     ext.truncate(MAX_EXTERNAL_TOOLS);
     let tools = {
@@ -399,7 +408,16 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
             out.cancelled = true;
             return Ok(out);
         }
-        let force_text = steps >= max_steps || invalid_streak >= 2;
+        // A broken tool call is retried (the model gets the error and fixes it); only four in a row switch tools off.
+        let force_text = steps >= max_steps || invalid_streak >= 4;
+        if force_text && !limit_told {
+            // Say why the tools stop, so the model ends with a useful answer instead of going silent or looping.
+            limit_told = true;
+            let why = if steps >= max_steps { format!("You have used all {max_steps} tool steps for this message.") } else { "Your last tool calls were not valid.".to_string() };
+            msgs.push(ChatMsg::new("user", &format!("{why} No more tools now. Answer with what you have: what you found or did, what is still open, and that the user can type \"continue\" to go on.")));
+        }
+        // Near the end of the context window: shorten old tool results so the run can go on.
+        if flags.ctx_tokens > 0 { crate::compact::shrink_tool_results(msgs, flags.ctx_tokens * 80 / 100); }
         let result = {
             let mut on_delta = |d: Delta| match d {
                 Delta::Text(t) => host.emit(&StreamEvent::Token { text: t.to_string() }),
@@ -413,6 +431,15 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
             Err(e) if out.recoveries < max_rec && is_transient(&e) && !host.cancelled() => {
                 recover!(format!("the engine stopped answering ({e})"));
                 host.emit(&StreamEvent::Break);
+                continue;
+            }
+            // The engine could not read the model's output (usually a broken tool call): ask again instead of stopping.
+            // After two of these, tools are switched off so the model answers in words.
+            Err(e) if out.recoveries < max_rec && is_bad_output(&e) && !host.cancelled() => {
+                recover!("the reply could not be read (a broken tool call)".to_string());
+                host.emit(&StreamEvent::Break);
+                invalid_streak += 2;
+                msgs.push(ChatMsg::new("user", "Your last reply could not be read (a broken tool call). Try again: call one tool with valid JSON arguments, or answer in words."));
                 continue;
             }
             Err(e) => return Err(e),
@@ -452,9 +479,9 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
                 Some(("repeating itself", "You were repeating yourself. Stop, and give a short different answer, or call the next tool.".into()))
             } else if mode == Mode::Code && announces_action(&reply.content) {
                 Some(("said it would act but did not", "You said what you would do but did not do it. Do it now: call the tool.".into()))
-            } else if mode == Mode::Code && edited && !verify_asked && check_cmd.is_some() {
+            } else if let Some(cmd) = check_cmd.as_ref().filter(|_| mode == Mode::Code && edited && !verify_asked) {
                 verify_asked = true;
-                Some(("checking the changes", format!("You changed files but did not check them. Run `{}` and fix any failure before you finish.", check_cmd.unwrap())))
+                Some(("checking the changes", format!("You changed files but did not check them. Run `{cmd}` and fix any failure before you finish.")))
             } else if mode == Mode::Code && open_todos {
                 Some(("task list not finished", "Your task list still has open items. Continue with the next one (call a tool), or mark it done and answer.".into()))
             } else { None };
@@ -1143,9 +1170,10 @@ mod tests {
     }
 
     #[test]
-    fn two_invalid_calls_in_a_row_force_a_plain_answer() {
+    fn four_invalid_calls_in_a_row_force_a_plain_answer() {
+        // Broken calls are retried (the model sees the error); only the fourth in a row switches tools off.
         let (_d, ws) = setup();
-        let mut llm = Script(VecDeque::from([call("1", "nope", json!({})), call("2", "nope2", json!({}))]), 0);
+        let mut llm = Script(VecDeque::from([call("1", "nope", json!({})), call("2", "nope2", json!({})), call("3", "nope3", json!({})), call("4", "nope4", json!({}))]), 0);
         let mut host = TestHost::new(true);
         let mut m = msgs();
         let o = run_agent(&mut llm, &mut host, &ws, Mode::Code, Posture::Ask, 20, &mut m).unwrap();
@@ -1192,6 +1220,26 @@ mod tests {
         let mut m = msgs();
         let o = run_agent(&mut llm, &mut host, &ws, Mode::Chat, Posture::Ask, Mode::Chat.max_steps(), &mut m).unwrap();
         assert_eq!(o.final_text, "It is red.");
+    }
+
+    /// First reply: the engine cannot parse the model's tool call; then a normal answer.
+    struct BadThenGood(usize);
+    impl Llm for BadThenGood {
+        fn complete(&mut self, _m: &[ChatMsg], _t: Option<&Value>, _d: &mut dyn FnMut(Delta)) -> Result<LlmReply, String> {
+            self.0 += 1;
+            if self.0 == 1 { Err("500: The model produced output that does not match the expected peg-native format".into()) } else { Ok(say("done")) }
+        }
+    }
+
+    #[test]
+    fn an_unreadable_tool_call_is_asked_again_instead_of_stopping() {
+        let (_d, ws) = setup();
+        let mut llm = BadThenGood(0);
+        let mut host = TestHost::new(true);
+        let mut m = msgs();
+        let o = run_agent(&mut llm, &mut host, &ws, Mode::Chat, Posture::Ask, Mode::Chat.max_steps(), &mut m).unwrap();
+        assert_eq!(o.final_text, "done");
+        assert_eq!(o.recoveries, 1);
     }
 
     #[test]

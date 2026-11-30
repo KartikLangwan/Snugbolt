@@ -182,5 +182,8 @@ export function ErrorRow({ text }: { text: string }) {
 export function NoticeRow({ text }: { text: string }) {
   const t = useT();
   const m = /^retry:(\d+)\/(\d+):(.*)$/.exec(text);
-  return <div className="notice-row muted" role="status"><Icon name="refresh" size={13} /> {m ? t("chat.retrying", { n: m[1], max: m[2], reason: m[3] }) : text}</div>;
+  const c = /^compacted:(\d+)$/.exec(text);
+  const f = /^compact-failed:([\s\S]*)$/.exec(text);
+  const body = m ? t("chat.retrying", { n: m[1], max: m[2], reason: m[3] }) : c ? t("compact.done", { n: c[1] }) : f ? t("compact.failed", { reason: f[1] }) : text === "compacted-stored" ? t("compact.stored") : text;
+  return <div className={"notice-row muted" + (c || text === "compacted-stored" ? " compact-note" : "")} role="status" data-testid={c || text === "compacted-stored" ? "compact-note" : undefined}><Icon name={c || text === "compacted-stored" ? "layers" : "refresh"} size={13} /> {body}</div>;
 }

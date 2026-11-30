@@ -37,6 +37,7 @@ export type StreamEvent =
   | { type: "tool"; card: ToolCard }
   | { type: "done"; tokens: number; tps: number; ms: number; truncated?: boolean; context?: number }
   | { type: "retry"; attempt: number; max: number; reason: string }
+  | { type: "notice"; text: string }
   | { type: "error"; message: string };
 
 /** What the chat screen renders. Built from stored messages and live events. */
@@ -69,6 +70,8 @@ export interface ChatSendArgs {
   maxRetries?: number;
   /** Deep research (Chat): many searches and pages, then a report. */
   research?: boolean;
+  /** A small model that writes compaction summaries ("" = the main model). */
+  compactModel?: string;
   /** The AI browser is on (Settings > Connections). */
   browser?: boolean;
   /** Path of the helper model file; undefined = the helper is off. */

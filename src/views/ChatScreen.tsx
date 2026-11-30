@@ -307,7 +307,7 @@ export function ChatScreen(p: Props) {
         if (evs.length) live(() => setItems((x) => evs.reduce((acc, e) => applyEvent(acc, e, origin), x)));
       };
       await backend.chatSend(
-        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: cloudSel ? Number(s.temperature) || 0.7 : effective(p.engine.model).temp, web: s.webSearch || (research && !isCode), searchEngine: String(s.searchEngine), regenerate, editFrom: opts.edit?.from, maxSteps: isCode ? Number(s.maxSteps) || 20 : undefined, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, think: (["auto", "on", "off"].includes(s.thinking) ? s.thinking : "auto") as "auto" | "on" | "off", interpreter: !!s.interpreter, browser: !!s.aiBrowser && !inWeb, helperModel: helperPath, browserWindow: !!s.browserWindow, maxRetries: Math.max(0, Math.min(10, Number(s.maxRetries) || 0)), cloud: cloudSel ? { provider: cloudSel.info.provider.id, model: cloudSel.model } : undefined, customInstructions: [buildInstructions({ customInstructions: String(s.customInstructions || ""), personas: String(s.personas || ""), activePersona: String(s.activePersona || ""), memoryOn: !!s.memoryOn, memory: String(s.memory || "[]") }), goal ? `The user's goal for this conversation: ${goal}. Work towards it and say when it is reached.` : ""].filter(Boolean).join("\n"), research: research && !isCode },
+        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: cloudSel ? Number(s.temperature) || 0.7 : effective(p.engine.model).temp, web: s.webSearch || (research && !isCode), searchEngine: String(s.searchEngine), regenerate, editFrom: opts.edit?.from, maxSteps: isCode ? Number(s.maxSteps) || 40 : undefined, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, think: (["auto", "on", "off"].includes(s.thinking) ? s.thinking : "auto") as "auto" | "on" | "off", interpreter: !!s.interpreter, browser: !!s.aiBrowser && !inWeb, helperModel: helperPath, browserWindow: !!s.browserWindow, maxRetries: Math.max(0, Math.min(10, Number(s.maxRetries) || 0)), cloud: cloudSel ? { provider: cloudSel.info.provider.id, model: cloudSel.model } : undefined, customInstructions: [buildInstructions({ customInstructions: String(s.customInstructions || ""), personas: String(s.personas || ""), activePersona: String(s.activePersona || ""), memoryOn: !!s.memoryOn, memory: String(s.memory || "[]") }), goal ? `The user's goal for this conversation: ${goal}. Work towards it and say when it is reached.` : ""].filter(Boolean).join("\n"), research: research && !isCode, compactModel: String(s.compactModel || "") || undefined },
         (ev) => {
           if (ev.type === "tool" && ev.card.status === "pending_approval" && !activeRef.current) live(() => toast.info(t("chat.approvalWaiting")));
           if (ev.type === "error") runFailed.current = true;
@@ -415,6 +415,12 @@ export function ChatScreen(p: Props) {
     else if (id === "copy") { const last = [...items].reverse().find((i) => i.kind === "ai"); if (last && last.kind === "ai") void navigator.clipboard.writeText(last.text).then(() => toast.ok(t("copy.done"))).catch(() => {}); else toast.info(t("copy.none")); }
     else if (id === "export") { if (items.length) void exportChat(); else toast.info(t("menu.nothingToExport")); }
     else if (id === "help") window.dispatchEvent(new CustomEvent("snugbolt:help"));
+    else if (id === "compact") {
+      const cid = idRef.current;
+      if (cid === null || !items.length) { toast.info(t("compact.none")); return; }
+      if (busy) { toast.info(t("chat.otherBusy")); return; }
+      void backend.compactChat(cid, p.mode, String(s.compactModel || "")).then((n) => setItems((x) => [...x, { kind: "notice", key: "c" + Date.now(), text: `compacted:${n}` }])).catch((e) => toast.error(cleanError(e)));
+    }
   }, [p, s.webSearch, s.thinking, s.aiBrowser, s.helperOn, helperM, items, busy, openPanel, undoAll, exportChat, send, t]);
   const toggleResearch = useCallback(() => {
     setResearch((r) => {

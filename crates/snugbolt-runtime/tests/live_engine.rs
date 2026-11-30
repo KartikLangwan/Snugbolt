@@ -226,3 +226,25 @@ fn real_throttle_slows_the_model_and_lifting_it_restores_speed() {
     assert!(slow < full * 0.8 || full < 11.0, "slower than before: {slow} vs {full}");
     assert!(back > slow, "speed is restored: {back} vs {slow}");
 }
+
+/// Compaction with a real model: a long conversation is summarised into the app's headings, keeping the facts.
+#[test]
+fn real_model_writes_a_usable_compaction_summary() {
+    use snugbolt_core::agent::{ChatMsg, Llm};
+    use snugbolt_core::compact::{transcript, usable, SUMMARY_ASK, SUMMARY_SYSTEM};
+    let Some((bin, model)) = env() else { return };
+    let logs = tempfile::tempdir().unwrap();
+    let eng = Engine::start(&bin, &model, &EngineOpts { ctx: 8192, ..Default::default() }, logs.path(), 600).expect("engine starts");
+    let mut msgs = vec![ChatMsg::new("user", "I am building a website for my kettle shop called Orion Kettles. The prices page must show the Orion kettle at 47 euros.")];
+    for i in 0..10 {
+        msgs.push(ChatMsg::new("assistant", &format!("Step {i}: I updated src/pages/prices.html and checked the layout. {}", "Details of the change. ".repeat(20))));
+        msgs.push(ChatMsg::new("user", &format!("Good. Next, step {}: also add a contact form to src/pages/contact.html.", i + 1)));
+    }
+    let mut c = ChatClient::local(eng.base_url(), Arc::new(AtomicBool::new(false)));
+    c.temperature = 0.2; c.thinking = Some(false); c.max_tokens = Some(500);
+    let r = c.complete(&[ChatMsg::new("system", SUMMARY_SYSTEM), ChatMsg::new("user", &format!("{}\n\n{SUMMARY_ASK}", transcript(None, &msgs, 600, 20_000)))], None, &mut |_| {}).expect("summary");
+    println!("SUMMARY:\n{}", r.content);
+    assert!(usable(&r.content), "a usable summary (not empty, not repeating)");
+    let l = r.content.to_lowercase();
+    assert!(l.contains("47") && (l.contains("prices.html") || l.contains("contact.html")), "it keeps numbers and file names");
+}
