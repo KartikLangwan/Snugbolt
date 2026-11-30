@@ -24,7 +24,7 @@ function Picture({ name }: { name: string }) {
   return url ? <img className="msg-pic" src={url} alt={t("pic.alt")} /> : <span className="msg-pic loading" />;
 }
 
-export function UserMsg({ text, onEdit }: { text: string; onEdit?: (newText: string) => void }) {
+export function UserMsg({ text, onEdit, onRestore }: { text: string; onEdit?: (newText: string) => void; /** Code mode: undo the file changes made after this message. */ onRestore?: () => void }) {
   const t = useT();
   const s = useSettings();
   const { text: t0, files } = splitAttachments(text);
@@ -45,6 +45,7 @@ export function UserMsg({ text, onEdit }: { text: string; onEdit?: (newText: str
         <>
           {body && <div>{body}</div>}
           {onEdit && <button className="edit-btn" onClick={() => { setDraft(body); setEditing(true); }} aria-label={t("chat.edit")} title={t("chat.edit")}><Icon name="edit" size={13} /></button>}
+          {onRestore && <button className="edit-btn restore-btn" onClick={onRestore} aria-label={t("chat.restore")} title={t("chat.restore")} data-testid="restore-btn"><Icon name="refresh" size={13} /></button>}
         </>
       )}
     </div>

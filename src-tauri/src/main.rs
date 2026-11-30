@@ -787,6 +787,8 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
         None => st.engine.lock().unwrap().as_ref().and_then(|e| e.model.file_stem().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default(),
     };
     let mut sys = snugbolt_core::prompt::build_system_prompt_full(&opts.date, m, flags, &model_name);
+    // A picture is in the message: the answer comes from looking at it (small models otherwise search the web for "what colour is this").
+    if image_cost > 0 { sys.push_str("\nThe user sent a picture: answer from what you see in it; do not search the web for it."); }
     if let Some(ci) = opts.custom_instructions.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
         sys.push_str(&format!("\nThe user's own instructions:\n{}", ci.chars().take(2500).collect::<String>()));
     }
@@ -1171,7 +1173,7 @@ fn set_tray_status(app: AppHandle, text: String) {
 /// Really quit: stops the engine, then exits (also reachable from the tray menu).
 #[tauri::command]
 fn quit_app(app: AppHandle) {
-    if let Some(st) = app.try_state::<AppState>() { if let Some(mut e) = st.engine.lock().unwrap().take() { e.stop(); } }
+    if let Some(st) = app.try_state::<AppState>() { st.stop_all(); }
     app.exit(0);
 }
 
@@ -1362,9 +1364,7 @@ fn main() {
                     .on_menu_event(|app, ev| match ev.id().as_ref() {
                         "open" => show_main(app),
                         "quit" => {
-                            if let Some(st) = app.try_state::<AppState>() {
-                                if let Some(mut e) = st.engine.lock().unwrap().take() { e.stop(); }
-                            }
+                            if let Some(st) = app.try_state::<AppState>() { st.stop_all(); }
                             app.exit(0);
                         }
                         _ => {}
@@ -1394,9 +1394,7 @@ fn main() {
             }
             // Stop the engine process when the app closes, so no llama-server is left behind.
             if let tauri::WindowEvent::Destroyed = ev {
-                if let Some(st) = w.try_state::<AppState>() {
-                    if let Some(mut e) = st.engine.lock().unwrap().take() { e.stop(); }
-                }
+                if let Some(st) = w.try_state::<AppState>() { st.stop_all(); }
             }
         })
         .invoke_handler(tauri::generate_handler![

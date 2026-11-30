@@ -43,7 +43,7 @@ pub fn build_system_prompt_full(date: &str, mode: Mode, flags: ToolFlags, model:
          5. Reply in the user's language. If a tool fails, change the arguments or try another way once, then explain.",
     );
     if mode == Mode::Code {
-        p.push_str("\nCode: first look around (list_dir, glob, grep), read_file before edit_file, make small exact edits, keep a todo list for multi-step work and finish it, then run the tests with run_command and fix failures.");
+        p.push_str("\nCode: first look around (project_map, glob, grep), read_file before edit_file, make small exact edits, keep a todo list for multi-step work and finish it, then run the tests with run_command and fix failures.");
     }
     if flags.helper {
         p.push_str("\nHelper: helper(task) asks a small second model to read files or search and report back in a few lines. Use it for lookups so your own context stays free; give it one clear task.");

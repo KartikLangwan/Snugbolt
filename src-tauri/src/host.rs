@@ -184,6 +184,12 @@ impl AppState {
         self.throttle.store(delay, Ordering::Relaxed);
         *self.thermal.lock().unwrap() = ThermalStatus { gpu_c: t.gpu_c, cpu_c: t.cpu_c, hot, delay_ms: delay, gpu_limit: gl, cpu_limit: cl, guard };
     }
+    /// Stop everything this app started: the engine, the helper engine and the AI browser (no processes are left behind).
+    pub fn stop_all(&self) {
+        if let Some(mut e) = self.engine.lock().unwrap().take() { e.stop(); }
+        if let Some(mut h) = self.helper.lock().unwrap().take() { h.stop(); }
+        if let Some(mut b) = self.browser.lock().unwrap().take() { b.stop(); }
+    }
     pub fn models_dir(&self) -> PathBuf { self.data_dir.join("models") }
     pub fn images_dir(&self) -> PathBuf { self.data_dir.join("images") }
     pub fn undo_dir(&self) -> PathBuf { self.data_dir.join("undo") }

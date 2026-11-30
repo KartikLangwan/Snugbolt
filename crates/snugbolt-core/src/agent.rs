@@ -334,6 +334,7 @@ fn summary_for(call: &ValidCall) -> String {
         "read_file" => format!("Read {a0}"),
         "list_dir" => format!("List {a0}"),
         "glob" => format!("Find files {a0}"),
+        "project_map" => "Look at the project".to_string(),
         "grep" => format!("Search for \"{a0}\""),
         "edit_file" => format!("Edit {a0}"),
         "write_file" => format!("Write {a0}"),
@@ -615,6 +616,7 @@ fn execute_call(host: &mut dyn Host, ws: &Workspace, posture: Posture, id: &str,
         "read_file" => ws.read_file(&call.args[0]).map(|(t, cut)| if cut { format!("{t}\n[file cut]") } else { t }).map_err(|e| e.to_string()),
         "list_dir" => ws.list_dir(&call.args[0]).map(|v| v.into_iter().map(|e| if e.is_dir { format!("{}/", e.name) } else { e.name }).collect::<Vec<_>>().join("\n")).map_err(|e| e.to_string()),
         "glob" => Ok(ws.glob(&call.args[0]).join("\n")),
+        "project_map" => Ok(ws.project_map(120)),
         "grep" => Ok(ws.grep(&call.args[0]).join("\n")),
         "edit_file" | "write_file" => {
             let p = plan.as_ref().expect("planned above");

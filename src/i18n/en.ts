@@ -714,6 +714,11 @@ export const en = {
   "set.heat.cpu.help": "Only the processor's own sensor counts, never the motherboard's. Windows does not share it with ordinary programs: run LibreHardwareMonitor with its remote web server on (port 8085) and Snugbolt reads it from there. Without a reading the processor is simply not used. Processors take more heat than graphics cards, so the default limit is higher.",
   "set.kvQuant": "Compress the context cache",
   "set.kvQuant.help": "Stores the context in 8 bits: about half the memory, so bigger context windows fit, for a very small quality cost. Needs flash attention. Applies the next time the model loads.",
+  "crash.text": "The engine stopped unexpectedly (a crash, or the PC ran out of memory). {model} is no longer running.",
+  "crash.restart": "Start it again",
+  "crash.restarting": "The engine stopped while answering. Starting {model} again…",
+  "chat.restore": "Restore files to before this message",
+  "chat.restore.confirm": "Undo the {n} file changes made after this message?",
 } as const;
 
 export type Key = keyof typeof en;

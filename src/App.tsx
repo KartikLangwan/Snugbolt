@@ -89,6 +89,8 @@ export default function App() {
   const loadModel = useCallback(async (m: LocalModel) => {
     if (loadingRef.current) return; // one load at a time
     loadingRef.current = true;
+    manualStop.current = true; // loading replaces the running model on purpose
+    setCrashed(null);
     autoloaded.current = true; // any manual load also means "startup auto-load is done"
     setLoadingId(m.id);
     try {
@@ -105,8 +107,13 @@ export default function App() {
     await refreshEngine();
   }, [refreshEngine]);
 
+  // The engine stopped by itself (crash, out of memory): say so and offer to start the model again.
+  const [crashed, setCrashed] = useState<LocalModel | null>(null);
+  const wasRunning = useRef<string | null>(null);
+  const manualStop = useRef(false);
+  const lastAutoRestart = useRef(0);
   const cancelLoad = useCallback(async () => { try { await backend.cancelLoad(); } catch (e) { toast.error(String(e)); } }, []);
-  const unload = useCallback(async () => { try { await backend.unloadModel(); } catch (e) { toast.error(String(e)); } await refreshEngine(); }, [refreshEngine]);
+  const unload = useCallback(async () => { manualStop.current = true; try { await backend.unloadModel(); } catch (e) { toast.error(String(e)); } await refreshEngine(); }, [refreshEngine]);
 
   // Started with Windows: stay light, load no model until the user opens a chat and sends.
   const [atLogin, setAtLogin] = useState<boolean | null>(inTauri ? null : false);
@@ -118,6 +125,23 @@ export default function App() {
     const m = models.find((x) => x.id === settings.lastModel);
     if (m) { autoloaded.current = true; void loadModel(m); }
   }, [settings.autoload, settings.lastModel, engine.installed, engine.running, models, loadModel, atLogin]);
+
+  useEffect(() => {
+    if (engine.running) { wasRunning.current = engine.model; manualStop.current = false; return; }
+    const was = wasRunning.current;
+    wasRunning.current = null;
+    if (!was || manualStop.current || loadingRef.current || engine.loading) { manualStop.current = false; return; }
+    const m = models.find((x) => x.id === was);
+    if (!m) return;
+    // It died while answering: start it again once by itself (at most every 5 minutes, so a model that keeps crashing is not looped).
+    if ((busy.chat !== null || busy.code !== null) && Date.now() - lastAutoRestart.current > 300_000) {
+      lastAutoRestart.current = Date.now();
+      toast.info(t("crash.restarting", { model: prettyModel(m.id) }));
+      void loadModel(m);
+      return;
+    }
+    setCrashed(m);
+  }, [engine.running, engine.model, engine.loading, models, busy.chat, busy.code, loadModel, t]);
 
   // Notice if the engine process died.
   useEffect(() => {
@@ -281,6 +305,14 @@ export default function App() {
         <UpdateDialog info={update} portable={!!info?.portable} onLater={() => setUpdateDialog(false)} onSkip={() => { setSetting("skippedVersion", update.latest); setUpdateDialog(false); }} />
       )}
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} items={paletteItems} />
+      {crashed && !engine.running && (
+        <div className="crash-bar" role="alert" data-testid="crash-bar">
+          <Icon name="alert" size={16} />
+          <span>{t("crash.text", { model: prettyModel(crashed.id) })}</span>
+          <button className="btn-primary sm" onClick={() => { const m = crashed; setCrashed(null); void loadModel(m); }} data-testid="crash-restart">{t("crash.restart")}</button>
+          <button className="icon-btn" onClick={() => setCrashed(null)} aria-label={t("models.dismiss")}><Icon name="x" size={14} /></button>
+        </div>
+      )}
       <ConfirmHost />
       <Toasts />
     </div>

@@ -195,6 +195,29 @@ impl Workspace {
         all
     }
 
+    /// The shape of the project in at most `max_lines` lines: files at the top and one level down, deeper folders
+    /// summarised as `folder/ (N files)`. Build and dependency folders are skipped (as everywhere in the workspace).
+    pub fn project_map(&self, max_lines: usize) -> String {
+        use std::collections::BTreeMap;
+        let mut files: Vec<String> = Vec::new();
+        self.walk(&mut |p| { files.push(self.display(p).replace('\\', "/")); files.len() < 20_000 });
+        let mut lines: BTreeMap<String, usize> = BTreeMap::new(); // entry -> number of files under it (0 = a file)
+        for f in &files {
+            let parts: Vec<&str> = f.split('/').collect();
+            let key = match parts.len() {
+                0 | 1 => f.clone(),
+                2 => f.clone(),
+                _ => format!("{}/{}/", parts[0], parts[1]),
+            };
+            let n = lines.entry(key.clone()).or_insert(0);
+            if key.ends_with('/') { *n += 1; }
+        }
+        let total = lines.len();
+        let mut out: Vec<String> = lines.into_iter().take(max_lines).map(|(k, n)| if n > 0 { format!("{k} ({n} files)") } else { k }).collect();
+        if total > max_lines { out.push(format!("... and {} more entries (use glob or list_dir to look further)", total - max_lines)); }
+        if out.is_empty() { "(the project folder is empty)".into() } else { format!("{} files in the project:\n{}", files.len(), out.join("\n")) }
+    }
+
     pub fn glob(&self, pattern: &str) -> Vec<String> {
         let mut out = Vec::new();
         self.walk(&mut |p| {
@@ -577,5 +600,17 @@ mod tests {
         assert!(glob_match("src/*.rs", "src/a.rs"));
         assert!(!glob_match("src/*.rs", "src/a/b.rs"));
         assert!(glob_match("?.txt", "a.txt"));
+    }
+
+    #[test]
+    fn the_project_map_shows_two_levels_and_summarises_deeper_folders() {
+        let d = tempfile::tempdir().unwrap();
+        let w = |p: &str| { let f = d.path().join(p); fs::create_dir_all(f.parent().unwrap()).unwrap(); fs::write(f, "x").unwrap(); };
+        w("README.md"); w("src/main.rs"); w("src/ui/app.rs"); w("src/ui/view.rs"); w("node_modules/x/index.js"); w("target/debug/big");
+        let ws = Workspace::new(vec![d.path().to_path_buf()]);
+        let m = ws.project_map(120);
+        assert!(m.contains("README.md") && m.contains("src/main.rs") && m.contains("src/ui/ (2 files)"), "{m}");
+        assert!(!m.contains("node_modules") && !m.contains("target"), "build and dependency folders are skipped: {m}");
+        assert!(ws.project_map(1).contains("more entries"), "long maps are cut with a hint");
     }
 }

@@ -69,6 +69,7 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec { name: "calculator", params: &["expr"], help: "do math", kind: ToolKind::Pure, modes: CHAT },
     ToolSpec { name: "read_file", params: &["path"], help: "read a file", kind: ToolKind::Read, modes: CODE },
     ToolSpec { name: "list_dir", params: &["path"], help: "list a folder", kind: ToolKind::Read, modes: CODE },
+    ToolSpec { name: "project_map", params: &[], help: "see the files and folders of the project at a glance (start here in a new project)", kind: ToolKind::Read, modes: CODE },
     ToolSpec { name: "glob", params: &["pattern"], help: "find files by name, e.g. src/**/*.rs", kind: ToolKind::Read, modes: CODE },
     ToolSpec { name: "grep", params: &["pattern"], help: "search text in all files", kind: ToolKind::Read, modes: CODE },
     ToolSpec { name: "edit_file", params: &["path", "old", "new"], help: "replace one exact text snippet in a file", kind: ToolKind::Write, modes: CODE },

@@ -4,6 +4,7 @@ import { AiMsg, ErrorRow, NoticeRow, SourcesRow, ThinkBlock, UserMsg, Working } 
 import { ResourceNotice } from "../components/ResourceNotice";
 import { useSystemUsage, useThermal } from "../lib/useUsage";
 import { setPref } from "../lib/modelPrefs";
+import { confirmDialog } from "../lib/confirm";
 import { InstallInline } from "../components/EngineInstall";
 import { ModelPicker, prettyModel } from "../components/ModelPicker";
 import { PosturePicker } from "../components/PosturePicker";
@@ -287,6 +288,21 @@ export function ChatScreen(p: Props) {
     if (ok) toast.ok(t("changes.undoAll.done", { n: ok }));
   }, [items, t]);
 
+  /** "Restore to here": undo the edits made after this message (newest first), so the files are as they were when it was sent. */
+  const restoreTo = useCallback(async (index: number) => {
+    const cid = idRef.current;
+    if (cid === null) return;
+    const ids = items.slice(index + 1).flatMap((it) => (it.kind === "tool" && it.card.status === "done" && (it.card.name === "edit_file" || it.card.name === "write_file") ? [it.card.id] : [])).reverse();
+    if (!ids.length) return;
+    if (!(await confirmDialog(t("chat.restore.confirm", { n: ids.length }), t("chat.restore"), false))) return;
+    let n = 0;
+    for (const id of ids) {
+      try { await backend.undoEdit(cid, id); n++; setItems((x) => x.map((it) => (it.kind === "tool" && it.card.id === id ? { ...it, card: { ...it.card, status: "undone" as const } } : it))); }
+      catch (e) { toast.error(cleanError(e)); break; }
+    }
+    if (n) toast.ok(t("changes.undoAll.done", { n }));
+  }, [items, t]);
+
   const slash = useCallback((id: string) => {
     if (id === "plan" || id === "ask" || id === "accept_edits" || id === "full") setSetting("posture", id);
     else if (id === "clear") p.onNewChat();
@@ -401,7 +417,8 @@ export function ChatScreen(p: Props) {
               <div className="thread">
                 {items.map((it, i) => {
                   switch (it.kind) {
-                    case "user": return <UserMsg key={it.key} text={it.text} onEdit={it.id !== undefined && !busy ? (nt) => editMessage(it, nt) : undefined} />;
+                    case "user": return <UserMsg key={it.key} text={it.text} onEdit={it.id !== undefined && !busy ? (nt) => editMessage(it, nt) : undefined}
+                      onRestore={isCode && !busy && items.slice(i + 1).some((x) => x.kind === "tool" && x.card.status === "done" && (x.card.name === "edit_file" || x.card.name === "write_file")) ? () => void restoreTo(i) : undefined} />;
                     case "ai": return <AiMsg key={it.key} text={it.text} live={it.live} stats={it.stats} origin={it.origin} onRetry={i === lastAiIdx && !busy ? () => void send({ regenerate: true }) : undefined} onContinue={i === lastAiIdx && !busy && it.stats?.truncated ? () => void send({ text: t("chat.continueMsg") }) : undefined} />;
                     case "think": return <ThinkBlock key={it.key} text={it.text} live={it.live} />;
                     case "tool": return <ToolCardView key={it.key} card={it.card} onDecide={(id, allow) => void backend.approveTool(id, allow)} onUndo={isCode ? (id) => void undo(id) : undefined} />;
