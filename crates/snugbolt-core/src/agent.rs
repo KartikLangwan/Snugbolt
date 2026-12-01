@@ -397,6 +397,9 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
     };
     let mut steps = 0usize;
     let mut open_todos = false;
+    // A search that found results, with no page read since: a second search is usually a loop (small models search again and
+    // again instead of opening the result that has the answer). The model is pointed at fetch_page instead.
+    let mut searched_unread = false;
     // Self-check: after changing files the agent is asked once to run the project's tests before it finishes.
     let mut edited = false;
     let mut verify_asked = false;
@@ -544,6 +547,9 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
                         host.emit(&StreamEvent::Tool { card });
                         format!("Invalid tool call: {e}. Fix the arguments and try again.")
                     }
+                    Ok(call) if call.name == "web_search" && searched_unread && flags.allows("fetch_page") => {
+                        "You already have search results above. Do not search again: call fetch_page on the link that best answers the question, then answer from that page.".to_string()
+                    }
                     Ok(call) => {
                         invalid_streak = 0;
                         out.tool_calls += 1;
@@ -556,7 +562,13 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
                         if *n > 2 {
                             "You already did this exact step. Try something different, or answer now.".to_string()
                         } else {
-                            execute_call(host, ws, posture, &card_id, &call)
+                            let r = execute_call(host, ws, posture, &card_id, &call);
+                            match call.name {
+                                "web_search" => searched_unread = !(r.starts_with("Error") || r.starts_with("No results") || r.starts_with("Denied") || r.starts_with("The user rejected")),
+                                "fetch_page" | "browser_open" => searched_unread = false,
+                                _ => {}
+                            }
+                            r
                         }
                     }
                 }
@@ -822,6 +834,19 @@ mod tests {
         let mut llm = Script(VecDeque::from(vec![call("1", "browser_tab", json!({"action": "list"})), say("ok")]), 0);
         run_agent_with(&mut llm, &mut host, &ws, Mode::Code, Posture::AcceptEdits, 4, flags, &mut msgs()).unwrap();
         assert_eq!(host.asked, 0, "listing tabs sends nothing");
+    }
+
+    #[test]
+    fn a_second_search_after_results_is_turned_into_reading_the_page() {
+        let ws = Workspace::default();
+        let flags = ToolFlags { web: true, ..ToolFlags::default() };
+        let mut llm = Script(VecDeque::from(vec![call("1", "web_search", json!({"query": "orion kettle price"})), call("2", "web_search", json!({"query": "orion kettle 2 price rupees"})), call("3", "fetch_page", json!({"url": "https://kettleworld.example/orion-2"})), say("2899")]), 0);
+        let mut host = TestHost::new(true);
+        let mut m = msgs();
+        let o = run_agent_with(&mut llm, &mut host, &ws, Mode::Chat, Posture::Ask, Mode::Chat.max_steps(), flags, &mut m).unwrap();
+        assert!(m.iter().any(|x| x.role == "tool" && x.content.contains("Do not search again")), "the repeat search is answered with a pointer to fetch_page");
+        assert_eq!(o.tool_calls, 2, "the search and the page read ran; the repeat search did not count");
+        assert_eq!(o.final_text, "2899");
     }
 
     #[test]
