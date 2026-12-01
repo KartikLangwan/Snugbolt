@@ -294,7 +294,7 @@ fn real_model_agent_flow() {
     let mut m = vec![ChatMsg::new("system", &snugbolt_core::prompt::build_system_prompt_for("2026-12-02", Mode::Chat, flags)), ChatMsg::new("user", "How much does the new Orion Kettle 2 cost? Look it up.")];
     let o = snugbolt_core::agent::run_agent_with(&mut c, &mut w, &Workspace::default(), Mode::Chat, Posture::Ask, Mode::Chat.max_steps(), flags, &mut m);
     let a1 = o.as_ref().map(|o| o.final_text.clone()).unwrap_or_default();
-    let ok1 = w.searched && w.fetched && a1.replace(',', "").contains("2899");
+    let ok1 = w.searched && w.fetched && a1.replace([',', ' ', '\u{a0}', '\u{202f}'], "").contains("2899");
     score += usize::from(ok1);
     eprintln!("AGENT search+read ok={ok1} tools={:?} answer={:?}", w.cards, a1.chars().take(120).collect::<String>());
     // 2. Math inside a real question: 2899 * 3, then the answer in words.
@@ -302,7 +302,7 @@ fn real_model_agent_flow() {
     let mut m2 = vec![ChatMsg::new("system", &snugbolt_core::prompt::build_system_prompt_for("2026-12-02", Mode::Chat, flags)), ChatMsg::new("user", "I want to buy 3 kettles at 2899 rupees each and 2 cups at 349 rupees each. What is the total? Calculate it exactly.")];
     let o2 = snugbolt_core::agent::run_agent_with(&mut c, &mut w2, &Workspace::default(), Mode::Chat, Posture::Ask, Mode::Chat.max_steps(), flags, &mut m2);
     let a2 = o2.as_ref().map(|o| o.final_text.clone()).unwrap_or_default();
-    let ok2 = a2.replace(',', "").contains("9395");
+    let ok2 = a2.replace([',', ' ', '\u{a0}', '\u{202f}'], "").contains("9395");
     score += usize::from(ok2);
     eprintln!("AGENT math ok={ok2} tools={:?} answer={:?}", w2.cards, a2.chars().take(120).collect::<String>());
     // 3. A request about the user's own app: no web search, a useful answer.

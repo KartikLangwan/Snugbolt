@@ -14,7 +14,7 @@ Same PC and engine (b12774, CPU only), with the rewritten start-up prompt. Two t
 
 | Model | Tool check | Own-app questions without a tool | Real file task | Multi-step tasks | Speed (words/s, CPU) |
 |---|---|---|---|---|---|
-| Granite 4.0 H-Tiny (MoE, 1B of 7B active) | 6/6 | 2/3 (used the code runner once) | passed | **2/3**: searched twice, never opened the page, then called the calculator; no price | **18.7** |
+| Granite 4.0 H-Tiny (MoE, 1B of 7B active) | 6/6 | 2/3 (used the code runner once) | passed | **2/3** before the fix (searched twice, never opened the page, then called the calculator; no price); **3/3 with the app's search-loop fix** (searched, read the page, answered 2899), but it called the calculator for "audit my app" and wrote a 30,000-character answer | **18.7** |
 | Qwen3.5 2B | 6/6 | 0/3 (reached for a tool) | passed | 3/3 | 12.9 |
 | gpt-oss 20B (MoE, 3.6B of 21B active) | 6/6 | 3/3 | passed | 3/3 | 10.9 |
 | Ministral 3 3B | 6/6 | 3/3 | passed | 3/3 | 9.9 |
@@ -28,10 +28,11 @@ fine-tune (1/6: never called a tool).
 
 What changed in the app because of this:
 - The app now stops the search loop seen with Granite: a second web search right after one that found results is answered with
-  "open the best result with fetch_page" (not counted as a call).
+  "open the best result with fetch_page" (not counted as a call). Re-run with Granite: it then read the page and answered right.
 - The catalog records the multi-step result (`.agent("3/3")`). A model that fell short there is not the default and not the light
   pick; untested models (too big for this PC) are not penalised. On a 16 GB PC without a graphics card the default is now
-  **Ministral 3 3B** (fast and 3/3); Granite stays in the list, described honestly, for people who want the fastest answers.
+  **Ministral 3 3B** (fast and 3/3, the steadiest small model); Granite (rank lowered below it: extra tool calls, very long
+  answers) is the light pick for the fastest answers.
   On a 6 GB graphics card the default stays Qwen3.5 4B; on 16 GB with room to spare, gpt-oss 20B gives the best reasoning.
 
 ## Tool-calling check (30 Nov 2026), run for real

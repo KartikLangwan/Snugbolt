@@ -74,7 +74,7 @@ pub const CANDIDATES: &[Candidate] = &[
     // could not find a file in a real project, and 134 s per question) are not in the list.
     c("unsloth/Qwen3.5-0.8B-GGUF", "Qwen3.5 0.8B", Role::Fast, 8, "Tiny and instant. For very old or small PCs", 0.8, 0.8, false).checked("6/6"),
     c("unsloth/Qwen3.5-2B-GGUF", "Qwen3.5 2B", Role::Fast, 20, "Very fast and dependable in multi-step tasks, light on memory, sees pictures", 2.0, 2.0, false).checked("6/6").agent("3/3"),
-    h("ibm-granite/granite-4.0-h-tiny-GGUF", "Granite 4.0 H-Tiny (MoE)", Role::Fast, 54, "The fastest here (only 1B of 7B active): great for quick questions, less steady in multi-step tasks (it may search again instead of reading the page)", 7.0, 1.0, true).checked("6/6").agent("2/3"),
+    h("ibm-granite/granite-4.0-h-tiny-GGUF", "Granite 4.0 H-Tiny (MoE)", Role::Fast, 48, "The fastest here (only 1B of 7B active): great for quick questions; long answers, and now and then it calls a tool it does not need", 7.0, 1.0, true).checked("6/6").agent("3/3"),
     c("mistralai/Ministral-3-3B-Instruct-2512-GGUF", "Ministral 3 3B", Role::General, 50, "Fast and the most dependable small model in real tasks (search, read, calculate); sees pictures", 3.4, 3.4, false).checked("6/6").agent("3/3"),
     c("unsloth/Qwen3-4B-Instruct-2507-GGUF", "Qwen3 4B Instruct", Role::General, 53, "Qwen's non-thinking 4B: answers at once, steady with tools in real tasks", 4.0, 4.0, false).checked("6/6").agent("3/3"),
     h("lmstudio-community/NVIDIA-Nemotron-3-Nano-4B-GGUF", "Nemotron 3 Nano 4B", Role::General, 55, "NVIDIA's hybrid Mamba model: very long context for little memory, steady with tools in real tasks", 4.0, 4.0, false).checked("6/6").agent("3/3"),
