@@ -294,7 +294,7 @@ fn real_model_agent_flow() {
     let mut m = vec![ChatMsg::new("system", &snugbolt_core::prompt::build_system_prompt_for("2026-12-02", Mode::Chat, flags)), ChatMsg::new("user", "How much does the new Orion Kettle 2 cost? Look it up.")];
     let o = snugbolt_core::agent::run_agent_with(&mut c, &mut w, &Workspace::default(), Mode::Chat, Posture::Ask, Mode::Chat.max_steps(), flags, &mut m);
     let a1 = o.as_ref().map(|o| o.final_text.clone()).unwrap_or_default();
-    let ok1 = w.searched && w.fetched && a1.contains("2899");
+    let ok1 = w.searched && w.fetched && a1.replace(',', "").contains("2899");
     score += usize::from(ok1);
     eprintln!("AGENT search+read ok={ok1} tools={:?} answer={:?}", w.cards, a1.chars().take(120).collect::<String>());
     // 2. Math inside a real question: 2899 * 3, then the answer in words.
