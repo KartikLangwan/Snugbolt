@@ -48,12 +48,13 @@ pub fn validate(p: &Provider) -> Result<(), String> {
 }
 
 fn is_private_host(url: &str) -> bool {
-    let host = url.trim_start_matches("http://").trim_start_matches("https://").split(['/', ':']).next().unwrap_or("").to_lowercase();
-    let second = |p: &str| host.strip_prefix(p).and_then(|r| r.split('.').next()).and_then(|n| n.parse::<u8>().ok());
-    host.starts_with("192.168.") || host.starts_with("10.") || host.ends_with(".local") || host.ends_with(".lan") || host.ends_with(".home.arpa")
-        || second("172.").map(|n| (16..32).contains(&n)).unwrap_or(false)
-        // 100.64.0.0/10: Tailscale and similar private overlay networks (a common way to reach Ollama on another PC)
-        || second("100.").map(|n| (64..128).contains(&n)).unwrap_or(false)
+    let host = crate::url_host(url);
+    // Only real addresses count: "10.example.com" or "192.168.evil.com" are internet names, not the home network.
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_private() || (ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1])), // + 100.64.0.0/10 (Tailscale)
+        Ok(std::net::IpAddr::V6(ip)) => (ip.segments()[0] & 0xfe00) == 0xfc00 || (ip.segments()[0] & 0xffc0) == 0xfe80,
+        Err(_) => !host.is_empty() && (host.ends_with(".local") || host.ends_with(".lan") || host.ends_with(".home.arpa")),
+    }
 }
 
 /// A server on this PC or the user's own network (Ollama, LM Studio, llama-server on another PC). Chats sent
@@ -100,6 +101,18 @@ pub fn friendly_http(e: ureq::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn internet_names_that_look_like_home_addresses_are_cloud() {
+        for u in ["http://10.example.com/v1", "http://192.168.evil.com/v1", "http://100.64.attacker.net/v1", "http://172.16.x.io/v1", "http://localhost.evil.com/v1"] {
+            assert!(!super::is_lan(u), "{u} must count as cloud");
+            let p = super::Provider { id: "x".into(), name: "x".into(), base_url: u.into(), models: vec![] };
+            assert!(super::validate(&p).is_err(), "{u}: plain http to the internet is refused");
+        }
+        for u in ["http://192.168.1.20:11434/v1", "http://10.0.0.5/v1", "http://100.100.1.2:8080/v1", "http://nas.local:1234/v1", "http://127.0.0.1:11434/v1", "http://[fd00::2]:11434/v1"] {
+            assert!(super::is_lan(u), "{u}");
+        }
+    }
+
     use super::*;
 
     #[test]

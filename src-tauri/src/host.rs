@@ -44,6 +44,9 @@ pub struct AppState {
     pub secrets: Arc<dyn SecretStore>,
     pub mcp: Mutex<HashMap<String, Arc<Mutex<McpClient>>>>,
     pub mcp_errors: Mutex<HashMap<String, String>>,
+    pub mcp_cache: Mutex<Option<Vec<ServerConfig>>>,
+    /// When a server last failed to start: it is not tried again on every message, only after a pause.
+    pub mcp_failed_at: Mutex<HashMap<String, std::time::Instant>>,
     pub web: Mutex<Option<crate::web::WebServer>>,
     /// The window's close button hides the app to the tray (true) or minimises it to the taskbar (false, the default).
     pub close_to_tray: AtomicBool,
@@ -81,7 +84,7 @@ impl AppState {
             store: Mutex::new(store), data_dir, portable, hardware: Mutex::new(None), engine: Mutex::new(None), opts: Mutex::new(EngineOpts::default()),
             loading: AtomicBool::new(false), busy: AtomicBool::new(false), installing: AtomicBool::new(false), cancel: Arc::new(AtomicBool::new(false)), install_cancel: AtomicBool::new(false), load_cancel: AtomicBool::new(false),
             approvals: Mutex::new(HashMap::new()), downloads: Mutex::new(HashMap::new()), search_cache: Mutex::new(QueryCache::default()), term_busy: AtomicBool::new(false), term_cancel: AtomicBool::new(false), term_cwd: Mutex::new(HashMap::new()),
-            secrets: Arc::new(Keychain), mcp: Mutex::new(HashMap::new()), mcp_errors: Mutex::new(HashMap::new()), web: Mutex::new(None), close_to_tray: AtomicBool::new(false), browser: Mutex::new(None), browser_show: AtomicBool::new(false), helper: Mutex::new(None),
+            secrets: Arc::new(Keychain), mcp: Mutex::new(HashMap::new()), mcp_errors: Mutex::new(HashMap::new()), mcp_cache: Mutex::new(None), mcp_failed_at: Mutex::new(HashMap::new()), web: Mutex::new(None), close_to_tray: AtomicBool::new(false), browser: Mutex::new(None), browser_show: AtomicBool::new(false), helper: Mutex::new(None),
             throttle: Arc::new(std::sync::atomic::AtomicU32::new(0)), thermal_on: AtomicBool::new(true), thermal_gpu: AtomicBool::new(true), thermal_cpu: AtomicBool::new(true), gpu_limit: std::sync::atomic::AtomicU32::new(snugbolt_runtime::thermal::DEFAULT_GPU_LIMIT), cpu_limit: std::sync::atomic::AtomicU32::new(snugbolt_runtime::thermal::DEFAULT_CPU_LIMIT), thermal: Mutex::new(ThermalStatus::default()),
         }
     }
@@ -91,11 +94,34 @@ impl AppState {
     pub fn save_providers(&self, v: &[Provider]) -> Result<(), String> {
         std::fs::write(self.data_dir.join("providers.json"), serde_json::to_string_pretty(v).unwrap()).map_err(|e| e.to_string())
     }
-    pub fn mcp_configs(&self) -> Vec<ServerConfig> {
+    /// The list as stored in `mcp.json` (secret values replaced by a marker).
+    fn mcp_configs_stored(&self) -> Vec<ServerConfig> {
         std::fs::read_to_string(self.data_dir.join("mcp.json")).map(|t| mcp::parse_config(&t)).unwrap_or_default()
     }
+    /// The servers with their real environment values and headers (from the OS keychain). Cached until the next save.
+    pub fn mcp_configs(&self) -> Vec<ServerConfig> {
+        if let Some(c) = self.mcp_cache.lock().unwrap().as_ref() { return c.clone(); }
+        let stored = self.mcp_configs_stored();
+        // A file from an older version holds keys in plain text: move them into the keychain now.
+        if mcp::has_plain_secrets(&stored) {
+            if let Err(e) = self.save_mcp_configs(&stored) {
+                // Used as they are for this run (cached, so this is not retried and logged on every message); the next start tries again.
+                snugbolt_runtime::applog::log("WARN", &format!("MCP keys could not be moved to the keychain: {e}"));
+                *self.mcp_cache.lock().unwrap() = Some(stored.clone());
+                return stored;
+            }
+            return self.mcp_configs();
+        }
+        let real = mcp::load_secrets(stored, self.secrets.as_ref());
+        *self.mcp_cache.lock().unwrap() = Some(real.clone());
+        real
+    }
+    /// Save the list: environment values and headers go to the OS keychain, the file keeps only their names.
     pub fn save_mcp_configs(&self, v: &[ServerConfig]) -> Result<(), String> {
-        std::fs::write(self.data_dir.join("mcp.json"), serde_json::to_string_pretty(v).unwrap()).map_err(|e| e.to_string())
+        let old = self.mcp_configs_stored();
+        let stored = mcp::store_secrets(v, &old, self.secrets.as_ref())?;
+        *self.mcp_cache.lock().unwrap() = None;
+        std::fs::write(self.data_dir.join("mcp.json"), serde_json::to_string_pretty(&stored).unwrap()).map_err(|e| e.to_string())
     }
     /// Start every enabled server that is not running yet (in parallel) and stop the ones that were turned off.
     /// A server that fails to start is remembered with its error and does not block the others.
@@ -105,13 +131,15 @@ impl AppState {
             let mut m = self.mcp.lock().unwrap();
             m.retain(|name, c| cfgs.iter().any(|x| &x.name == name && x.enabled) && c.try_lock().map(|mut c| c.is_alive()).unwrap_or(true));
         }
-        let todo: Vec<ServerConfig> = cfgs.into_iter().filter(|c| c.enabled && !self.mcp.lock().unwrap().contains_key(&c.name)).collect();
+        // A server that failed recently is not started again on every message (that made each send wait for it).
+        let recent = |n: &str| self.mcp_failed_at.lock().unwrap().get(n).map(|t| t.elapsed() < Duration::from_secs(60)).unwrap_or(false);
+        let todo: Vec<ServerConfig> = cfgs.into_iter().filter(|c| c.enabled && !self.mcp.lock().unwrap().contains_key(&c.name) && !recent(&c.name)).collect();
         let handles: Vec<_> = todo.into_iter().map(|c| std::thread::spawn(move || { let r = McpClient::connect(&c); (c.name, r) })).collect();
         for h in handles {
             if let Ok((name, r)) = h.join() {
                 match r {
-                    Ok(c) => { self.mcp_errors.lock().unwrap().remove(&name); self.mcp.lock().unwrap().insert(name, Arc::new(Mutex::new(c))); }
-                    Err(e) => { snugbolt_runtime::applog::log("WARN", &format!("MCP server \"{name}\": {e}")); self.mcp_errors.lock().unwrap().insert(name, e); }
+                    Ok(c) => { self.mcp_errors.lock().unwrap().remove(&name); self.mcp_failed_at.lock().unwrap().remove(&name); self.mcp.lock().unwrap().insert(name, Arc::new(Mutex::new(c))); }
+                    Err(e) => { snugbolt_runtime::applog::log("WARN", &format!("MCP server \"{name}\": {e}")); self.mcp_failed_at.lock().unwrap().insert(name.clone(), std::time::Instant::now()); self.mcp_errors.lock().unwrap().insert(name, e); }
                 }
             }
         }
@@ -283,6 +311,10 @@ pub struct TauriHost {
     /// The model file the helper (sub-agent) runs on, when the helper is on.
     pub helper_model: Option<PathBuf>,
     pending_image: Option<String>,
+    /// A screenshot stored for the user, put on the tool card of the step that took it.
+    card_image: Option<String>,
+    /// MCP servers may be used for this request (off for messages from browser access).
+    pub mcp_on: bool,
 }
 
 impl TauriHost {
@@ -315,7 +347,7 @@ impl TauriHost {
     }
 
     pub fn new(app: AppHandle, chat_id: i64, channel: Channel<StreamEvent>, root: Option<PathBuf>, web: bool, engine: String, cmd_timeout: Duration) -> Self {
-        Self { app, chat_id, channel, root, web, engine, cmd_timeout, origin: "local".into(), seg: String::new(), think_seg: String::new(), card_msgs: HashMap::new(), browser_on: false, vision: false, helper_model: None, pending_image: None }
+        Self { app, chat_id, channel, root, web, engine, cmd_timeout, origin: "local".into(), seg: String::new(), think_seg: String::new(), card_msgs: HashMap::new(), browser_on: false, vision: false, helper_model: None, pending_image: None, card_image: None, mcp_on: true }
     }
     fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) }
 
@@ -360,8 +392,11 @@ impl Host for MiniHost {
 }
 
 impl Host for TauriHost {
-    fn external_tools(&mut self) -> Vec<ExternalTool> { self.app.state::<AppState>().mcp_tools() }
-    fn call_external(&mut self, name: &str, args: &serde_json::Value) -> Result<String, String> { self.app.state::<AppState>().mcp_call(name, args) }
+    fn external_tools(&mut self) -> Vec<ExternalTool> { if self.mcp_on { self.app.state::<AppState>().mcp_tools() } else { Vec::new() } }
+    fn call_external(&mut self, name: &str, args: &serde_json::Value) -> Result<String, String> {
+        if !self.mcp_on { return Err("External tools are not available here.".into()); }
+        self.app.state::<AppState>().mcp_call(name, args)
+    }
     fn emit(&mut self, ev: &StreamEvent) {
         match ev {
             StreamEvent::Token { text } => self.seg.push_str(text),
@@ -411,7 +446,11 @@ impl Host for TauriHost {
     }
 
     fn run_code(&mut self, code: &str) -> Result<String, String> {
-        snugbolt_runtime::sandbox::run_js(code, Duration::from_secs(10))
+        // In a separate process (this app started in sandbox mode), so runaway code is killed instead of left running.
+        match std::env::current_exe() {
+            Ok(exe) => snugbolt_runtime::sandbox::run_js_isolated(&exe, code, Duration::from_secs(10)),
+            Err(_) => Err("could not start the sandbox".into()),
+        }
     }
 
 
@@ -429,6 +468,7 @@ impl Host for TauriHost {
 
     fn browser(&mut self, action: &str, args: &[String]) -> Result<String, String> {
         if !self.browser_on { return Err("The AI browser is turned off in Settings > Connections.".into()); }
+        self.card_image = None; // a picture belongs only to the step that took it
         let st = self.app.state::<AppState>();
         match action {
             "browser_open" => st.with_browser(|b| { b.navigate(&args[0])?; b.read() }),
@@ -449,11 +489,20 @@ impl Host for TauriHost {
             "browser_click" => st.with_browser(|b| { let r = b.click(&args[0])?; Ok(format!("{r}\n{}", b.read().unwrap_or_default())) }),
             "browser_type" => st.with_browser(|b| { let r = b.type_text(&args[0], &args[1])?; Ok(format!("{r}\n{}", b.read().unwrap_or_default())) }),
             "browser_screenshot" => {
-                let vision = self.vision;
-                let (shot, text) = st.with_browser(|b| Ok((if vision { Some(b.screenshot()?) } else { None }, b.read()?)))?;
-                match shot {
-                    Some(img) => { self.pending_image = Some(img); Ok("The screenshot follows as a picture in the next message. The page text is also here:\n".to_string() + &text.chars().take(1500).collect::<String>()) }
-                    None => Ok(format!("This model cannot see pictures, so here is the page as text instead:\n{text}")),
+                // A screenshot of an empty tab helps nobody: say what to do instead.
+                let (blank, shot, text) = st.with_browser(|b| {
+                    let i = b.info()?;
+                    if i.url == "about:blank" || i.url.is_empty() { return Ok((true, String::new(), String::new())); }
+                    Ok((false, b.screenshot_settled()?, b.read()?))
+                })?;
+                if blank { return Err("No page is open in the browser yet. Call browser_open with the address first, then take the screenshot.".into()); }
+                // The user sees every screenshot in the chat (as in Claude), whatever model is answering.
+                match crate::store_picture(&st.images_dir(), &shot) { Ok(name) => self.card_image = Some(name), Err(e) => snugbolt_runtime::applog::log("WARN", &format!("screenshot not stored: {e}")) }
+                if self.vision {
+                    self.pending_image = Some(shot);
+                    Ok("The screenshot is shown to the user in the chat and follows as a picture in the next message. The page text is also here:\n".to_string() + &text.chars().take(1500).collect::<String>())
+                } else {
+                    Ok(format!("The screenshot is shown to the user in the chat. This model cannot see pictures, so here is the page as text:\n{text}"))
                 }
             }
             other => Err(format!("unknown browser action: {other}")),
@@ -483,4 +532,5 @@ impl Host for TauriHost {
     }
 
     fn take_browser_image(&mut self) -> Option<String> { self.pending_image.take() }
+    fn take_card_image(&mut self) -> Option<String> { self.card_image.take() }
 }

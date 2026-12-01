@@ -13,6 +13,7 @@ const DEFAULT_LABELS: MdLabels = { copy: "Copy" };
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const escAttr = (s: string) => esc(s).replace(/"/g, "&quot;");
 const PH = "\u0001";
+const hostOf = (url: string) => { try { return new URL(url).hostname.toLowerCase().replace(/^www\./, ""); } catch { return ""; } };
 
 function emphasis(t: string): string {
   return t
@@ -29,9 +30,14 @@ export function inline(raw: string): string {
   let t = raw.replace(new RegExp(PH, "g"), "");
   // Code spans first: nothing inside them is formatted.
   t = t.replace(/(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g, (_, _f, c: string) => put(`<code>${esc(c.replace(/^ (.*) $/s, "$1"))}</code>`));
-  t = t.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label: string, url: string) =>
-    put(`<a href="${escAttr(url)}" target="_blank" rel="noopener noreferrer">${emphasis(esc(label))}</a>`));
-  t = t.replace(/\bhttps?:\/\/[^\s<>()[\]"'`]*[^\s<>()[\]"'`.,:;!?*_~]/g, (url) =>
+  // A link the model wrote shows where it really goes ("Docs (example.com)"): its words alone could name one site and open another.
+  t = t.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label: string, url: string) => {
+    const host = hostOf(url);
+    const shown = host && !label.toLowerCase().replace(/^www\./, "").includes(host) ? ` <span class="link-host">(${esc(host)})</span>` : "";
+    return put(`<a href="${escAttr(url)}" target="_blank" rel="noopener noreferrer">${emphasis(esc(label))}</a>${shown}`);
+  });
+  // \u0001 (a placeholder for code and links found above) never belongs to an address.
+  t = t.replace(/\bhttps?:\/\/[^\s<>()[\]"'`\u0001]*[^\s<>()[\]"'`.,:;!?*_~\u0001]/g, (url) =>
     put(`<a href="${escAttr(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a>`));
   t = emphasis(esc(t));
   return t.replace(new RegExp(`${PH}(\\d+)${PH}`, "g"), (_, i) => slots[Number(i)]);

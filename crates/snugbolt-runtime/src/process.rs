@@ -9,6 +9,39 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub const OUTPUT_CAP: usize = 20_000;
+/// Bytes kept from each pipe; the rest is read and thrown away (a command that prints gigabytes cannot fill the memory).
+const PIPE_KEEP: usize = 256 * 1024;
+/// After the command has ended (or was stopped), wait at most this long for its output pipes to close. A program it started in
+/// the background may keep them open for ever; we do not wait for it.
+const PIPE_GRACE: Duration = Duration::from_secs(2);
+
+/// A pipe being read on a thread, keeping at most `PIPE_KEEP` bytes (the rest is read and dropped).
+struct Drained { buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>, done: mpsc::Receiver<()> }
+
+impl Drained {
+    /// What was read: waits for the end of the pipe until `deadline`, then takes what is there so far.
+    fn take(&self, deadline: Instant) -> Vec<u8> {
+        let _ = self.done.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        std::mem::take(&mut *self.buf.lock().unwrap())
+    }
+}
+
+fn drain(mut r: impl Read + Send + 'static) -> Drained {
+    let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (tx, done) = mpsc::channel();
+    let b = buf.clone();
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 16 * 1024];
+        loop {
+            match r.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => { let mut keep = b.lock().unwrap(); let room = PIPE_KEEP.saturating_sub(keep.len()); keep.extend_from_slice(&chunk[..n.min(room)]); }
+            }
+        }
+        let _ = tx.send(());
+    });
+    Drained { buf, done }
+}
 
 pub fn run_shell(command: &str, cwd: &Path, timeout: Duration) -> Result<String, String> {
     #[cfg(windows)]
@@ -29,10 +62,8 @@ pub fn run_shell(command: &str, cwd: &Path, timeout: Duration) -> Result<String,
     let mut child = cmd.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("could not start: {e}"))?;
 
     // Read both pipes on threads so a chatty command can't block on a full pipe.
-    let mut out = child.stdout.take().unwrap();
-    let mut err = child.stderr.take().unwrap();
-    let t_out = std::thread::spawn(move || { let mut s = Vec::new(); let _ = out.read_to_end(&mut s); s });
-    let t_err = std::thread::spawn(move || { let mut s = Vec::new(); let _ = err.read_to_end(&mut s); s });
+    let t_out = drain(child.stdout.take().unwrap());
+    let t_err = drain(child.stderr.take().unwrap());
 
     let start = Instant::now();
     let status = loop {
@@ -50,8 +81,9 @@ pub fn run_shell(command: &str, cwd: &Path, timeout: Duration) -> Result<String,
             Err(e) => return Err(e.to_string()),
         }
     };
-    let so = String::from_utf8_lossy(&t_out.join().unwrap_or_default()).into_owned();
-    let se = String::from_utf8_lossy(&t_err.join().unwrap_or_default()).into_owned();
+    let end = Instant::now() + PIPE_GRACE;
+    let so = String::from_utf8_lossy(&t_out.take(end)).into_owned();
+    let se = String::from_utf8_lossy(&t_err.take(end)).into_owned();
     let mut text = so;
     if !se.trim().is_empty() {
         if !text.is_empty() && !text.ends_with('\n') {
@@ -129,6 +161,7 @@ pub fn run_shell_stream(command: &str, cwd: &Path, timeout: Duration, cancel: &A
     let mut sent = 0usize;
     let mut cut = false;
     let mut exit: Option<Exit> = None;
+    let mut ended_at: Option<Instant> = None;
     let mut handle = |is_err: bool, line: &str, sent: &mut usize, cut: &mut bool| {
         if *sent >= STREAM_MAX_BYTES {
             if !*cut {
@@ -146,6 +179,9 @@ pub fn run_shell_stream(command: &str, cwd: &Path, timeout: Duration, cancel: &A
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break, // both pipes closed
         }
+        // The command is over (ended, stopped or timed out) but something it started still holds the pipes: stop waiting.
+        if ended_at.is_none() && (exit.is_some() || matches!(child.try_wait(), Ok(Some(_)))) { ended_at = Some(Instant::now()); }
+        if ended_at.map(|t| t.elapsed() > PIPE_GRACE).unwrap_or(false) { break; }
         if exit.is_none() {
             if cancel.load(Ordering::Relaxed) {
                 kill_tree(child.id());
@@ -159,8 +195,9 @@ pub fn run_shell_stream(command: &str, cwd: &Path, timeout: Duration, cancel: &A
         }
     }
     let status = child.wait().map_err(|e| e.to_string())?;
+    // Reader threads still blocked on a pipe a background program holds end on their own when it closes; not joined here.
     for r in readers {
-        let _ = r.join();
+        if r.is_finished() { let _ = r.join(); }
     }
     Ok(exit.unwrap_or(Exit::Code(status.code().unwrap_or(-1))))
 }
@@ -175,13 +212,12 @@ pub fn run_capture(program: &str, args: &[&str], cwd: &Path, timeout: Duration) 
         cmd.creation_flags(0x0800_0000);
     }
     let mut child = cmd.spawn().map_err(|e| format!("could not run {program}: {e}"))?;
-    let mut out = child.stdout.take().unwrap();
-    let reader = std::thread::spawn(move || { let mut s = Vec::new(); let _ = out.read_to_end(&mut s); s });
+    let reader = drain(child.stdout.take().unwrap());
     let start = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(st)) => {
-                let text = String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned();
+                let text = String::from_utf8_lossy(&reader.take(Instant::now() + PIPE_GRACE)).into_owned();
                 return if st.success() { Ok(text) } else { Err(text) };
             }
             Ok(None) if start.elapsed() > timeout => {
@@ -220,6 +256,21 @@ mod tests {
         assert_eq!(ok.trim(), "hello");
         let bad = run_shell("echo oops 1>&2; exit 3", d.path(), Duration::from_secs(5)).unwrap();
         assert!(bad.contains("oops") && bad.contains("[exit code 3]"));
+    }
+
+    #[test]
+    fn huge_output_does_not_fill_the_memory_and_background_programs_do_not_hang_the_call() {
+        let d = tempfile::tempdir().unwrap();
+        let big = run_shell("head -c 50000000 /dev/zero | tr '\\0' x", d.path(), Duration::from_secs(20)).unwrap();
+        assert!(big.contains("[output cut]") && big.len() < OUTPUT_CAP * 2);
+        // A program left running in the background keeps stdout open: the call still returns soon after the command ends.
+        let t0 = Instant::now();
+        let r = run_shell("echo done; setsid sleep 30 &", d.path(), Duration::from_secs(10)).unwrap();
+        assert!(r.contains("done") && t0.elapsed() < Duration::from_secs(6), "{:?}", t0.elapsed());
+        let t0 = Instant::now();
+        let e = run_shell_stream("echo a; setsid sleep 30 &", d.path(), Duration::from_secs(10), &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        assert_eq!(e, Exit::Code(0));
+        assert!(t0.elapsed() < Duration::from_secs(6), "{:?}", t0.elapsed());
     }
 
     #[test]

@@ -36,9 +36,13 @@ The model can drive a real browser shown in the side panel. It is the PC's own E
 `--remote-debugging-port` on 127.0.0.1 and **its own empty profile folder** (no cookies or logins of the user), controlled over
 the DevTools protocol with one small websocket dependency (`tungstenite`). It is **off by default** (Settings > Connections).
 Tools (`browser_open/read/click/type/screenshot`) are sent to the model only while it is on. Safety: only http(s); addresses on
-this PC or the home network (loopback, private, link-local, `.local`, numeric forms) are refused for the AI, also after
-redirects and clicks; page text is trimmed and marked as untrusted data; clicking and typing are asked first (never in Plan mode,
-free in Full access); in Code mode opening a page asks first because project files could be smuggled out in a URL.
+this PC or the home network (loopback, private, link-local, `.local`, numeric forms, and public names that resolve to them)
+are refused for the AI, also after redirects and clicks; page text is trimmed and marked as untrusted data; clicking and typing are asked first (never in Plan mode,
+free in Full access); in Code mode opening a page, a new tab with an address and a web search ask first because project
+files could be smuggled out in a URL or query. Opening waits for the new page (the old one is tagged, so its "complete" state
+is not mistaken for the new page's). `browser_screenshot` waits until the page has settled (intros and fade-ins, at most ~4 s
+after load), refuses an empty tab with a hint to call `browser_open` first, and stores the picture as a chat picture: it is shown
+on the tool card in the chat (click for full size) for every model, and sent to the model only if it can see pictures.
 `tests/live_browser.rs` drives a real Chromium against a local page (open, read, click by words, type + Enter, screenshot).
 
 Tabs: each tab has its own DevTools connection (`/json/new`, `/json/activate`, `/json/close`); tabs a page opens by itself are
@@ -75,8 +79,15 @@ session meanwhile waits and goes out when the running answer is done.
 ## Safety model
 - Paths are resolved and must stay inside a workspace folder (symlinks and `..` cannot escape).
 - Dangerous commands (`rm -rf /`, `format`, `curl | sh`, ...) never run, in any mode.
-- The code interpreter is an in-process JavaScript engine with no file, network, process or module access,
-  bounded loops and recursion, and a time limit.
+- The code interpreter is a JavaScript engine (Boa) with no file, network, process or module access and bounded loops and
+  recursion. It runs in a separate process (the app started with `--snugbolt-run-js`), killed at the time limit and, on Windows,
+  capped at 768 MB by a job object: runaway code can neither keep a CPU busy nor crash the app.
+- Every engine the app starts needs a random per-run key (`LLAMA_API_KEY`, passed in the environment): other programs on the PC
+  and web pages probing local ports get 401 (only `/health` is open).
+- Engine and update downloads are checked against the SHA-256 GitHub publishes for each file (and their size).
+- MCP environment values and headers (often keys) are kept in the OS keychain; `mcp.json` keeps their names only.
+- Browser access forces Chat mode, Ask posture, no AI browser, no MCP and no model files for every message from the browser,
+  and cannot change desktop-only settings (posture, instructions, memory, tools, browser access itself).
 - Local engine traffic never goes through a proxy; downloads honor system certificates and proxy settings.
 - The engine never outlives the app: Windows job object, plus a stale-process cleanup at the next start.
 - No telemetry. Network use is limited to what the user asks: search, model downloads, engine updates.

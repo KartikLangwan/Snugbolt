@@ -50,12 +50,31 @@ pub(crate) fn http_local() -> ureq::Agent {
     ureq::AgentBuilder::new().timeout_connect(std::time::Duration::from_secs(5)).build()
 }
 
+/// The host of an http(s) address, lower-case, without user, port or IPv6 brackets ("" if there is none).
+pub fn url_host(url: &str) -> String {
+    let rest = url.trim();
+    let rest = rest.strip_prefix("http://").or_else(|| rest.strip_prefix("https://")).unwrap_or("");
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let auth = auth.rsplit('@').next().unwrap_or(auth);
+    let host = if let Some(r) = auth.strip_prefix('[') { r.split(']').next().unwrap_or("") } else { auth.rsplit_once(':').map(|(h, _)| h).unwrap_or(auth) };
+    host.to_lowercase()
+}
+
+/// An address on this PC. The whole host is compared: "http://localhost.evil.com" is not local.
 pub(crate) fn is_local_url(url: &str) -> bool {
-    url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost") || url.starts_with("http://[::1]")
+    let h = url_host(url);
+    h == "localhost" || h == "::1" || h.parse::<std::net::Ipv4Addr>().map(|ip| ip.is_loopback()).unwrap_or(false)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn look_alike_hosts_are_not_local() {
+        for u in ["http://localhost.evil.com/v1", "http://127.0.0.1.nip.io/", "https://example.com/?u=http://localhost"] { assert!(!super::is_local_url(u), "{u}"); }
+        assert!(super::is_local_url("http://user@localhost:11434/v1"));
+        assert_eq!(super::url_host("https://User@[::1]:8080/x"), "::1");
+    }
+
     #[test]
     fn local_urls_are_detected() {
         assert!(super::is_local_url("http://127.0.0.1:8080"));

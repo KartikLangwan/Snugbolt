@@ -4413,10 +4413,11 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "snugbolt"
-version = "1.4.2"
+version = "1.4.3"
 dependencies = [
  "base64 0.22.1",
  "dunce",
+ "getrandom 0.2.17",
  "serde",
  "serde_json",
  "snugbolt-core",
@@ -4431,7 +4432,7 @@ dependencies = [
 
 [[package]]
 name = "snugbolt-core"
-version = "1.4.2"
+version = "1.4.3"
 dependencies = [
  "dunce",
  "rusqlite",
@@ -4444,14 +4445,16 @@ dependencies = [
 
 [[package]]
 name = "snugbolt-runtime"
-version = "1.4.2"
+version = "1.4.3"
 dependencies = [
  "base64 0.22.1",
  "boa_engine",
+ "getrandom 0.2.17",
  "keyring",
  "pdf-extract",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "snugbolt-core",
  "sysinfo",
  "tempfile",

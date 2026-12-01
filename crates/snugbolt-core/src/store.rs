@@ -118,7 +118,11 @@ impl Store {
 
     /// Edit and resend: drop this message and everything after it.
     pub fn delete_from(&self, chat_id: i64, message_id: i64) -> Result<usize, StoreError> {
-        Ok(self.conn.execute("DELETE FROM messages WHERE chat_id=?1 AND id>=?2", params![chat_id, message_id])?)
+        // A summary that only covers messages before the edited one stays valid: keep it (compacting again is slow).
+        Ok(self.conn.execute(
+            "DELETE FROM messages WHERE chat_id=?1 AND id>=?2 AND NOT (role='summary' AND COALESCE(json_extract(content,'$.upto'), ?2) < ?2)",
+            params![chat_id, message_id],
+        )?)
     }
 
     /// Search chat titles and message text (what people and the assistant wrote, not tool output).
@@ -174,7 +178,8 @@ impl Store {
     /// Regenerate: drop everything after the last user message (old answer, tool cards, sources).
     pub fn delete_after_last_user(&self, chat_id: i64) -> Result<usize, StoreError> {
         let n = self.conn.execute(
-            "DELETE FROM messages WHERE chat_id=?1 AND id > COALESCE((SELECT MAX(id) FROM messages WHERE chat_id=?1 AND role='user'), 0)",
+            // Summaries written while answering (automatic compaction) cover only earlier messages: they are kept.
+            "DELETE FROM messages WHERE chat_id=?1 AND role<>'summary' AND id > COALESCE((SELECT MAX(id) FROM messages WHERE chat_id=?1 AND role='user'), 0)",
             params![chat_id],
         )?;
         Ok(n)
@@ -341,6 +346,27 @@ mod tests {
         s.add_message(c.id, "assistant", "a2", "local", 5).unwrap();
         assert_eq!(s.delete_from(c.id, q2.id).unwrap(), 2);
         assert_eq!(s.messages(c.id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn retry_and_edit_keep_a_summary_of_earlier_messages() {
+        let s = Store::open_in_memory().unwrap();
+        let c = s.create_chat("t", "chat", 1).unwrap();
+        let u1 = s.add_message(c.id, "user", "one", "local", 1).unwrap();
+        let a1 = s.add_message(c.id, "assistant", "ans1", "local", 2).unwrap();
+        let u2 = s.add_message(c.id, "user", "two", "local", 3).unwrap();
+        // automatic compaction while answering u2: covers up to a1, stored after u2
+        s.add_message(c.id, "summary", &format!("{{\"upto\":{},\"text\":\"Goal: x\"}}", a1.id), "local", 4).unwrap();
+        s.add_message(c.id, "assistant", "ans2", "local", 5).unwrap();
+        s.delete_after_last_user(c.id).unwrap();
+        let roles: Vec<String> = s.messages(c.id).unwrap().into_iter().map(|m| m.role).collect();
+        assert_eq!(roles, ["user", "assistant", "user", "summary"], "retry drops the answer, not the summary");
+        // editing u2 keeps it too (it covers only messages before u2)...
+        s.delete_from(c.id, u2.id).unwrap();
+        assert_eq!(s.messages(c.id).unwrap().iter().filter(|m| m.role == "summary").count(), 1);
+        // ...but editing u1 removes it (it covered u1)
+        s.delete_from(c.id, u1.id).unwrap();
+        assert!(s.messages(c.id).unwrap().is_empty());
     }
 
     #[test]

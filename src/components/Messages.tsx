@@ -7,11 +7,12 @@ import { hideToolMarkup, renderMarkdown } from "../lib/markdown";
 import { useSettings } from "../lib/settings";
 import type { Source } from "../lib/types";
 import { useT } from "../lib/useT";
+import { localizeError } from "../lib/errors";
 
 const picCache = new Map<string, string>();
 
-function Picture({ name }: { name: string }) {
-  const t = useT();
+/** A stored chat picture as a data URL (cached), or `missing`. */
+export function usePicture(name: string): { url: string | null; missing: boolean } {
   const [url, setUrl] = useState<string | null>(picCache.get(name) ?? null);
   const [missing, setMissing] = useState(false);
   useEffect(() => {
@@ -20,6 +21,12 @@ function Picture({ name }: { name: string }) {
     void backend.readImage(name).then((u) => { picCache.set(name, u); if (live) setUrl(u); }).catch(() => { if (live) setMissing(true); });
     return () => { live = false; };
   }, [name, url]);
+  return { url, missing };
+}
+
+function Picture({ name }: { name: string }) {
+  const t = useT();
+  const { url, missing } = usePicture(name);
   if (missing) return <span className="pic-missing">{t("pic.open")}?</span>;
   return url ? <img className="msg-pic" src={url} alt={t("pic.alt")} /> : <span className="msg-pic loading" />;
 }
@@ -175,7 +182,7 @@ export function SourcesRow({ items }: { items: Source[] }) {
 
 export function ErrorRow({ text }: { text: string }) {
   const t = useT();
-  return <div className="err-row"><Icon name="alert" size={16} /><div><b>{t("chat.error")}</b><div>{text}</div></div></div>;
+  return <div className="err-row"><Icon name="alert" size={16} /><div><b>{t("chat.error")}</b><div>{localizeError(text, t)}</div></div></div>;
 }
 
 /** A status line from the app itself, e.g. "Retrying (2/3): empty reply". */

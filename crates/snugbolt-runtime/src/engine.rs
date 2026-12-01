@@ -137,6 +137,9 @@ impl Engine {
         let log2 = log.try_clone().map_err(|e| EngineError::Spawn(e.to_string()))?;
 
         let mut cmd = Command::new(binary);
+        // Only this app may use the engine: other programs on the PC (or a web page probing local ports) get 401.
+        // Passed in the environment, not on the command line, so it does not show in process lists.
+        cmd.env("LLAMA_API_KEY", engine_key());
         cmd.args(build_args(model, port, opts)).stdout(Stdio::from(log)).stderr(Stdio::from(log2)).stdin(Stdio::null());
         if let Some(dir) = binary.parent() {
             cmd.current_dir(dir);
@@ -187,7 +190,7 @@ impl Engine {
 
     fn read_n_ctx(&self) -> Option<u32> {
         let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(3)).build();
-        let v: serde_json::Value = agent.get(&format!("{}/props", self.base_url())).call().ok()?.into_json().ok()?;
+        let v: serde_json::Value = agent.get(&format!("{}/props", self.base_url())).set("Authorization", &format!("Bearer {}", engine_key())).call().ok()?.into_json().ok()?;
         parse_n_ctx(&v)
     }
 
@@ -258,6 +261,42 @@ pub(crate) mod job {
             AssignProcessToJobObject(job as _, child.as_raw_handle() as _);
         }
     }
+
+    /// Like `assign`, in a job of its own that also caps the process's memory (the code sandbox): a script that allocates
+    /// without end is stopped by Windows instead of using up the PC's memory.
+    /// Returns the job; pass it to `close` once the process has ended.
+    pub fn assign_limited(child: &std::process::Child, max_bytes: usize) -> Option<isize> {
+        unsafe {
+            let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if h.is_null() { assign(child); return None; }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+            info.ProcessMemoryLimit = max_bytes;
+            SetInformationJobObject(h, JobObjectExtendedLimitInformation, &info as *const _ as *const _, std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
+            AssignProcessToJobObject(h, child.as_raw_handle() as _);
+            // Kept open while the process runs: closing it ends the process (KILL_ON_JOB_CLOSE), and so does the app exiting.
+            Some(h as isize)
+        }
+    }
+
+    pub fn close(job: Option<isize>) {
+        if let Some(h) = job { unsafe { windows_sys::Win32::Foundation::CloseHandle(h as _); } }
+    }
+}
+
+/// The access key of every engine this app starts (random for each run of the app). `/health` stays open; everything else
+/// needs `Authorization: Bearer <key>`.
+pub fn engine_key() -> &'static str {
+    static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        let mut b = [0u8; 24];
+        if getrandom::getrandom(&mut b).is_err() {
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+            b[..16].copy_from_slice(&t.to_le_bytes());
+            b[16..20].copy_from_slice(&std::process::id().to_le_bytes());
+        }
+        format!("sb-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>())
+    })
 }
 
 fn free_port() -> std::io::Result<u16> {

@@ -271,6 +271,14 @@ export const mock = {
     if (a.mode !== "code" && a.interpreter !== false && /\b(calculate|compute|sum of)\b/i.test(a.text)) {
       await tool({ id: "r1", name: "run_code", args: { code: "let t = 0; for (let i = 1; i <= 100; i++) t += i; t" }, status: "running", summary: "Run code", output: "=> 5050" }, false);
       text = "The sum of the numbers from 1 to 100 is **5050**. I checked it by running the code in the sandbox.";
+    } else if (a.browser && /\bscreenshot\b/i.test(a.text)) {
+      // The AI browser: open a page, take a screenshot; the picture shows on the tool card (as in the desktop app).
+      browserUrl = "https://example.com/";
+      await tool({ id: "b1", name: "browser_open", args: { url: browserUrl }, status: "running", summary: `Open in browser: ${browserUrl}`, output: "Page: Example Domain" }, false);
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="780"><rect width="100%" height="100%" fill="#0b0b0a"/><text x="550" y="330" font-size="96" font-weight="900" text-anchor="middle" font-family="sans-serif" fill="#f2f0ea">Example</text><text x="550" y="430" font-size="96" font-weight="900" text-anchor="middle" font-family="sans-serif" fill="#f2f0ea">Domain.</text><rect x="420" y="490" width="260" height="56" rx="28" fill="#d4ff3a"/><text x="550" y="527" font-size="22" text-anchor="middle" font-family="sans-serif" fill="#111">enter</text></svg>`;
+      images.set("shot-mock.png", "data:image/svg+xml;base64," + btoa(svg));
+      await tool({ id: "b2", name: "browser_screenshot", args: {}, status: "running", summary: "Screenshot of the browser page", output: "The screenshot is shown to the user in the chat.", image: "shot-mock.png" }, false);
+      text = "Here is the screenshot of **example.com**: a dark page with the title *Example Domain* and an **enter** button.";
     } else if (a.text.includes("[[image:")) {
       const n = (a.text.match(/\[\[image: /g) ?? []).length;
       text = loaded?.includes("gemma") ? `I can see ${n} picture${n > 1 ? "s" : ""}. It shows a large red square on a white background.` : "";

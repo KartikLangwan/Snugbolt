@@ -56,6 +56,7 @@ fn delete_chat(st: tauri::State<AppState>, id: i64) -> Res<()> {
         } else if m.role == "tool" {
             if let Ok(card) = serde_json::from_str::<snugbolt_core::agent::ToolCard>(&m.content) {
                 if card.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { let _ = std::fs::remove_file(st.undo_dir().join(format!("{}.json", card.id))); }
+                if let Some(name) = card.image.as_deref().filter(|n| safe_image_name(n)) { let _ = std::fs::remove_file(st.images_dir().join(name)); }
             }
         }
     }
@@ -157,6 +158,7 @@ fn engine_install(st: tauri::State<AppState>, backend: String, on_event: Channel
             if e != "cancelled" { snugbolt_runtime::applog::error(&format!("engine install: {} failed: {e}", asset.name)); }
             if e == "cancelled" { e } else if chosen == install::Backend::Cuda { format!("{e}. If this keeps failing, choose \"Vulkan\" or \"CPU\" in Settings > AI & Models and try again.") } else { e }
         })?;
+        install::verify_digest(&zip, asset.digest.as_deref()).map_err(|e| { snugbolt_runtime::applog::error(&format!("engine install: {}: {e}", asset.name)); e })?;
         before += size;
         say("unpack", before.min(grand.max(1)), grand.max(1));
         install::unzip(&zip, &dest).map_err(|e| { snugbolt_runtime::applog::error(&format!("engine install: unpacking {} failed: {e}", asset.name)); format!("Could not unpack {}: {e}", asset.name) })?;
@@ -568,7 +570,8 @@ struct McpToolInfo { name: String, description: String }
 fn mcp_info(st: &AppState) -> Vec<McpServerInfo> {
     let running = st.mcp.lock().unwrap();
     let errors = st.mcp_errors.lock().unwrap();
-    st.mcp_configs().into_iter().map(|config| {
+    // The UI never gets the stored values (keys): only a marker that means "saved".
+    snugbolt_runtime::mcp::mask_secrets(st.mcp_configs()).into_iter().map(|config| {
         let cl = running.get(&config.name);
         // A server that is in the middle of a tool call holds its lock; show it as running without waiting for it.
         let tools = cl.and_then(|c| c.try_lock().ok().map(|c| c.tools.iter().map(|t| McpToolInfo { name: t.name.clone(), description: t.description.chars().take(160).collect() }).collect())).unwrap_or_default();
@@ -588,6 +591,7 @@ fn mcp_save(st: tauri::State<AppState>, servers: Vec<snugbolt_runtime::mcp::Serv
         if !seen.insert(snugbolt_runtime::mcp::sanitize(&c.name).to_lowercase()) { return Err(format!("Two servers are called \"{}\". Names must be different.", c.name)); }
     }
     st.save_mcp_configs(&servers).map_err(err)?;
+    st.mcp_failed_at.lock().unwrap().clear(); // the user changed the list: try every server again now
     st.mcp_sync();
     Ok(mcp_info(&st))
 }
@@ -615,15 +619,18 @@ fn load_image_data_url(dir: &std::path::Path, name: &str) -> Result<String, Stri
 
 /// Store a picture chosen in the UI (already downscaled there) and return its file name.
 #[tauri::command(async)]
-fn save_image(st: tauri::State<AppState>, data_url: String) -> Res<String> {
+fn save_image(st: tauri::State<AppState>, data_url: String) -> Res<String> { store_picture(&st.images_dir(), &data_url) }
+
+/// Store a picture (a data URL) in the chat pictures folder and return its file name.
+pub fn store_picture(dir: &std::path::Path, data_url: &str) -> Res<String> {
     use base64::Engine as _;
     let (head, b64) = data_url.split_once(',').ok_or("not a picture")?;
     let ext = if head.starts_with("data:image/jpeg") { "jpg" } else if head.starts_with("data:image/png") { "png" } else if head.starts_with("data:image/webp") { "webp" } else { return Err("Only JPEG, PNG and WebP pictures are supported.".into()) };
     let bytes = base64::engine::general_purpose::STANDARD.decode(b64.trim()).map_err(|_| "The picture could not be read.".to_string())?;
     if bytes.len() > MAX_IMAGE_BYTES { return Err("That picture is too large.".into()); }
-    let dir = st.images_dir();
-    std::fs::create_dir_all(&dir).map_err(err)?;
-    let name = format!("p{:x}-{}.{ext}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0), bytes.len());
+    std::fs::create_dir_all(dir).map_err(err)?;
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let name = format!("p{:x}-{}-{}.{ext}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0), bytes.len(), SEQ.fetch_add(1, Ordering::Relaxed));
     std::fs::write(dir.join(&name), bytes).map_err(err)?;
     Ok(name)
 }
@@ -692,6 +699,9 @@ struct SendOpts {
     /// Send this answer to a cloud provider instead of the local engine (only when the user chose so).
     #[serde(default)]
     cloud: Option<CloudSel>,
+    /// Set by browser access (never read from the request): no MCP servers for this message.
+    #[serde(skip)]
+    no_external: bool,
 }
 
 #[derive(serde::Deserialize, Clone)]
@@ -765,14 +775,10 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
         match st.session_roots(opts.chat_id) { Ok(r) => r, Err(e) => { let _ = on_event.send(StreamEvent::Error { message: e }); return Ok(()); } }
     } else { Vec::new() };
 
-    {
-        let store = st.store.lock().unwrap();
-        if opts.regenerate { store.delete_after_last_user(opts.chat_id).map_err(err)?; }
-        else {
-            if let Some(from) = opts.edit_from { store.delete_from(opts.chat_id, from).map_err(err)?; }
-            let saved = store.add_message(opts.chat_id, "user", &opts.text, "local", now()).map_err(err)?;
-            let _ = on_event.send(StreamEvent::Saved { id: saved.id });
-        }
+    // A new message is kept even if no model can answer it yet (nothing is deleted for it).
+    if !opts.regenerate && opts.edit_from.is_none() {
+        let saved = st.store.lock().unwrap().add_message(opts.chat_id, "user", &opts.text, "local", now()).map_err(err)?;
+        let _ = on_event.send(StreamEvent::Saved { id: saved.id });
     }
     // Local engine unless the user explicitly chose a cloud model for this message. There is no automatic
     // switch between the two: a failure is shown, never silently retried somewhere else.
@@ -800,6 +806,17 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
         base = b;
     }
     let is_cloud = cloud_client.is_some();
+    // Retry and Edit delete messages: only now, with a model ready to answer. They used to delete the old answer first and
+    // then fail with "no model is loaded", losing it.
+    if opts.regenerate || opts.edit_from.is_some() {
+        let store = st.store.lock().unwrap();
+        if opts.regenerate { store.delete_after_last_user(opts.chat_id).map_err(err)?; }
+        else {
+            if let Some(from) = opts.edit_from { store.delete_from(opts.chat_id, from).map_err(err)?; }
+            let saved = store.add_message(opts.chat_id, "user", &opts.text, "local", now()).map_err(err)?;
+            let _ = on_event.send(StreamEvent::Saved { id: saved.id });
+        }
+    }
 
     // History: user/assistant text only, newest kept, trimmed to ~60% of the context window.
     // Servers on the user's network (Ollama) often run with a small context window (Ollama's default is
@@ -856,11 +873,11 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
         }
         m.content = format!("{note}{text}").trim().to_string();
     }
-    if st.mcp_configs().iter().any(|c| c.enabled) { st.mcp_sync(); }
+    if !opts.no_external && st.mcp_configs().iter().any(|c| c.enabled) { st.mcp_sync(); }
     // A picture in the new message is answered from the picture: no web search or browser for that message (small vision
     // models otherwise go looking for "the picture" online instead of looking at it).
     let pic = image_cost > 0;
-    let flags = ToolFlags { web: opts.web && !pic, interpreter: opts.interpreter, browser: opts.browser && !pic, helper: opts.helper_model.is_some(), recoveries: opts.max_retries.unwrap_or(5) as usize, ctx_tokens: ctx };
+    let flags = ToolFlags { web: opts.web && !pic, interpreter: opts.interpreter, browser: opts.browser && !pic, helper: opts.helper_model.is_some(), recoveries: opts.max_retries.unwrap_or(3) as usize, ctx_tokens: ctx };
     // The real model name goes into the prompt, so "which model are you?" gets a true answer.
     let model_name = match &opts.cloud {
         Some(sel) => sel.model.clone(),
@@ -895,6 +912,7 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     let mut host = host::TauriHost::new(app.clone(), opts.chat_id, on_event.clone(), ws.roots().first().cloned(), opts.web, opts.search_engine.clone(), std::time::Duration::from_secs(opts.cmd_timeout_secs.unwrap_or(120).clamp(5, 1800)));
     host.origin = origin;
     host.browser_on = opts.browser;
+    host.mcp_on = !opts.no_external;
     host.helper_model = opts.helper_model.as_ref().map(PathBuf::from).filter(|p| p.is_file() && (p.parent() == Some(st.models_dir().as_path()) || st.external_models().iter().any(|e| std::path::Path::new(e) == p.as_path())));
     host.vision = engine_sees;
     st.browser_show.store(opts.browser_window, Ordering::Relaxed);
@@ -979,7 +997,12 @@ fn orphan_pictures(st: &AppState) -> Vec<PathBuf> {
     let used: std::collections::HashSet<String> = {
         let store = st.store.lock().unwrap();
         let chats = store.list_chats().unwrap_or_default();
-        chats.iter().flat_map(|c| store.messages(c.id).unwrap_or_default()).filter(|m| m.role == "user").flat_map(|m| snugbolt_core::agent::split_image_markers(&m.content).1).collect()
+        chats.iter().flat_map(|c| store.messages(c.id).unwrap_or_default()).flat_map(|m| match m.role.as_str() {
+            "user" => snugbolt_core::agent::split_image_markers(&m.content).1,
+            // Browser screenshots shown on tool cards.
+            "tool" => serde_json::from_str::<snugbolt_core::agent::ToolCard>(&m.content).ok().and_then(|c| c.image).into_iter().collect(),
+            _ => Vec::new(),
+        }).collect()
     };
     std::fs::read_dir(st.images_dir()).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && !used.contains(&p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())).collect()).unwrap_or_default()
 }
@@ -1140,11 +1163,16 @@ fn update_install(app: AppHandle, url: String, size: u64, on_event: Channel<Inst
     let st = app.state::<AppState>();
     if st.portable { return Err("This is the portable version: download the new zip from the release page.".into()); }
     if !url.starts_with("https://github.com/KartikLangwan/") || !url.to_lowercase().ends_with(".exe") { return Err("Unexpected update address.".into()); }
+    // Ask GitHub again here (not the page): the installer must be the one the latest release lists, with its checksum.
+    let info = snugbolt_runtime::update::check(env!("CARGO_PKG_VERSION"))?.ok_or("No update was found.")?;
+    if info.installer.as_deref() != Some(url.as_str()) { return Err("Unexpected update address.".into()); }
+    let size = if info.installer_size > 0 { info.installer_size } else { size };
     let dir = st.data_dir.join("updates");
     std::fs::create_dir_all(&dir).map_err(err)?;
     let dest = dir.join(url.rsplit('/').next().unwrap_or("Snugbolt-setup.exe"));
     let never = std::sync::atomic::AtomicBool::new(false);
     install::download_to(&url, &dest, size, &never, &mut |d, t| { let _ = on_event.send(InstallEvent { stage: "engine".into(), done: d, total: t }); })?;
+    install::verify_digest(&dest, info.installer_digest.as_deref())?;
     snugbolt_runtime::applog::info(&format!("starting the update installer {}", dest.display()));
     std::process::Command::new(&dest).spawn().map_err(|e| format!("Could not start the installer: {e}"))?;
     if let Some(mut e) = st.engine.lock().unwrap().take() { e.stop(); }
@@ -1446,6 +1474,8 @@ fn show_main(app: &tauri::AppHandle) {
 }
 
 fn main() {
+    // The code sandbox runs in a copy of this program started with this flag: no window, no Tauri, just the script.
+    if std::env::args().nth(1).as_deref() == Some(snugbolt_runtime::sandbox::CHILD_FLAG) { snugbolt_runtime::sandbox::child_main(); }
     tauri::Builder::default()
         // Opening Snugbolt again (Start menu, shortcut) shows the running window instead of a second copy.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))

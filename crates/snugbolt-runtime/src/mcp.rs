@@ -284,8 +284,89 @@ pub fn import_json(text: &str) -> Result<Vec<ServerConfig>, String> {
     Ok(out)
 }
 
+/// What `mcp.json` holds instead of an environment value or header (they are often API keys): the value itself is in the
+/// OS keychain. The UI only ever sees this marker too, and sends it back for "unchanged".
+pub const SECRET_MARK: &str = "\u{2022}saved-in-keychain";
+
+fn secret_id(server: &str, kind: &str, key: &str) -> String {
+    format!("mcp:{}:{kind}:{key}", sanitize(server))
+}
+
+fn secret_maps(c: &ServerConfig) -> [(&'static str, &BTreeMap<String, String>); 2] { [("env", &c.env), ("header", &c.headers)] }
+
+/// Values in `new` go to the keychain and are replaced by the marker (a marker keeps what is stored). Secrets of entries that
+/// are gone from `new` (compared with `old`) are removed from the keychain. Returns the list to write to `mcp.json`.
+pub fn store_secrets(new: &[ServerConfig], old: &[ServerConfig], store: &dyn crate::secrets::SecretStore) -> Result<Vec<ServerConfig>, String> {
+    let mut out = new.to_vec();
+    for c in out.iter_mut() {
+        let name = c.name.clone();
+        for (kind, map) in [("env", &mut c.env), ("header", &mut c.headers)] {
+            for (k, v) in map.iter_mut() {
+                if v.is_empty() || v == SECRET_MARK { continue; }
+                store.set(&secret_id(&name, kind, k), v)?;
+                *v = SECRET_MARK.to_string();
+            }
+        }
+    }
+    for o in old {
+        for (kind, map) in secret_maps(o) {
+            for k in map.keys() {
+                let still = out.iter().any(|n| n.name == o.name && secret_maps(n).iter().any(|(nk, nm)| *nk == kind && nm.contains_key(k)));
+                if !still { let _ = store.delete(&secret_id(&o.name, kind, k)); }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The real values, for starting the servers (a marker becomes the stored value, or empty if it is missing).
+pub fn load_secrets(mut cfgs: Vec<ServerConfig>, store: &dyn crate::secrets::SecretStore) -> Vec<ServerConfig> {
+    for c in cfgs.iter_mut() {
+        let name = c.name.clone();
+        for (kind, map) in [("env", &mut c.env), ("header", &mut c.headers)] {
+            for (k, v) in map.iter_mut() {
+                if v == SECRET_MARK { *v = store.get(&secret_id(&name, kind, k)).ok().flatten().unwrap_or_default(); }
+            }
+        }
+    }
+    cfgs
+}
+
+/// The list as the UI may see it: every non-empty value is the marker.
+pub fn mask_secrets(mut cfgs: Vec<ServerConfig>) -> Vec<ServerConfig> {
+    for c in cfgs.iter_mut() {
+        for map in [&mut c.env, &mut c.headers] { for v in map.values_mut() { if !v.is_empty() { *v = SECRET_MARK.to_string(); } } }
+    }
+    cfgs
+}
+
+/// `mcp.json` from an older version still holds values in plain text.
+pub fn has_plain_secrets(cfgs: &[ServerConfig]) -> bool {
+    cfgs.iter().any(|c| secret_maps(c).iter().any(|(_, m)| m.values().any(|v| !v.is_empty() && v != SECRET_MARK)))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn env_values_and_headers_live_in_the_keychain_not_in_the_file() {
+        let store = crate::secrets::MemoryStore::default();
+        let mut c = ServerConfig { name: "gh".into(), enabled: true, kind: "stdio".into(), command: "x".into(), args: vec![], env: BTreeMap::new(), url: String::new(), headers: BTreeMap::new(), trusted: false };
+        c.env.insert("GITHUB_TOKEN".into(), "ghp_secret123".into());
+        c.headers.insert("Authorization".into(), "Bearer abc".into());
+        let saved = store_secrets(std::slice::from_ref(&c), &[], &store).unwrap();
+        let file = serde_json::to_string(&saved).unwrap();
+        assert!(!file.contains("ghp_secret123") && !file.contains("Bearer abc"), "{file}");
+        assert!(!has_plain_secrets(&saved) && has_plain_secrets(std::slice::from_ref(&c)));
+        assert_eq!(load_secrets(saved.clone(), &store)[0].env["GITHUB_TOKEN"], "ghp_secret123");
+        assert_eq!(mask_secrets(load_secrets(saved.clone(), &store))[0].env["GITHUB_TOKEN"], SECRET_MARK, "the UI never gets the value");
+        // Saving the masked list again (e.g. after switching the server off) keeps the value.
+        let again = store_secrets(&mask_secrets(saved.clone()), &saved, &store).unwrap();
+        assert_eq!(load_secrets(again.clone(), &store)[0].headers["Authorization"], "Bearer abc");
+        // Removing the server removes its secrets.
+        store_secrets(&[], &again, &store).unwrap();
+        assert_eq!(load_secrets(again, &store)[0].env["GITHUB_TOKEN"], "");
+    }
+
     use super::*;
 
     #[test]

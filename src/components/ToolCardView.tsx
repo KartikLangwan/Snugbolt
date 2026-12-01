@@ -1,9 +1,38 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Icon, type IconName } from "../lib/icons";
 import { parseTodo } from "../lib/todo";
 import type { ToolCard } from "../lib/types";
 import { FileActions } from "./FileActions";
 import { useT } from "../lib/useT";
+import { usePicture } from "./Messages";
+
+/** A browser screenshot on its tool card, always visible (like Claude shows what it looked at). Click to see it full size. */
+function Screenshot({ name, title }: { name: string; title: string }) {
+  const t = useT();
+  const { url, missing } = usePicture(name);
+  const [big, setBig] = useState(false);
+  useEffect(() => {
+    if (!big) return;
+    const k = (e: KeyboardEvent) => { if (e.key === "Escape") setBig(false); };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [big]);
+  if (missing) return <div className="tc-shot-missing muted">{t("shot.missing")}</div>;
+  if (!url) return <div className="tc-shot loading" />;
+  return (
+    <>
+      <button className="tc-shot" onClick={() => setBig(true)} title={t("shot.enlarge")} aria-label={t("shot.enlarge")} data-testid="tool-screenshot">
+        <img src={url} alt={title || t("shot.alt")} />
+      </button>
+      {big && (
+        <div className="lightbox" role="dialog" aria-modal="true" aria-label={t("shot.alt")} onClick={() => setBig(false)}>
+          <img src={url} alt={title || t("shot.alt")} />
+          <button className="lightbox-x" onClick={() => setBig(false)} aria-label={t("shot.close")}><Icon name="x" size={18} /></button>
+        </div>
+      )}
+    </>
+  );
+}
 
 const ICON: Record<string, IconName> = {
   read_file: "file", list_dir: "folder", glob: "search", grep: "search", edit_file: "edit", write_file: "edit",
@@ -41,6 +70,7 @@ export function ToolCardView({ card, onDecide, onUndo }: { card: ToolCard; onDec
         <span className="tc-status">{status}</span>
         {detail && <Icon name={show ? "chevronDown" : "chevronRight"} size={14} />}
       </button>
+      {card.image && <Screenshot name={card.image} title={card.summary ?? ""} />}
       {(card.name === "edit_file" || card.name === "write_file") && card.status === "done" && card.args.path && <div className="tc-files"><span className="muted tn">{card.args.path}</span><FileActions path={card.args.path} /></div>}
       {show && detail && (
         <div className="tc-body">

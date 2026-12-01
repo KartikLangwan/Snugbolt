@@ -50,4 +50,12 @@ describe("markdown", () => {
   it("renders quotes with inner blocks", () => {
     expect(md("> - a\n> - b")).toBe("<blockquote><ul><li>a</li><li>b</li></ul></blockquote>");
   });
+  it("a link the model wrote shows its real site, and an address next to code stays intact", () => {
+    expect(md("[Your bank](https://evil.example/login)")).toContain('</a> <span class="link-host">(evil.example)</span>');
+    expect(md("[docs on example.com](https://www.example.com/docs)")).not.toContain("link-host");
+    const h = md("open https://a.com`x`");
+    expect(h).toContain('href="https://a.com"');
+    expect(h).toContain("<code>x</code>");
+    expect(h).not.toContain("\u0001");
+  });
 });

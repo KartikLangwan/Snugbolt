@@ -58,7 +58,19 @@ jobs:
             - `Snugbolt_*_x64-setup.exe`: installer
             - `Snugbolt-portable.zip`: no install, all data stays next to the app
 
-            **New in 1.4.2:**
+            **New in 1.4.3:**
+            - **Screenshots in the chat** (like Claude): when the AI takes a screenshot in the AI browser, the picture shows in the chat on its step. Click it to see it full size. It works with every model; models that can see pictures also get it.
+            - **No more blank screenshots**: sites that play an intro or fade in (common on portfolios) were captured in their first fraction of a second and looked empty ("about:blank"). Snugbolt now waits until the page has settled. Opening a page waits for the new page to arrive, and a screenshot asked for before any page is open tells the AI to open the page first.
+            - **Safer browser access** (phone or another PC): messages from the browser always run in Chat mode, ask before acting, and get no AI browser, MCP tools or model files; the browser cannot change desktop settings such as the permission mode or your instructions.
+            - **Safer Code mode**: in Accept-edits, git commands that change branches or write files (`git branch -D`, `--output`, ...) now ask first; a web search and a new browser tab with an address ask first, like opening a page.
+            - **Cloud or local, never confused**: internet servers whose names look like home addresses (`10.example.com`) are treated as cloud: https required, Cloud badge and the first-send warning.
+            - **Code sandbox in its own process**: runaway code is stopped at the time limit (and capped at 768 MB) instead of keeping a CPU busy.
+            - **The local engine is private to Snugbolt**: it needs a random key each run, so other programs and web pages cannot use it.
+            - **Checked downloads**: the engine and app updates are verified against the checksums GitHub publishes.
+            - **MCP keys in the Windows Credential Manager**: environment values and headers of MCP servers are moved out of `mcp.json`.
+            - Fixes: Retry or Edit no longer lose the answer when no model is loaded; the compact model setting is used for automatic compacting; a compacting summary survives Retry and Edit; Chat uses at most 3 tool calls per message; huge command output no longer fills the memory and a program left running in the background no longer hangs a command; error messages appear in Hindi when Hindi is chosen; links the model writes show their real website.
+
+            **In 1.4.2:**
             - **See the AI at work in the browser** (like computer use in Claude): a line above the page says what the AI just did ("AI opened kettle-shop.com", "AI clicked “See prices”", "AI typed ..."), a blue AI cursor glides to where it clicks or types, and the address bar follows every page it opens.
             - **AI browser, rebuilt**: the AI can open several **tabs**, switch between them, read them, scroll, press keys and click by text or by position on a screenshot. The Browser panel has a tab strip and a cleaner address bar, lays each page out for the panel's width so it is readable, and you can click, scroll and type on the page yourself. Pages the AI opens now always show up in the panel (a browser left over from a crashed run no longer blocks it).
             - **Compacting** (like Claude Code): near the end of the context window (about 90 percent, any window size, 4k included) the whole chat, with every message you wrote, goes to a compact model that writes a summary (goal, requests, facts and file names, what is done, what is open). The main model then starts over from that summary, and the summary shows in the chat (click to read it). Recommended compact model: Huihui Qwen3.5 0.8B (uncensored, 0.5 GB, one click in Settings > AI & Models; loaded only for the summary). Tested for real: it kept every fact of a long chat in about 10 seconds. /compact does it any time.

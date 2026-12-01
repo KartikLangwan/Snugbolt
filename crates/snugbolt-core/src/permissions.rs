@@ -63,11 +63,24 @@ pub fn classify_command(cmd: &str) -> CmdClass {
     // "Safe" commands run without asking in Accept-edits mode, so they must stay inside the project:
     // no absolute paths, no home folder, no `..`, no variables that could point elsewhere.
     let stays_inside = w[1..].iter().all(|a| !looks_outside(a));
-    if stays_inside && (SAFE_FIRST.contains(&first) || (first == "git" && SAFE_GIT.contains(&second))) {
+    if stays_inside && (SAFE_FIRST.contains(&first) || (first == "git" && SAFE_GIT.contains(&second) && git_reads_only(second, &w[2..]))) {
         CmdClass::Safe
     } else {
         CmdClass::Normal
     }
+}
+
+/// A git subcommand from SAFE_GIT that only reads with these arguments. `git branch NAME`, `-d`, `-D`, `-m`, `-f` create, delete,
+/// rename or move branches; `--output` writes a file; `--ext-diff` / `--textconv` run programs from the repository's config.
+fn git_reads_only(sub: &str, args: &[String]) -> bool {
+    if args.iter().any(|a| a.starts_with("--output") || a == "--ext-diff" || a == "--textconv" || a.starts_with("--exec")) {
+        return false;
+    }
+    if sub == "branch" {
+        const LISTING: &[&str] = &["-a", "--all", "-r", "--remotes", "-l", "--list", "-v", "-vv", "--verbose", "--show-current", "--merged", "--no-merged", "--contains"];
+        return args.iter().all(|a| LISTING.contains(&a.as_str()));
+    }
+    true
 }
 
 /// Split one command segment into words (quotes removed), dropping wrappers like `sudo` and an `.exe` suffix.
@@ -191,6 +204,17 @@ pub fn decide_external(posture: Posture, trusted: bool) -> Decision {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_commands_that_change_things_are_not_safe() {
+        for c in ["git branch -D main", "git branch -d old", "git branch -f main HEAD~5", "git branch -m new", "git branch newname", "git diff --output=src/main.rs", "git log --output=x", "git diff --ext-diff", "git show --textconv HEAD"] {
+            assert_eq!(classify_command(c), CmdClass::Normal, "{c}");
+            assert_eq!(decide(Posture::AcceptEdits, ToolKind::Exec, Some(c)), Decision::Ask, "{c}");
+        }
+        for c in ["git branch", "git branch -a", "git branch --show-current", "git diff", "git diff --stat", "git log --oneline -5", "git status"] {
+            assert_eq!(classify_command(c), CmdClass::Safe, "{c}");
+        }
+    }
 
     #[test]
     fn external_tools_follow_the_posture() {

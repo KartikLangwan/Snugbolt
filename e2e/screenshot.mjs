@@ -1,0 +1,27 @@
+// Browser screenshots show in the chat (mock backend): the AI's screenshot step carries the picture, it opens full size and Esc closes it.
+import { createRequire } from "node:module";
+const { chromium } = createRequire(import.meta.url)("playwright");
+const URL = process.env.URL ?? "http://localhost:4173";
+let failures = 0;
+const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); if (!c) failures++; };
+const b = await chromium.launch();
+const p = await b.newPage({ viewport: { width: 1360, height: 840 } });
+const errors = []; p.on("pageerror", (e) => errors.push(String(e)));
+await p.goto(URL); await p.waitForSelector(".empty-hero");
+await p.keyboard.press("Control+4"); await p.waitForSelector(".settings-overlay");
+await p.click(".nav-item:has-text('AI browser')"); await p.click("[data-testid=sw-aiBrowser]");
+await p.keyboard.press("Escape"); await p.waitForSelector(".empty-hero");
+await p.click(".model-chip"); await p.click(".menu-item:has-text('Qwen3 4B')"); await p.waitForSelector(".model-chip .dot.on");
+await p.fill("textarea", "browser kholo aur example.com ka screenshot lo"); await p.keyboard.press("Enter");
+await p.waitForSelector("[data-testid=tool-screenshot] img", { timeout: 15000 });
+await p.waitForSelector(".composer .send:not(.stop)", { timeout: 20000 });
+ok(true, "the screenshot step shows the picture in the chat");
+ok((await p.locator(".toolcard:has([data-testid=tool-screenshot]) .tc-sum").innerText()).includes("Screenshot"), "the card says it is a screenshot");
+await p.click("[data-testid=tool-screenshot]"); await p.waitForSelector(".lightbox img");
+ok(true, "clicking it opens it full size");
+await p.keyboard.press("Escape");
+ok((await p.locator(".lightbox").count()) === 0, "Esc closes the full-size view");
+ok(errors.length === 0, "no page errors" + (errors.length ? ": " + errors.join("; ") : ""));
+await b.close();
+console.log(failures ? `${failures} failed` : "all passed");
+process.exit(failures ? 1 : 0);

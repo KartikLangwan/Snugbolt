@@ -1,6 +1,6 @@
 [package]
 name = "snugbolt"
-version = "1.4.2"
+version = "1.4.3"
 edition = "2021"
 description = "Snugbolt: fast AI that stays home."
 publish = false
@@ -21,3 +21,5 @@ tauri-plugin-opener = "2"
 # Browser access (an optional local web server, like Ollama's): small, no async runtime.
 tiny_http = "0.12"
 tauri-plugin-single-instance = "2"
+# OS random numbers for the browser-access token (already in the dependency tree through Tauri).
+getrandom = "0.2"

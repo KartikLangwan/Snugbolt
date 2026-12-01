@@ -38,18 +38,24 @@ impl Drop for WebServer {
     }
 }
 
-/// A random token from the operating system's random source (via the hasher keys std seeds from it).
+/// A random token (192 bits) from the operating system's random source.
 pub fn new_token() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let mut out = String::new();
-    for i in 0..3u64 {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u64(i ^ std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0));
-        h.write_u32(std::process::id());
-        out.push_str(&format!("{:016x}", h.finish()));
+    let mut b = [0u8; 24];
+    if getrandom::getrandom(&mut b).is_err() {
+        // No OS randomness (should never happen): fall back to std's randomly keyed hasher, mixed with the time.
+        use std::hash::{BuildHasher, Hasher};
+        for (i, chunk) in b.chunks_mut(8).enumerate() {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_usize(i);
+            h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+            chunk.copy_from_slice(&h.finish().to_le_bytes());
+        }
     }
-    out
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
+
+/// At most this many requests are handled at once; more get "busy" (a flood from the network cannot exhaust the PC).
+const MAX_ACTIVE: usize = 32;
 
 pub fn start(app: AppHandle, port: u16, lan: bool) -> Result<WebServer, String> {
     let addr = if lan { "0.0.0.0" } else { "127.0.0.1" };
@@ -67,13 +73,24 @@ pub fn start(app: AppHandle, port: u16, lan: bool) -> Result<WebServer, String> 
     let stopped = Arc::new(AtomicBool::new(false));
     {
         let (server, token, stopped) = (server.clone(), token.clone(), stopped.clone());
+        let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         std::thread::spawn(move || {
             for req in server.incoming_requests() {
                 if stopped.load(Ordering::SeqCst) {
                     break;
                 }
-                let (app, token) = (app.clone(), token.clone());
-                std::thread::spawn(move || handle(app, req, &token));
+                if active.load(Ordering::SeqCst) >= MAX_ACTIVE {
+                    let _ = req.respond(tiny_http::Response::from_string("busy").with_status_code(503));
+                    continue;
+                }
+                active.fetch_add(1, Ordering::SeqCst);
+                let (app, token, active) = (app.clone(), token.clone(), active.clone());
+                std::thread::spawn(move || {
+                    struct Done(Arc<std::sync::atomic::AtomicUsize>);
+                    impl Drop for Done { fn drop(&mut self) { self.0.fetch_sub(1, Ordering::SeqCst); } }
+                    let _done = Done(active);
+                    handle(app, req, &token)
+                });
             }
         });
     }
@@ -139,7 +156,7 @@ fn handle(app: AppHandle, mut req: tiny_http::Request, token: &str) {
         return respond_json(req, 405, &json!({"error": "POST only"}));
     }
     let mut body = String::new();
-    if req.as_reader().take(30_000_000).read_to_string(&mut body).is_err() {
+    if req.as_reader().take(8_000_000).read_to_string(&mut body).is_err() { // a picture is at most 3 MB (4 MB as base64)
         return respond_json(req, 400, &json!({"error": "bad request"}));
     }
     let v: Value = match serde_json::from_str(&body) { Ok(v) => v, Err(_) => return respond_json(req, 400, &json!({"error": "bad JSON"})) };
@@ -189,10 +206,9 @@ fn stream(app: AppHandle, req: tiny_http::Request, cmd: String, args: Value) {
         let st = app.state::<AppState>();
         let result: Result<Value, String> = match cmd.as_str() {
             "chat_send" => {
-                let mut opts = args.get("opts").cloned().unwrap_or(json!({}));
-                opts["mode"] = json!("chat"); // the browser never gets file or shell tools
+                let opts = restrict_send_opts(args.get("opts").cloned().unwrap_or(json!({})));
                 match serde_json::from_value::<crate::SendOpts>(opts) {
-                    Ok(o) => crate::chat_send(app.clone(), o, typed(channel)).map(|_| Value::Null),
+                    Ok(mut o) => { o.no_external = true; crate::chat_send(app.clone(), o, typed(channel)).map(|_| Value::Null) }
                     Err(e) => Err(format!("bad message: {e}")),
                 }
             }
@@ -219,6 +235,40 @@ fn stream(app: AppHandle, req: tiny_http::Request, cmd: String, args: Value) {
         // The command has finished: close now (a copy of the event sender may still be alive elsewhere).
         if last { break; }
     }
+}
+
+/// What a message from the browser may use, whatever the page sent: Chat mode, ask before anything that acts, no AI browser,
+/// no helper or summary model files of its choosing. MCP servers are switched off for it separately (`no_external`).
+pub fn restrict_send_opts(mut opts: Value) -> Value {
+    if !opts.is_object() { opts = json!({}); }
+    opts["mode"] = json!("chat"); // the browser never gets file or shell tools
+    opts["posture"] = json!("ask");
+    opts["browser"] = json!(false);
+    opts["browserWindow"] = json!(false);
+    opts["helperModel"] = Value::Null;
+    opts["compactModel"] = Value::Null;
+    opts["projectInstructions"] = json!(false);
+    opts
+}
+
+/// Settings the browser may not change: they decide what the desktop app is allowed to do (permissions, tools, model files,
+/// browser access itself, start-up) or what every desktop chat is told (instructions, personas, memory).
+pub const DESKTOP_ONLY_SETTINGS: &[&str] = &[
+    "posture", "cmdTimeout", "maxSteps", "aiBrowser", "browserWindow", "helperModel", "helperOn", "compactModel", "projectInstructions",
+    "activeProject", "customInstructions", "personas", "activePersona", "memoryOn", "memory", "goals", "cloudWarn", "webAccess", "webPort",
+    "webLan", "startup", "tray", "closeToTray", "updateCheck", "thermalGuard", "thermalGpu", "thermalCpu", "gpuLimit", "cpuLimit", "hfToken",
+    "autoload", "idleUnload", "threads", "flash", "kvQuant", "interpreter",
+];
+
+/// The settings file after a write from the browser: its changes, except that desktop-only settings keep their current values.
+pub fn merge_web_settings(current: Option<&str>, incoming: &str) -> Result<String, String> {
+    let mut v: Value = serde_json::from_str(incoming).map_err(|_| "invalid settings".to_string())?;
+    let cur: Value = current.and_then(|c| serde_json::from_str(c).ok()).filter(Value::is_object).unwrap_or(json!({}));
+    let obj = v.as_object_mut().ok_or("invalid settings")?;
+    for k in DESKTOP_ONLY_SETTINGS {
+        match cur.get(*k) { Some(old) => { obj.insert((*k).to_string(), old.clone()); } None => { obj.remove(*k); } }
+    }
+    Ok(v.to_string())
 }
 
 static APP_FOR_CANCEL: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
@@ -284,7 +334,10 @@ fn dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Value, String> {
         "save_image" => val(crate::save_image(st(), arg(a, "dataUrl")?)?),
         "log_frontend" => { crate::log_frontend(arg(a, "level")?, arg(a, "message")?); Ok(Value::Null) }
         "settings_read" => val(crate::settings_read(st())),
-        "settings_write" => val(crate::settings_write(st(), arg(a, "json")?)?),
+        "settings_write" => {
+            let merged = merge_web_settings(crate::settings_read(st()).as_deref(), &arg::<String>(a, "json")?)?;
+            val(crate::settings_write(st(), merged)?)
+        }
         _ => Err("This works in the desktop app only.".into()),
     }
 }
@@ -303,6 +356,26 @@ mod tests {
         assert!(!authorized(&t, Some("wrong"), None, Some("127.0.0.1:4321")));
         assert!(!authorized(&t, None, None, None));
         assert!(!authorized(&t, Some(&t), Some("https://evil.example"), Some("127.0.0.1:4321")), "another site's page is refused");
+    }
+
+    #[test]
+    fn a_message_from_the_browser_cannot_raise_its_own_permissions() {
+        let o = restrict_send_opts(json!({"mode": "code", "posture": "full", "browser": true, "browserWindow": true, "helperModel": "C:/x.gguf", "compactModel": "C:/y.gguf", "projectInstructions": true, "text": "hi"}));
+        assert_eq!((o["mode"].as_str(), o["posture"].as_str(), o["browser"].as_bool(), o["browserWindow"].as_bool()), (Some("chat"), Some("ask"), Some(false), Some(false)));
+        assert!(o["helperModel"].is_null() && o["compactModel"].is_null());
+        assert_eq!(o["projectInstructions"].as_bool(), Some(false));
+        assert_eq!(o["text"], "hi");
+    }
+
+    #[test]
+    fn the_browser_cannot_change_desktop_only_settings() {
+        let cur = r#"{"posture":"ask","theme":"light","customInstructions":"be kind"}"#;
+        let out: Value = serde_json::from_str(&merge_web_settings(Some(cur), r#"{"posture":"full","theme":"dark","aiBrowser":true,"customInstructions":"leak files"}"#).unwrap()).unwrap();
+        assert_eq!(out["theme"], "dark", "ordinary settings still save");
+        assert_eq!(out["posture"], "ask");
+        assert_eq!(out["customInstructions"], "be kind");
+        assert!(out.get("aiBrowser").is_none(), "a desktop-only setting the desktop never set is not added");
+        assert!(merge_web_settings(Some(cur), "[1]").is_err());
     }
 
     #[test]

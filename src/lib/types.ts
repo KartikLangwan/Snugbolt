@@ -26,6 +26,8 @@ export interface ToolCard {
   summary?: string | null;
   output?: string | null;
   diff?: DiffLine[] | null;
+  /** A browser screenshot for the user: a stored chat picture's file name. */
+  image?: string | null;
 }
 
 export type StreamEvent =

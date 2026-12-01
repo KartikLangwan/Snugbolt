@@ -143,7 +143,10 @@ impl Workspace {
     /// Returns (text, truncated). Refuses binary files.
     pub fn read_file(&self, p: &str) -> R<(String, bool)> {
         let path = self.resolve(p)?;
-        let bytes = fs::read(&path).map_err(|_| WsError::NotFound(p.into()))?;
+        // Only what can be shown is read (a 10 GB log file is not loaded into memory to show 200 KB of it).
+        let mut bytes = Vec::new();
+        use std::io::Read;
+        fs::File::open(&path).and_then(|f| f.take(READ_MAX_BYTES as u64 + 1).read_to_end(&mut bytes)).map_err(|_| WsError::NotFound(p.into()))?;
         if bytes.contains(&0) {
             return Err(WsError::Other("binary file, not shown".into()));
         }

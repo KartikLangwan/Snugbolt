@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.4.2-3d68f2">
+  <img alt="version" src="https://img.shields.io/badge/version-1.4.3-3d68f2">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011-1c2130">
   <img alt="local first" src="https://img.shields.io/badge/local--first-no%20telemetry-1a7a4c">
 </p>
@@ -30,7 +30,7 @@ Get the latest build from **[Releases](https://github.com/KartikLangwan/snugbolt
 
 | File | What it is |
 |---|---|
-| `Snugbolt_1.4.2_x64-setup.exe` | Installer (adds a Start menu entry) |
+| `Snugbolt_1.4.3_x64-setup.exe` | Installer (adds a Start menu entry) |
 | `Snugbolt-portable.zip` | No install: unzip and run; all data stays next to the app |
 
 **First start:** open **Models**, install the engine (one click, matched to your graphics card), then download one of

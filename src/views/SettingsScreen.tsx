@@ -498,7 +498,7 @@ export function SettingsScreen({ info, hw, initialSection, onBack, onCleared, on
               {section.fields?.map((f, i) => <Fragment key={String(f.setting)}>{f.sub && f.sub !== section.fields![i - 1]?.sub && <h3 className="sub-h">{t(f.sub)}</h3>}{renderField(f)}</Fragment>)}
               {section.special === "privacy" && (
                 <>
-                  {(["set.privacy.noTelemetry", "set.privacy.local", "set.privacy.keys", "set.privacy.noFallback", "set.privacy.web"] as const).map((k) => <div className="fact" key={k}>{t(k)}</div>)}
+                  {(["set.privacy.noTelemetry", "set.privacy.local", "set.privacy.keys", "set.privacy.noFallback", "set.privacy.web", "set.privacy.update"] as const).map((k) => <div className="fact" key={k}>{t(k)}</div>)}
                   <p className="row gap" style={{ justifyContent: "flex-start", flexWrap: "wrap" }}>
                     <button className="btn" onClick={() => void clearAll()}><Icon name="trash" size={15} />{t("set.clearAll")}</button>
                     <button className="btn" onClick={() => void forget()}><Icon name="trash" size={15} />{t("set.forget")}</button>

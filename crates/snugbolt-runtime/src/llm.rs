@@ -27,7 +27,7 @@ pub struct ChatClient {
 
 impl ChatClient {
     pub fn local(base_url: String, cancel: Arc<AtomicBool>) -> Self {
-        Self { base_url, api_key: None, model: "local".into(), temperature: 0.7, cancel, thinking: None, path: "/v1/chat/completions".into(), purpose: None, max_tokens: None, throttle: None }
+        Self { base_url, api_key: Some(crate::engine::engine_key().to_string()), model: "local".into(), temperature: 0.7, cancel, thinking: None, path: "/v1/chat/completions".into(), purpose: None, max_tokens: None, throttle: None }
     }
 
     /// A cloud (or other remote) OpenAI-compatible endpoint with the user's own key.
@@ -53,6 +53,7 @@ pub fn benchmark(base_url: &str) -> Result<Bench, String> {
     });
     let resp = crate::http_local()
         .post(&format!("{base_url}/v1/chat/completions"))
+        .set("Authorization", &format!("Bearer {}", crate::engine::engine_key()))
         .timeout(std::time::Duration::from_secs(180))
         .send_json(body)
         .map_err(|e| friendly(&format!("could not reach the engine: {e}")))?;
@@ -122,7 +123,8 @@ impl Llm for ChatClient {
         if let Some(n) = self.max_tokens {
             body["max_tokens"] = json!(n);
         }
-        if let (Some(on), None) = (self.thinking, &self.api_key) {
+        // `purpose` is set only for servers that are not this app's own engine.
+        if let (Some(on), None) = (self.thinking, &self.purpose) {
             // Chat templates of reasoning models (Qwen3 and others) read this switch; others ignore it.
             body["chat_template_kwargs"] = json!({ "enable_thinking": on });
         }

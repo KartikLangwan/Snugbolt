@@ -13,6 +13,8 @@ pub struct UpdateInfo {
     /// The Windows installer of that release (`*-setup.exe`), if it has one.
     pub installer: Option<String>,
     pub installer_size: u64,
+    /// GitHub's checksum of the installer ("sha256:<hex>"), checked after the download.
+    pub installer_digest: Option<String>,
     /// The release notes, shortened.
     pub notes: String,
 }
@@ -39,8 +41,9 @@ pub fn parse_release(current: &str, v: &Value) -> Option<UpdateInfo> {
     let asset = v.get("assets").and_then(Value::as_array).and_then(|a| a.iter().find(|x| x.get("name").and_then(Value::as_str).map(|n| n.to_lowercase().ends_with("-setup.exe")).unwrap_or(false)));
     let installer = asset.and_then(|a| a.get("browser_download_url")).and_then(Value::as_str).filter(|u| u.starts_with("https://github.com/")).map(String::from);
     let installer_size = asset.and_then(|a| a.get("size")).and_then(Value::as_u64).unwrap_or(0);
+    let installer_digest = asset.and_then(|a| a.get("digest")).and_then(Value::as_str).map(String::from);
     let notes: String = v.get("body").and_then(Value::as_str).unwrap_or("").chars().take(1500).collect();
-    Some(UpdateInfo { current: current.into(), newer: is_newer(current, &tag), latest: tag, url, installer, installer_size, notes })
+    Some(UpdateInfo { current: current.into(), newer: is_newer(current, &tag), latest: tag, url, installer, installer_size, installer_digest, notes })
 }
 
 pub fn check(current: &str) -> Result<Option<UpdateInfo>, String> {

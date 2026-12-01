@@ -22,6 +22,9 @@ pub struct Asset {
     pub name: String,
     pub url: String,
     pub size: u64,
+    /// GitHub's checksum of the file ("sha256:<hex>"), when the release API gave one. The download must match it.
+    #[serde(default)]
+    pub digest: Option<String>,
 }
 
 pub fn choose_backend(has_nvidia: bool, has_other_gpu: bool) -> Backend {
@@ -81,7 +84,7 @@ pub fn latest_release() -> Result<(String, Vec<Asset>), String> {
 fn parse_assets(v: &serde_json::Value) -> Vec<Asset> {
     v.get("assets")
         .and_then(|a| a.as_array())
-        .map(|a| a.iter().filter_map(|x| Some(Asset { name: x.get("name")?.as_str()?.to_string(), url: x.get("browser_download_url")?.as_str()?.to_string(), size: x.get("size")?.as_u64()? })).collect())
+        .map(|a| a.iter().filter_map(|x| Some(Asset { name: x.get("name")?.as_str()?.to_string(), url: x.get("browser_download_url")?.as_str()?.to_string(), size: x.get("size")?.as_u64()?, digest: x.get("digest").and_then(|d| d.as_str()).map(String::from) })).collect())
         .unwrap_or_default()
 }
 
@@ -159,7 +162,7 @@ fn latest_release_api() -> Result<(String, Vec<Asset>), String> {
     let assets = v
         .get("assets")
         .and_then(|a| a.as_array())
-        .map(|a| a.iter().filter_map(|x| Some(Asset { name: x.get("name")?.as_str()?.to_string(), url: x.get("browser_download_url")?.as_str()?.to_string(), size: x.get("size")?.as_u64()? })).collect())
+        .map(|a| a.iter().filter_map(|x| Some(Asset { name: x.get("name")?.as_str()?.to_string(), url: x.get("browser_download_url")?.as_str()?.to_string(), size: x.get("size")?.as_u64()?, digest: x.get("digest").and_then(|d| d.as_str()).map(String::from) })).collect())
         .unwrap_or_default();
     Ok((tag, assets))
 }
@@ -190,7 +193,7 @@ pub fn assets_from_scheme(tag: &str) -> Vec<Asset> {
         .iter()
         .map(|b| format!("llama-{tag}-bin-win-{b}-x64.zip"))
         .chain(std::iter::once("cudart-llama-bin-win-cuda-12.4-x64.zip".to_string()))
-        .map(|name| Asset { url: format!("{base}/{name}"), name, size: 0 })
+        .map(|name| Asset { url: format!("{base}/{name}"), name, size: 0, digest: None })
         .collect()
 }
 
@@ -250,6 +253,26 @@ fn download_once(url: &str, part: &Path, expected: u64, cancel: &AtomicBool, on_
         return Err(format!("the download stopped early ({done} of {total} bytes)"));
     }
     Ok(())
+}
+
+/// Check a downloaded file against GitHub's "sha256:<hex>" digest. No digest (an older release, or the API was not reachable)
+/// passes: the size check and HTTPS still apply. A file that does not match is deleted.
+pub fn verify_digest(path: &Path, digest: Option<&str>) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let Some(want) = digest.and_then(|d| d.trim().strip_prefix("sha256:")).map(|h| h.to_ascii_lowercase()) else { return Ok(()) };
+    let mut f = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 { break; }
+        h.update(&buf[..n]);
+    }
+    let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if got == want { Ok(()) } else {
+        let _ = fs::remove_file(path);
+        Err("The downloaded file is damaged or was changed on the way (its checksum does not match). Try again.".into())
+    }
 }
 
 /// Extract a zip into `dest`, refusing entries that would escape it (zip-slip).
@@ -449,7 +472,7 @@ mod tests {
     }
 
     fn a(n: &str) -> Asset {
-        Asset { name: n.into(), url: format!("https://x/{n}"), size: 1 }
+        Asset { name: n.into(), url: format!("https://x/{n}"), size: 1, digest: None }
     }
     fn sample() -> Vec<Asset> {
         ["llama-b9000-bin-win-cuda-12.4-x64.zip", "llama-b9000-bin-win-cuda-13.1-x64.zip", "cudart-llama-bin-win-cuda-12.4-x64.zip", "cudart-llama-bin-win-cuda-13.1-x64.zip",
@@ -495,6 +518,20 @@ mod tests {
         let out = d.path().join("engine");
         assert_eq!(unzip(&zp, &out).unwrap(), 2);
         assert!(find_server_binary(&out).is_some());
+    }
+
+    #[test]
+    fn downloads_must_match_githubs_checksum() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("x.zip");
+        fs::write(&f, b"hello").unwrap();
+        // sha256("hello")
+        assert!(verify_digest(&f, Some("sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")).is_ok());
+        assert!(verify_digest(&f, None).is_ok(), "no digest published: size and HTTPS checks only");
+        assert!(verify_digest(&f, Some("sha256:00")).is_err());
+        assert!(!f.exists(), "a damaged file is deleted");
+        let v = serde_json::json!({"assets": [{"name": "a.zip", "browser_download_url": "https://x/a.zip", "size": 3, "digest": "sha256:ab"}]});
+        assert_eq!(parse_assets(&v)[0].digest.as_deref(), Some("sha256:ab"));
     }
 
     #[test]

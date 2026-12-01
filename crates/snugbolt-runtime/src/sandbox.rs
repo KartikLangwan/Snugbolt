@@ -21,7 +21,84 @@ var console = (function () {
 })();
 "#;
 
-/// Run `code`. Returns the console output plus the value of the last expression, or an error text.
+/// The argument that starts the app as a sandbox process (see `run_js_isolated` and `child_main`).
+pub const CHILD_FLAG: &str = "--snugbolt-run-js";
+/// Memory cap for the sandbox process (Windows; enforced by a job object).
+pub const CHILD_MAX_BYTES: usize = 768 * 1024 * 1024;
+
+/// Run `code` in a separate process: `exe CHILD_FLAG`, code on stdin, a JSON result on stdout. A script that never ends
+/// (nested loops get past the per-loop limit) or allocates without end is killed when the time is up, and it can never crash
+/// or slow down the app itself. This is what the app uses; `run_js` is the in-process engine it runs.
+pub fn run_js_isolated(exe: &std::path::Path, code: &str, timeout: Duration) -> Result<String, String> {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg(CHILD_FLAG);
+    run_js_with(cmd, code, timeout)
+}
+
+/// The parent side of `run_js_isolated`, with any command (tests use a shell script).
+pub fn run_js_with(mut cmd: std::process::Command, code: &str, timeout: Duration) -> Result<String, String> {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("could not start the sandbox: {e}"))?;
+    #[cfg(windows)]
+    let job = crate::engine::job::assign_limited(&child, CHILD_MAX_BYTES);
+    #[cfg(windows)]
+    struct JobGuard(Option<isize>);
+    #[cfg(windows)]
+    impl Drop for JobGuard { fn drop(&mut self) { crate::engine::job::close(self.0.take()); } }
+    #[cfg(windows)]
+    let _job = JobGuard(job); // closed when this function returns (the process has ended or was killed by then)
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(code.as_bytes()); // dropped here: the child sees the end of the code
+    }
+    let mut out = child.stdout.take().ok_or("could not start the sandbox")?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = (&mut out).take(1_000_000).read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if start.elapsed() > timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("the code took longer than {}s and was stopped", timeout.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => return Err(format!("the sandbox failed: {e}")),
+        }
+    }
+    let buf = rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_slice(&buf).map_err(|_| "the code used too much memory or crashed the sandbox".to_string())?;
+    let text = v["text"].as_str().unwrap_or("").to_string();
+    if v["ok"].as_bool() == Some(true) { Ok(text) } else { Err(text) }
+}
+
+/// The sandbox process: read the code from stdin, run it, print `{"ok": bool, "text": "..."}` and exit.
+/// The app calls this first thing in `main` when it was started with `CHILD_FLAG`.
+pub fn child_main() -> ! {
+    use std::io::{Read, Write};
+    let mut code = String::new();
+    let _ = std::io::stdin().take(2_000_000).read_to_string(&mut code);
+    // The parent enforces the real time limit by ending this process.
+    let r = run_js(&code, Duration::from_secs(24 * 3600));
+    let v = match r { Ok(t) => serde_json::json!({"ok": true, "text": t}), Err(t) => serde_json::json!({"ok": false, "text": t}) };
+    let mut so = std::io::stdout();
+    let _ = so.write_all(v.to_string().as_bytes());
+    let _ = so.flush();
+    std::process::exit(0)
+}
+
+/// Run `code` in this process. Returns the console output plus the value of the last expression, or an error text.
+/// A script that outlives `timeout` keeps running on its thread: the app uses `run_js_isolated` instead.
 pub fn run_js(code: &str, timeout: Duration) -> Result<String, String> {
     let code = code.to_string();
     let (tx, rx) = mpsc::channel();
@@ -155,6 +232,22 @@ mod tests {
         assert!(r.is_err(), "{r:?}");
         assert!(t0.elapsed() < Duration::from_secs(20), "the loop limit ends it before the timeout: {:?}", t0.elapsed());
         assert!(run("function f(n) { return f(n + 1) + 1 } f(0)").is_err(), "runaway recursion is bounded");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_isolated_runner_reads_results_and_kills_runaway_processes() {
+        let sh = |script: &str| { let mut c = std::process::Command::new("sh"); c.args(["-c", script]); c };
+        assert_eq!(run_js_with(sh(r#"cat >/dev/null; printf '{"ok":true,"text":"=> 4"}'"#), "2+2", Duration::from_secs(5)).unwrap(), "=> 4");
+        assert_eq!(run_js_with(sh(r#"cat >/dev/null; printf '{"ok":false,"text":"Error: x"}'"#), "x", Duration::from_secs(5)).unwrap_err(), "Error: x");
+        // The code arrives on stdin.
+        assert_eq!(run_js_with(sh(r#"c=$(cat); printf '{"ok":true,"text":"%s"}' "$c""#), "hello", Duration::from_secs(5)).unwrap(), "hello");
+        // A process that never ends is stopped at the time limit, and nothing of it keeps running.
+        let t0 = std::time::Instant::now();
+        let e = run_js_with(sh("cat >/dev/null; while :; do :; done"), "", Duration::from_millis(800)).unwrap_err();
+        assert!(e.contains("stopped") && t0.elapsed() < Duration::from_secs(4), "{e}");
+        // A crash (no result printed) is reported plainly.
+        assert!(run_js_with(sh("cat >/dev/null; exit 3"), "", Duration::from_secs(5)).unwrap_err().contains("crashed"));
     }
 
     #[test]

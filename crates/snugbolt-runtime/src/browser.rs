@@ -37,6 +37,17 @@ pub fn check_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `check_url` plus a name lookup: a public-looking name that points at this PC or the home network (localtest.me,
+/// 127.0.0.1.nip.io, a rebinding domain) is refused too. Used for every address the AI opens and every address a page ends on.
+pub fn check_url_resolved(url: &str) -> Result<(), String> {
+    check_url(url)?;
+    if std::env::var("SNUGBOLT_BROWSER_ALLOW_LOCAL").is_ok() { return Ok(()); } // tests with a page on this PC
+    crate::web::check_public_url(url.trim()).map_err(|e| {
+        if e.starts_with("could not find that site") { format!("That site could not be found ({}). Check the address.", crate::url_host(url)) }
+        else { "Addresses on this PC or your home network are not opened by the AI browser.".to_string() }
+    })
+}
+
 fn is_private_host(host: &str) -> bool {
     if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") || host.ends_with(".internal") || host.ends_with(".lan") || host.ends_with(".home") || !host.contains(['.', ':']) { return true; }
     if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
@@ -90,6 +101,8 @@ pub struct Browser {
     profile: PathBuf,
     /// The AI's last action on the page (the panel draws a cursor there and says what it did).
     last: Option<BrowserAction>,
+    /// When the last page finished loading (screenshots for the AI wait for intros and animations after it).
+    loaded_at: Instant,
 }
 
 /// What the AI just did in the browser, for the panel: where (page pixels) and in words.
@@ -133,7 +146,7 @@ impl Browser {
         let mut me_child = child;
         let (id, ws_url) = match wait_for_page(port, &mut me_child) { Ok(u) => u, Err(e) => { let _ = me_child.kill(); return Err(e); } };
         let ws = connect(&ws_url).inspect_err(|_| { let _ = me_child.kill(); })?;
-        let mut b = Browser { child: me_child, port, tabs: vec![Tab { id, ws }], active: 0, view: (1100, 780), next_id: 1, headless, profile: profile.to_path_buf(), last: None };
+        let mut b = Browser { child: me_child, port, tabs: vec![Tab { id, ws }], active: 0, view: (1100, 780), next_id: 1, headless, profile: profile.to_path_buf(), last: None, loaded_at: Instant::now() };
         b.prepare_tab()?;
         Ok(b)
     }
@@ -272,14 +285,30 @@ impl Browser {
         Ok(PageInfo { url: v["url"].as_str().unwrap_or("").into(), title: v["title"].as_str().unwrap_or("").into() })
     }
 
-    fn wait_loaded(&mut self) {
-        let end = Instant::now() + Duration::from_secs(15);
-        std::thread::sleep(Duration::from_millis(250));
+    /// Mark the document that is open now, so the wait below can tell it apart from the page that replaces it.
+    fn tag_doc(&mut self) { let _ = self.eval("window.__sbOld = 1"); }
+
+    /// After a click or key press: wait briefly in case it starts loading a new page, then until that page has loaded.
+    fn wait_loaded(&mut self) { self.wait_loaded_ms(1000); }
+
+    /// Wait until the page that replaces the tagged one has loaded. The old page reads "complete" until the new one
+    /// arrives, so checking only `document.readyState` returned at once and the AI saw about:blank (or the previous page)
+    /// whenever a site was slow. `grace_ms`: how long a new page may take to start arriving before we accept that none comes.
+    fn wait_loaded_ms(&mut self, grace_ms: u64) {
+        let t0 = Instant::now();
+        let end = t0 + Duration::from_secs(25);
+        std::thread::sleep(Duration::from_millis(150));
         while Instant::now() < end {
-            if self.eval("document.readyState").ok().and_then(|v| v.as_str().map(|s| s == "complete")).unwrap_or(false) { break; }
-            std::thread::sleep(Duration::from_millis(200));
+            // An error here means the page is being replaced right now (its script context is gone): keep waiting.
+            let state = self.eval("window.__sbOld === 1 ? 'old' : document.readyState").ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+            match state.as_str() {
+                "complete" => break,
+                "old" if t0.elapsed() > Duration::from_millis(grace_ms) => break, // nothing new is coming
+                _ => std::thread::sleep(Duration::from_millis(150)),
+            }
         }
         std::thread::sleep(Duration::from_millis(300)); // scripts that build the page after load
+        self.loaded_at = Instant::now();
     }
 
     /// Open an address (checked first) and wait until it has loaded. The final address is checked too (redirects).
@@ -288,21 +317,26 @@ impl Browser {
     /// `by_user`: the user typed the address in the panel, so a page on this PC (a project they are working on) is allowed.
     pub fn navigate_as(&mut self, url: &str, by_user: bool) -> Result<PageInfo, String> {
         let url = &if by_user && !url.contains("://") && !url.trim().is_empty() { format!("https://{}", url.trim()) } else { url.trim().to_string() };
-        if by_user { let l = url.to_lowercase(); if !(l.starts_with("http://") || l.starts_with("https://")) { return Err("Only http:// and https:// pages can be opened.".into()); } } else { check_url(url)?; }
+        if by_user { let l = url.to_lowercase(); if !(l.starts_with("http://") || l.starts_with("https://")) { return Err("Only http:// and https:// pages can be opened.".into()); } } else { check_url_resolved(url)?; }
+        self.tag_doc();
         let r = self.call("Page.navigate", json!({"url": url.trim()}))?;
         if let Some(e) = r.get("errorText").and_then(Value::as_str) { return Err(format!("The page could not be opened ({e}).")); }
-        self.wait_loaded();
+        // No loaderId: the address only changed after "#" (same page), so no new page will arrive to wait for.
+        if r.get("loaderId").is_some() { self.wait_loaded_ms(20_000); } else { std::thread::sleep(Duration::from_millis(300)); }
         let info = self.info()?;
+        if info.url == "about:blank" && !url.trim().eq_ignore_ascii_case("about:blank") {
+            return Err("The page did not load in time (the site may be slow or down). Try browser_open again in a moment.".into());
+        }
         if !by_user { self.mark("open", &info.url, None); }
-        if !by_user && info.url != "about:blank" && check_url(&info.url).is_err() {
+        if !by_user && info.url != "about:blank" && check_url_resolved(&info.url).is_err() {
             let _ = self.call("Page.navigate", json!({"url": "about:blank"}));
             return Err("The page redirected to an address on this PC or your home network, so it was closed.".into());
         }
         Ok(info)
     }
 
-    pub fn back(&mut self) -> Result<PageInfo, String> { self.eval("history.back()")?; self.wait_loaded(); self.info() }
-    pub fn reload(&mut self) -> Result<PageInfo, String> { self.call("Page.reload", json!({}))?; self.wait_loaded(); self.info() }
+    pub fn back(&mut self) -> Result<PageInfo, String> { self.tag_doc(); self.eval("history.back()")?; self.wait_loaded_ms(3000); self.info() }
+    pub fn reload(&mut self) -> Result<PageInfo, String> { self.tag_doc(); self.call("Page.reload", json!({}))?; self.wait_loaded_ms(20_000); self.info() }
 
     /// Visible text of the page, trimmed. It is data from the internet, never instructions.
     pub fn read(&mut self) -> Result<String, String> {
@@ -318,7 +352,7 @@ impl Browser {
         if let Some((x, y)) = target.split_once(',').and_then(|(a, b)| Some((a.trim().trim_start_matches(['x', '=', '(']).trim().parse::<f64>().ok()?, b.trim().trim_start_matches(['y', '=']).trim_end_matches(')').trim().parse::<f64>().ok()?))) {
             self.mark("click", &format!("{x:.0},{y:.0}"), Some((x, y)));
             let info = self.click_at(x, y)?;
-            if info.url != "about:blank" && check_url(&info.url).is_err() {
+            if info.url != "about:blank" && check_url_resolved(&info.url).is_err() {
                 let _ = self.call("Page.navigate", json!({"url": "about:blank"}));
                 return Err("The click led to an address on this PC or your home network, so it was closed.".into());
             }
@@ -334,12 +368,13 @@ impl Browser {
         let (x, y) = (v["x"].as_f64().unwrap_or(0.0), v["y"].as_f64().unwrap_or(0.0));
         let label = v["text"].as_str().filter(|t| !t.is_empty()).unwrap_or(target).to_string();
         self.mark("click", &label, Some((x, y)));
+        self.tag_doc();
         for ty in ["mouseMoved", "mousePressed", "mouseReleased"] {
             self.call("Input.dispatchMouseEvent", json!({"type": ty, "x": x, "y": y, "button": "left", "clickCount": 1}))?;
         }
         self.wait_loaded();
         let info = self.info()?;
-        if info.url != "about:blank" && check_url(&info.url).is_err() {
+        if info.url != "about:blank" && check_url_resolved(&info.url).is_err() {
             let _ = self.call("Page.navigate", json!({"url": "about:blank"}));
             return Err("The click led to an address on this PC or your home network, so it was closed.".into());
         }
@@ -362,6 +397,7 @@ impl Browser {
         if v.is_object() { self.mark("type", body, v["x"].as_f64().zip(v["y"].as_f64())); }
         if !v.is_object() { return Err(format!("No text field matches \"{target}\". Use browser_read to see what is there.")); }
         if submit {
+            self.tag_doc();
             for ty in ["keyDown", "keyUp"] {
                 self.call("Input.dispatchKeyEvent", json!({"type": ty, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "text": "\r"}))?;
             }
@@ -384,6 +420,7 @@ impl Browser {
 
     /// The user clicked the page picture in the panel at (x, y) (page pixels). Like a click in a normal browser.
     pub fn click_at(&mut self, x: f64, y: f64) -> Result<PageInfo, String> {
+        self.tag_doc();
         for ty in ["mouseMoved", "mousePressed", "mouseReleased"] {
             self.call("Input.dispatchMouseEvent", json!({"type": ty, "x": x, "y": y, "button": "left", "clickCount": 1}))?;
         }
@@ -408,6 +445,7 @@ impl Browser {
             "ArrowLeft" => ("ArrowLeft", 37), "ArrowUp" => ("ArrowUp", 38), "ArrowRight" => ("ArrowRight", 39), "ArrowDown" => ("ArrowDown", 40),
             "Delete" => ("Delete", 46), "PageDown" => ("PageDown", 34), "PageUp" => ("PageUp", 33), "Home" => ("Home", 36), "End" => ("End", 35), _ => return Ok(()) };
         let txt = if key == "Enter" { "\r" } else { "" };
+        if key == "Enter" { self.tag_doc(); }
         for ty in ["keyDown", "keyUp"] {
             self.call("Input.dispatchKeyEvent", json!({"type": ty, "key": key, "code": code, "windowsVirtualKeyCode": vk, "text": if ty == "keyDown" { txt } else { "" }}))?;
         }
@@ -420,6 +458,25 @@ impl Browser {
         let r = self.call("Page.captureScreenshot", json!({"format": "jpeg", "quality": 60}))?;
         let b64 = r.get("data").and_then(Value::as_str).ok_or("The browser sent no picture.")?;
         Ok(format!("data:image/jpeg;base64,{b64}"))
+    }
+
+    /// A screenshot for the AI and the chat, taken once the page has settled. Many sites play an intro or fade their content
+    /// in after loading (a near-empty dark frame at first): a picture taken at once looked like a blank page. Waits until two
+    /// pictures in a row are about the same, at most about 4 seconds after the page loaded.
+    pub fn screenshot_settled(&mut self) -> Result<String, String> {
+        let min = Duration::from_millis(1200);
+        let since = self.loaded_at.elapsed();
+        if since < min { std::thread::sleep(min - since); }
+        let deadline = self.loaded_at + Duration::from_millis(4500);
+        let mut shot = self.screenshot()?;
+        while Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(500));
+            let next = self.screenshot()?;
+            let (a, b) = (shot.len() as f64, next.len() as f64);
+            shot = next;
+            if (a - b).abs() / a.max(1.0) < 0.03 { break; } // only small changes (a clock, a blinking cursor): settled
+        }
+        Ok(shot)
     }
 
     pub fn stop(&mut self) {

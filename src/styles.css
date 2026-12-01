@@ -890,3 +890,14 @@ body.resizing { cursor: col-resize; user-select: none; }
 .bp-ripple { position: absolute; left: -12px; top: -12px; width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--blue); animation: bp-ripple .7s ease-out 2; opacity: 0; }
 .bp-cursor.k-type .bp-ripple { border-radius: 6px; }
 @keyframes bp-ripple { from { transform: scale(.3); opacity: .9; } to { transform: scale(1.6); opacity: 0; } }
+
+/* Browser screenshots on tool cards, and full-size view */
+.tc-shot { display: block; margin: 0 10px 10px; padding: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--panel-2); cursor: zoom-in; max-width: min(520px, calc(100% - 20px)); }
+.tc-shot img { display: block; width: 100%; height: auto; max-height: 340px; object-fit: cover; object-position: top; }
+.tc-shot.loading { height: 160px; cursor: default; }
+.tc-shot-missing { margin: 0 10px 10px; font-size: 12.5px; }
+.lightbox { position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, 0.78); display: grid; place-items: center; padding: 24px; cursor: zoom-out; }
+.lightbox img { max-width: 100%; max-height: 100%; border-radius: 8px; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5); }
+.lightbox-x { position: absolute; top: 14px; right: 14px; width: 36px; height: 36px; border-radius: 50%; border: 0; background: rgba(255, 255, 255, 0.14); color: #fff; display: grid; place-items: center; cursor: pointer; }
+.lightbox-x:hover { background: rgba(255, 255, 255, 0.26); }
+.md .link-host { color: var(--muted); font-size: 0.86em; }

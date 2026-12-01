@@ -79,7 +79,7 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec { name: "browser_read", params: &[], help: "read the text of the page that is open in the browser panel", kind: ToolKind::Net, modes: BOTH },
     ToolSpec { name: "browser_click", params: &["target"], help: "click a link or button in the browser page, named by its visible text (or x,y from the last screenshot)", kind: ToolKind::Interact, modes: BOTH },
     ToolSpec { name: "browser_type", params: &["target", "text"], help: "type into a text field of the browser page (name its label or placeholder); end the text with a newline to press Enter", kind: ToolKind::Interact, modes: BOTH },
-    ToolSpec { name: "browser_screenshot", params: &[], help: "look at the browser page as a picture (vision models) or as text", kind: ToolKind::Net, modes: BOTH },
+    ToolSpec { name: "browser_screenshot", params: &[], help: "take a screenshot of the open browser page (the user sees it in the chat); open the page with browser_open first", kind: ToolKind::Net, modes: BOTH },
     ToolSpec { name: "browser_tab", params: &["action"], help: "browser tabs: 'list', 'new <url>', 'switch <n>' or 'close <n>'", kind: ToolKind::Net, modes: BOTH },
     ToolSpec { name: "browser_scroll", params: &["direction"], help: "scroll the browser page: down, up, top or bottom", kind: ToolKind::Net, modes: BOTH },
     ToolSpec { name: "browser_press", params: &["key"], help: "press a key in the browser page: Enter, Escape, Tab, ArrowDown, PageDown...", kind: ToolKind::Interact, modes: BOTH },
