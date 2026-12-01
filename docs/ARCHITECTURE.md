@@ -57,14 +57,6 @@ echoed template are rejected; then a summary is built from the messages without 
 main model's context then holds only the summary plus the message being answered; the chat shows the summary as a card.
 During a run, old tool results are shortened before the window overflows. `/compact` summarises the whole chat on demand.
 
-## Deep research (core/research.rs)
-Chat only, switched on by the user (+ menu or `/research`). The app runs it step by step instead of relying on a small model
-to follow a long prompt: the model plans 3 to 6 search queries; for each the app searches and opens the two best new pages
-(up to 12); after every page the model writes up to five notes; a failed search is tried again with the whole question and a
-failing page is skipped for the next result. The report is written from the notes only, and the app adds the source links.
-Every model call holds one page at most, so this works with small context windows. The owner approved this exception to the
-3-tool-call rule on 30 Nov 2026.
-
 ## The helper model (sub-agent)
 Optional second small model (Settings > AI & Models, switched on in a chat). Only then the `helper` tool exists. It is started
 on a second port when enough memory is free, does read-only work (Plan posture, no commands, no web) and returns at most

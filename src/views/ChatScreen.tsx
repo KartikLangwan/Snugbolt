@@ -212,8 +212,6 @@ export function ChatScreen(p: Props) {
   const [queue, setQueue] = useState<Queued[]>([]);
   const [paused, setPaused] = useState(false);
   const runFailed = useRef(false);
-  // Deep research (Chat) stays on until it is switched off, like a mode.
-  const [research, setResearch] = useState(false);
   // /goal: a goal kept in view for this chat (saved per chat; a new chat keeps it until it is created).
   const [draftGoal, setDraftGoal] = useState("");
   const goals = useMemo<Record<string, string>>(() => { try { return JSON.parse(String(s.goals || "{}")); } catch { return {}; } }, [s.goals]);
@@ -291,8 +289,6 @@ export function ChatScreen(p: Props) {
         }
         setItems((x) => [...x, { kind: "user", key: "u" + Date.now(), text }]);
       }
-      // Deep research takes minutes: say so right away, under the question.
-      if (research && !isCode && !regenerate) setItems((x) => [...x, { kind: "notice", key: "r" + Date.now(), text: t("research.notice") }]);
       if (cid === null) return;
       if (isTesting()) await stopQuickTest(); // the user's message always wins over the background tool check
       p.onBusy(cid);
@@ -307,7 +303,7 @@ export function ChatScreen(p: Props) {
         if (evs.length) live(() => setItems((x) => evs.reduce((acc, e) => applyEvent(acc, e, origin), x)));
       };
       await backend.chatSend(
-        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: cloudSel ? Number(s.temperature) || 0.7 : effective(p.engine.model).temp, web: s.webSearch || (research && !isCode), searchEngine: String(s.searchEngine), regenerate, editFrom: opts.edit?.from, maxSteps: isCode ? Number(s.maxSteps) || 40 : undefined, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, think: (["auto", "on", "off"].includes(s.thinking) ? s.thinking : "auto") as "auto" | "on" | "off", interpreter: !!s.interpreter, browser: !!s.aiBrowser && !inWeb, helperModel: helperPath, browserWindow: !!s.browserWindow, maxRetries: Math.max(0, Math.min(10, Number(s.maxRetries) || 0)), cloud: cloudSel ? { provider: cloudSel.info.provider.id, model: cloudSel.model } : undefined, customInstructions: [buildInstructions({ customInstructions: String(s.customInstructions || ""), personas: String(s.personas || ""), activePersona: String(s.activePersona || ""), memoryOn: !!s.memoryOn, memory: String(s.memory || "[]") }), goal ? `The user's goal for this conversation: ${goal}. Work towards it and say when it is reached.` : ""].filter(Boolean).join("\n"), research: research && !isCode, compactModel: String(s.compactModel || "") || undefined },
+        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: cloudSel ? Number(s.temperature) || 0.7 : effective(p.engine.model).temp, web: s.webSearch, searchEngine: String(s.searchEngine), regenerate, editFrom: opts.edit?.from, maxSteps: isCode ? Number(s.maxSteps) || 40 : undefined, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, think: (["auto", "on", "off"].includes(s.thinking) ? s.thinking : "auto") as "auto" | "on" | "off", interpreter: !!s.interpreter, browser: !!s.aiBrowser && !inWeb, helperModel: helperPath, browserWindow: !!s.browserWindow, maxRetries: Math.max(0, Math.min(10, Number(s.maxRetries) || 0)), cloud: cloudSel ? { provider: cloudSel.info.provider.id, model: cloudSel.model } : undefined, customInstructions: [buildInstructions({ customInstructions: String(s.customInstructions || ""), personas: String(s.personas || ""), activePersona: String(s.activePersona || ""), memoryOn: !!s.memoryOn, memory: String(s.memory || "[]") }), goal ? `The user's goal for this conversation: ${goal}. Work towards it and say when it is reached.` : ""].filter(Boolean).join("\n"), compactModel: String(s.compactModel || "") || undefined },
         (ev) => {
           if (ev.type === "tool" && ev.card.status === "pending_approval" && !activeRef.current) live(() => toast.info(t("chat.approvalWaiting")));
           if (ev.type === "error") runFailed.current = true;
@@ -326,7 +322,7 @@ export function ChatScreen(p: Props) {
       await p.onChanged();
       await p.refreshEngine(); // the engine may have stopped; keep the model indicator honest
     }
-  }, [input, items, attachments, pictures, cloudSel, s.cloudWarn, s.cloudWarned, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, s.thinking, s.interpreter, s.aiBrowser, s.browserWindow, helperPath, s.maxRetries, s.customInstructions, s.personas, s.activePersona, s.memoryOn, s.memory, posture, isCode, p, t, goal, research, draftGoal, goals]);
+  }, [input, items, attachments, pictures, cloudSel, s.cloudWarn, s.cloudWarned, s.autoTitle, s.temperature, s.webSearch, s.searchEngine, s.maxSteps, s.cmdTimeout, s.projectInstructions, s.thinking, s.interpreter, s.aiBrowser, s.browserWindow, helperPath, s.maxRetries, s.customInstructions, s.personas, s.activePersona, s.memoryOn, s.memory, posture, isCode, p, t, goal, draftGoal, goals]);
   useEffect(() => {
     if (!queue.length || paused || busy || busyRef.current || p.loadingId !== null || p.otherBusy) return;
     if (runFailed.current) { runFailed.current = false; setPaused(true); return; } // the last answer failed: wait for the user
@@ -407,7 +403,6 @@ export function ChatScreen(p: Props) {
     else if (id === "browser") { if (!inWeb) { setSetting("aiBrowser", !s.aiBrowser); } }
     else if (id === "files" || id === "changes") { openPanel(); setPanelTab(id); }
     else if (id === "undo") void undoAll();
-    else if (id === "research") toggleResearch();
     else if (id === "web") setSetting("webSearch", !s.webSearch);
     else if (id === "think") { const order = ["auto", "on", "off"] as const; const next = order[(order.indexOf(s.thinking as "auto") + 1) % 3]; setSetting("thinking", next); toast.info(t("think.now", { mode: t(`tools.thinking.${next}` as Key) })); }
     else if (id === "model" || id === "context") setTimeout(() => (document.querySelector(`.screen-slot:not([hidden]) ${id === "model" ? ".model-chip" : "[data-testid=ctx-meter]"}`) as HTMLElement | null)?.click(), 30);
@@ -422,12 +417,6 @@ export function ChatScreen(p: Props) {
       void backend.compactChat(cid, p.mode, String(s.compactModel || "")).then(([n, text]) => setItems((x) => [...x, { kind: "summary", key: "c" + Date.now(), text, count: n }])).catch((e) => toast.error(cleanError(e)));
     }
   }, [p, s.webSearch, s.thinking, s.aiBrowser, s.helperOn, helperM, items, busy, openPanel, undoAll, exportChat, send, t]);
-  const toggleResearch = useCallback(() => {
-    setResearch((r) => {
-      if (!r) { if (!s.webSearch) { setSetting("webSearch", true); toast.info(t("research.needsWeb")); } else toast.info(t("research.on")); }
-      return !r;
-    });
-  }, [s.webSearch, t]);
 
   const personas = useMemo(() => parsePersonas(String(s.personas || "")), [s.personas]);
 
@@ -514,7 +503,6 @@ export function ChatScreen(p: Props) {
       interpreterOn={!!s.interpreter} onToggleInterpreter={() => setSetting("interpreter", !s.interpreter)}
       helper={helperM ? { on: !!s.helperOn, name: prettyModel(helperM.id), onToggle: () => setSetting("helperOn", !s.helperOn) } : undefined}
       browser={inWeb ? undefined : { on: !!s.aiBrowser, onToggle: () => setSetting("aiBrowser", !s.aiBrowser) }}
-      research={isCode ? undefined : { on: research, onToggle: toggleResearch }}
       thinking={String(s.thinking)} onThinking={(m) => setSetting("thinking", m)}
       personas={personas} activePersona={String(s.activePersona || "")} onPersona={(id) => setSetting("activePersona", id)}
       attachments={attachments} pictures={pictures} onPictures={(f) => void addPictures(f)} onRemovePicture={(i) => { setPictures((a) => a.filter((_, j) => j !== i)); picCount.current = Math.max(0, picCount.current - 1); }} onAttach={() => void attach()} onRemoveAttachment={(i) => setAttachments((a) => a.filter((_, j) => j !== i))}

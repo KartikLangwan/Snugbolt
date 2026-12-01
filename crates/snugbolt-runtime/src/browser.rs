@@ -88,7 +88,15 @@ pub struct Browser {
     next_id: u64,
     pub headless: bool,
     profile: PathBuf,
+    /// The AI's last action on the page (the panel draws a cursor there and says what it did).
+    last: Option<BrowserAction>,
 }
+
+/// What the AI just did in the browser, for the panel: where (page pixels) and in words.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct BrowserAction { pub kind: String, pub label: String, pub x: Option<f64>, pub y: Option<f64>, pub at: u64 }
+
+fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
 
 /// Open a DevTools connection to a tab.
 fn connect(ws_url: &str) -> Result<Socket, String> {
@@ -125,9 +133,15 @@ impl Browser {
         let mut me_child = child;
         let (id, ws_url) = match wait_for_page(port, &mut me_child) { Ok(u) => u, Err(e) => { let _ = me_child.kill(); return Err(e); } };
         let ws = connect(&ws_url).inspect_err(|_| { let _ = me_child.kill(); })?;
-        let mut b = Browser { child: me_child, port, tabs: vec![Tab { id, ws }], active: 0, view: (1100, 780), next_id: 1, headless, profile: profile.to_path_buf() };
+        let mut b = Browser { child: me_child, port, tabs: vec![Tab { id, ws }], active: 0, view: (1100, 780), next_id: 1, headless, profile: profile.to_path_buf(), last: None };
         b.prepare_tab()?;
         Ok(b)
+    }
+
+    /// The AI's last action (see BrowserAction).
+    pub fn last_action(&self) -> Option<BrowserAction> { self.last.clone() }
+    fn mark(&mut self, kind: &str, label: &str, at: Option<(f64, f64)>) {
+        self.last = Some(BrowserAction { kind: kind.into(), label: label.chars().take(120).collect(), x: at.map(|p| p.0), y: at.map(|p| p.1), at: now_ms() });
     }
 
     /// A new connection to a tab: page events on, and the page laid out at the panel's size.
@@ -217,6 +231,7 @@ impl Browser {
             "up" => "window.scrollBy(0, -window.innerHeight * 0.8)", "top" => "window.scrollTo(0, 0)",
             "bottom" => "window.scrollTo(0, document.documentElement.scrollHeight)", _ => "window.scrollBy(0, window.innerHeight * 0.8)" };
         self.eval(js)?;
+        self.mark("scroll", direction, None);
         std::thread::sleep(Duration::from_millis(250));
         let v = self.eval("({y: Math.round(scrollY), h: document.documentElement.scrollHeight, v: innerHeight})")?;
         let (y, h, v) = (v["y"].as_f64().unwrap_or(0.0), v["h"].as_f64().unwrap_or(1.0), v["v"].as_f64().unwrap_or(1.0));
@@ -278,6 +293,7 @@ impl Browser {
         if let Some(e) = r.get("errorText").and_then(Value::as_str) { return Err(format!("The page could not be opened ({e}).")); }
         self.wait_loaded();
         let info = self.info()?;
+        if !by_user { self.mark("open", &info.url, None); }
         if !by_user && info.url != "about:blank" && check_url(&info.url).is_err() {
             let _ = self.call("Page.navigate", json!({"url": "about:blank"}));
             return Err("The page redirected to an address on this PC or your home network, so it was closed.".into());
@@ -300,6 +316,7 @@ impl Browser {
     pub fn click(&mut self, target: &str) -> Result<String, String> {
         // "x,y" from a screenshot (vision models): a click at that point of the page.
         if let Some((x, y)) = target.split_once(',').and_then(|(a, b)| Some((a.trim().trim_start_matches(['x', '=', '(']).trim().parse::<f64>().ok()?, b.trim().trim_start_matches(['y', '=']).trim_end_matches(')').trim().parse::<f64>().ok()?))) {
+            self.mark("click", &format!("{x:.0},{y:.0}"), Some((x, y)));
             let info = self.click_at(x, y)?;
             if info.url != "about:blank" && check_url(&info.url).is_err() {
                 let _ = self.call("Page.navigate", json!({"url": "about:blank"}));
@@ -315,6 +332,8 @@ impl Browser {
         let v = self.eval(&js)?;
         if v.is_null() { return Err(format!("Nothing on the page matches \"{target}\". Use browser_read to see what is there.")); }
         let (x, y) = (v["x"].as_f64().unwrap_or(0.0), v["y"].as_f64().unwrap_or(0.0));
+        let label = v["text"].as_str().filter(|t| !t.is_empty()).unwrap_or(target).to_string();
+        self.mark("click", &label, Some((x, y)));
         for ty in ["mouseMoved", "mousePressed", "mouseReleased"] {
             self.call("Input.dispatchMouseEvent", json!({"type": ty, "x": x, "y": y, "button": "left", "clickCount": 1}))?;
         }
@@ -337,9 +356,11 @@ impl Browser {
           var proto = el.tagName==='TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
           if (el.isContentEditable) {{ el.textContent = v; }} else {{ var d = Object.getOwnPropertyDescriptor(proto,'value'); (d&&d.set ? d.set.call(el, v) : (el.value = v)); }}
           el.dispatchEvent(new Event('input',{{bubbles:true}})); el.dispatchEvent(new Event('change',{{bubbles:true}}));
-          return true;
+          var r = el.getBoundingClientRect(); return {{x: r.left + Math.min(r.width, 160) / 2, y: r.top + r.height / 2}};
         }})({}, {})", json!(target), json!(body));
-        if !self.eval(&js)?.as_bool().unwrap_or(false) { return Err(format!("No text field matches \"{target}\". Use browser_read to see what is there.")); }
+        let v = self.eval(&js)?;
+        if v.is_object() { self.mark("type", body, v["x"].as_f64().zip(v["y"].as_f64())); }
+        if !v.is_object() { return Err(format!("No text field matches \"{target}\". Use browser_read to see what is there.")); }
         if submit {
             for ty in ["keyDown", "keyUp"] {
                 self.call("Input.dispatchKeyEvent", json!({"type": ty, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "text": "\r"}))?;
@@ -378,6 +399,9 @@ impl Browser {
     }
 
     /// The user typed while the picture had the focus: text goes into the focused field, a few keys are pressed as keys.
+    /// The AI pressed a key (shown in the panel); the user's own keys go through `key` directly.
+    pub fn press(&mut self, key: &str) -> Result<(), String> { self.mark("key", key, None); self.key(key, "") }
+
     pub fn key(&mut self, key: &str, text: &str) -> Result<(), String> {
         if !text.is_empty() && key.chars().count() == 1 { self.call("Input.insertText", json!({"text": text}))?; return Ok(()); }
         let (code, vk) = match key { "Enter" => ("Enter", 13), "Backspace" => ("Backspace", 8), "Tab" => ("Tab", 9), "Escape" => ("Escape", 27),

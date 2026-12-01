@@ -414,10 +414,6 @@ impl Host for TauriHost {
         snugbolt_runtime::sandbox::run_js(code, Duration::from_secs(10))
     }
 
-    fn web_search_hits(&mut self, query: &str) -> Result<Vec<snugbolt_core::research::Hit>, String> {
-        let results = self.search_results(query)?;
-        Ok(results.into_iter().map(|r| snugbolt_core::research::Hit { title: r.title, url: r.url, snippet: r.snippet }).collect())
-    }
 
     fn web_search(&mut self, query: &str) -> Result<String, String> {
         let results = self.search_results(query)?;
@@ -449,7 +445,7 @@ impl Host for TauriHost {
                 }
             }),
             "browser_scroll" => st.with_browser(|b| b.scroll_page(&args[0])),
-            "browser_press" => st.with_browser(|b| { b.key(args[0].trim(), "")?; let i = b.info()?; Ok(format!("Pressed {}. Now on: {} ({})", args[0].trim(), i.title, i.url)) }),
+            "browser_press" => st.with_browser(|b| { b.press(args[0].trim())?; let i = b.info()?; Ok(format!("Pressed {}. Now on: {} ({})", args[0].trim(), i.title, i.url)) }),
             "browser_click" => st.with_browser(|b| { let r = b.click(&args[0])?; Ok(format!("{r}\n{}", b.read().unwrap_or_default())) }),
             "browser_type" => st.with_browser(|b| { let r = b.type_text(&args[0], &args[1])?; Ok(format!("{r}\n{}", b.read().unwrap_or_default())) }),
             "browser_screenshot" => {

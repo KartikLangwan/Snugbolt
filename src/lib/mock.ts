@@ -70,7 +70,7 @@ export const mock = {
     if (!browserUrl) return { available: true, running: false, url: "", title: "", tabs: [] };
     if (!mockTabs.length) mockTabs = [browserUrl];
     mockTabs[mockActive] = browserUrl;
-    return { available: true, running: true, url: browserUrl, title: "Example Domain", tabs: mockTabs.map((u, i) => ({ id: "t" + i, title: u.replace(/^https?:\/\//, ""), url: u, active: i === mockActive })) };
+    return { available: true, running: true, url: browserUrl, title: "Example Domain", action: (window as unknown as { __browserAction?: BrowserState["action"] }).__browserAction ?? null, tabs: mockTabs.map((u, i) => ({ id: "t" + i, title: u.replace(/^https?:\/\//, ""), url: u, active: i === mockActive })) };
   },
   async browserTab(action: string, index?: number, url?: string): Promise<void> {
     if (!mockTabs.length) mockTabs = [browserUrl || "about:blank"];
@@ -268,12 +268,7 @@ export const mock = {
     if (a.think !== "off" && /\bthink\b/i.test(a.text)) {
       for (const w of "The user wants a careful answer. Let me reason it through step by step before replying. ".split(/(\s+)/)) { if (cancelled) return; on({ type: "think", text: w }); await sleep(10); }
     }
-    if (a.research && a.mode !== "code") {
-      // Deep research: several searches and page reads, then one report.
-      for (const [i, q] of ["kettle market 2026", "best electric kettle efficiency", "kettle energy use per boil"].entries()) await tool({ id: "rs" + i, name: "web_search", args: { query: q }, status: "running", summary: `Search the web for "${q}"`, output: "1. Example result" }, false);
-      for (const [i, u] of ["https://example.com/a", "https://example.org/b"].entries()) await tool({ id: "rf" + i, name: "fetch_page", args: { url: u }, status: "running", summary: `Read ${u}`, output: "Page text" }, false);
-      text = "**Short answer:** an efficient kettle boils only the water you need.\n\n## Key facts\n- A full boil uses about 0.1 kWh.\n\n## Where sources disagree\n- Savings estimates vary.\n\n## Still uncertain\n- Long-term reliability.\n\nSources: example.com, example.org";
-    } else if (a.mode !== "code" && a.interpreter !== false && /\b(calculate|compute|sum of)\b/i.test(a.text)) {
+    if (a.mode !== "code" && a.interpreter !== false && /\b(calculate|compute|sum of)\b/i.test(a.text)) {
       await tool({ id: "r1", name: "run_code", args: { code: "let t = 0; for (let i = 1; i <= 100; i++) t += i; t" }, status: "running", summary: "Run code", output: "=> 5050" }, false);
       text = "The sum of the numbers from 1 to 100 is **5050**. I checked it by running the code in the sandbox.";
     } else if (a.text.includes("[[image:")) {

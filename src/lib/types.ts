@@ -70,8 +70,6 @@ export interface ChatSendArgs {
   interpreter?: boolean;
   /** Automatic re-prompts / retries per answer (default 3, 0 = off). */
   maxRetries?: number;
-  /** Deep research (Chat): many searches and pages, then a report. */
-  research?: boolean;
   /** A small model that writes compaction summaries ("" = the main model). */
   compactModel?: string;
   /** The AI browser is on (Settings > Connections). */
@@ -103,7 +101,9 @@ export type SelfTestEvent = { type: "progress"; done: number; total: number } | 
 export interface SystemUsage { ram_free_mb: number; ram_total_mb: number; vram_free_mb: number | null }
 
 export interface BrowserTab { id: string; title: string; url: string; active: boolean }
-export interface BrowserState { available: boolean; running: boolean; url: string; title: string; tabs?: BrowserTab[] }
+/** What the AI just did in the browser (page pixels for clicks and typing). */
+export interface BrowserAction { kind: "open" | "click" | "type" | "scroll" | "key"; label: string; x: number | null; y: number | null; at: number }
+export interface BrowserState { available: boolean; running: boolean; url: string; title: string; tabs?: BrowserTab[]; action?: BrowserAction | null }
 export interface PageInfo { url: string; title: string }
 
 export interface ThermalStatus { gpu_c: number | null; cpu_c: number | null; hot: "gpu" | "cpu" | null; delay_ms: number; gpu_limit: number; cpu_limit: number; guard: boolean }

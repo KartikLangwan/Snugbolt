@@ -684,9 +684,6 @@ struct SendOpts {
     /// Automatic re-prompts / retries per answer (None = 3, 0 = off).
     #[serde(default)]
     max_retries: Option<u32>,
-    /// Deep research (Chat): many searches and pages first, then one report.
-    #[serde(default)]
-    research: bool,
     /// A small model (file path) that writes compaction summaries instead of the main model ("" / none = the main model).
     #[serde(default)]
     compact_model: Option<String>,
@@ -872,7 +869,6 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     let mut sys = snugbolt_core::prompt::build_system_prompt_full(&opts.date, m, flags, &model_name);
     // A picture is in the message: the answer comes from looking at it (small models otherwise search the web for "what colour is this").
     if image_cost > 0 { sys.push_str("\nThe user sent a picture: answer from what you see in it; do not search the web for it."); }
-    let research = opts.research && m == Mode::Chat && opts.web;
     if let Some(ci) = opts.custom_instructions.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
         sys.push_str(&format!("\nThe user's own instructions:\n{}", ci.chars().take(2500).collect::<String>()));
     }
@@ -904,13 +900,7 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     st.browser_show.store(opts.browser_window, Ordering::Relaxed);
 
     let t0 = std::time::Instant::now();
-    let result = if research {
-        // Deep research is run by the app step by step (plan, search, read, notes, report), not by the general agent loop.
-        let q = convo.iter().rev().find(|x| x.role == "user").map(|x| x.content.clone()).unwrap_or_default();
-        snugbolt_core::research::run_research(&mut client, &mut host, &q, "")
-    } else {
-        run_agent_with(&mut client, &mut host, &ws, m, posture, if m == Mode::Code { opts.max_steps.unwrap_or(m.max_steps()).clamp(2, 100) } else { m.max_steps() }, flags, &mut convo)
-    };
+    let result = run_agent_with(&mut client, &mut host, &ws, m, posture, if m == Mode::Code { opts.max_steps.unwrap_or(m.max_steps()).clamp(2, 100) } else { m.max_steps() }, flags, &mut convo);
     host.flush_segment();
     match result {
         Ok(out) => {
@@ -1183,7 +1173,7 @@ fn autostart_set(on: bool) -> Res<()> {
 
 // ---------- AI browser (side panel) ----------
 #[derive(Serialize)]
-struct BrowserState { available: bool, running: bool, url: String, title: String, tabs: Vec<snugbolt_runtime::browser::TabInfo> }
+struct BrowserState { available: bool, running: bool, url: String, title: String, tabs: Vec<snugbolt_runtime::browser::TabInfo>, action: Option<snugbolt_runtime::browser::BrowserAction> }
 
 #[tauri::command(async)]
 fn browser_state(st: tauri::State<AppState>) -> BrowserState {
@@ -1191,8 +1181,8 @@ fn browser_state(st: tauri::State<AppState>) -> BrowserState {
     let mut g = st.browser.lock().unwrap();
     let live = g.as_mut().map(|b| b.is_running()).unwrap_or(false);
     match g.as_mut() {
-        Some(b) if live => { let tabs = b.tabs().unwrap_or_default(); let i = b.info().ok(); BrowserState { available, running: true, url: i.as_ref().map(|i| i.url.clone()).unwrap_or_default(), title: i.map(|i| i.title).unwrap_or_default(), tabs } }
-        _ => BrowserState { available, running: false, url: String::new(), title: String::new(), tabs: Vec::new() },
+        Some(b) if live => { let tabs = b.tabs().unwrap_or_default(); let i = b.info().ok(); BrowserState { available, running: true, url: i.as_ref().map(|i| i.url.clone()).unwrap_or_default(), title: i.map(|i| i.title).unwrap_or_default(), tabs, action: b.last_action() } }
+        _ => BrowserState { available, running: false, url: String::new(), title: String::new(), tabs: Vec::new(), action: None },
     }
 }
 

@@ -40,6 +40,15 @@ await p.mouse.wheel(0, 300); await p.keyboard.type("a");
 await p.waitForTimeout(300);
 { const ev = await p.evaluate(() => (window.__browserInput ?? []).map((e) => e.kind)); ok(ev.includes("click") && ev.includes("scroll") && ev.includes("key"), "clicking, scrolling and typing on the page are sent to it: " + ev.join(",")); }
 { const c = await p.evaluate(() => (window.__browserInput ?? []).find((e) => e.kind === "click")); ok(c && c.x > 60 && c.y > 40, "a click lands at the matching page point (the page is laid out wider than the panel)"); }
+// The AI at work: a line says what it did, a cursor shows where it clicked.
+ok((await p.locator("[data-testid=browser-activity]").innerText()).includes("example.com"), "the panel shows the address the browser is on");
+await p.evaluate(() => { window.__browserAction = { kind: "click", label: "See prices", x: 120, y: 60, at: Date.now() }; });
+await p.waitForSelector("[data-testid=browser-cursor]", { timeout: 5000 });
+ok((await p.locator("[data-testid=browser-activity]").innerText()).includes("AI clicked “See prices”"), "when the AI clicks, the panel says so");
+{ const b0 = await p.locator("[data-testid=browser-cursor]").boundingBox(); const im = await p.locator("[data-testid=browser-shot]").boundingBox(); ok(b0 && im && b0.x > im.x && b0.y > im.y && b0.x < im.x + im.width, "and an AI cursor appears on the page where it clicked"); }
+await p.evaluate(() => { window.__browserAction = { kind: "open", label: "https://example.com/prices", x: null, y: null, at: Date.now() }; });
+await p.waitForFunction(() => document.querySelector("[data-testid=browser-activity]")?.textContent?.includes("AI opened example.com/prices"), null, { timeout: 5000 });
+ok(true, "opening a page shows its address in the activity line");
 await p.click("[data-testid=browser-close]");
 await p.waitForFunction(() => !document.querySelector("[data-testid=browser-shot]"), null, { timeout: 5000 });
 ok(true, "Close empties the panel");

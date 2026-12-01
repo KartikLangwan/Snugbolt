@@ -1,4 +1,4 @@
-// Browser end-to-end test: slash commands, /goal, Deep research (mock backend).
+// Browser end-to-end test: slash commands, /goal, /compact and the message queue (mock backend).
 import { createRequire } from "node:module";
 const { chromium } = createRequire(import.meta.url)("playwright");
 const URL = process.env.URL ?? "http://localhost:4173";
@@ -21,7 +21,7 @@ await p.click(".model-chip"); await p.click(".menu-item:has-text('Qwen3 4B')"); 
 // The / list.
 await p.fill(".composer textarea", "/");
 const names = await p.locator(".sug-item").allInnerTexts();
-ok(["/research", "/goal", "/memory", "/web", "/think", "/model", "/context", "/retry", "/copy", "/export", "/help"].every((n) => names.some((x) => x.includes(n))), "typing / lists the new commands");
+ok(["/compact", "/goal", "/memory", "/web", "/think", "/model", "/context", "/retry", "/copy", "/export", "/help"].every((n) => names.some((x) => x.includes(n))), "typing / lists the new commands");
 ok(!names.some((x) => x.includes("/plan")), "Code-only commands are not offered in Chat");
 await p.fill(".composer textarea", "");
 
@@ -57,22 +57,10 @@ ok((await p.locator("[data-testid=compact-note]").last().innerText()).includes("
 // /help opens the list of commands.
 await run("/help");
 await p.waitForSelector("[data-testid=slash-list-chat]");
-ok((await p.locator("[data-testid=slash-list-chat]").innerText()).includes("/research"), "/help opens the command list (Settings > Shortcuts)");
+ok((await p.locator("[data-testid=slash-list-chat]").innerText()).includes("/compact"), "/help opens the command list (Settings > Shortcuts)");
 await p.keyboard.press("Escape"); await p.waitForSelector(".composer textarea");
 
-// Deep research.
-await p.click("text=New chat");
-await run("/research");
-ok((await p.locator("[data-testid=research-chip]").count()) === 1, "/research turns Deep research on (chip next to the message box)");
-await p.fill(".composer textarea", "Which kettle uses the least energy?"); await p.keyboard.press("Enter");
-await p.waitForSelector(".notice-row");
-ok((await p.locator(".notice-row").innerText()).includes("Deep research"), "it says right away that research takes a few minutes");
-await idle();
-ok((await p.evaluate(() => window.__lastSend?.research)) === true && (await p.evaluate(() => window.__lastSend?.web)) === true, "the message is sent as Deep research, with web search");
-ok((await p.locator(".toolcard").count()) >= 5, "it searches and reads several pages first (" + (await p.locator(".toolcard").count()) + " steps)");
-ok((await p.locator(".msg-ai .md h3").count()) >= 2, "then writes a report with sections");
-await p.click("[data-testid=research-chip]");
-ok((await p.locator("[data-testid=research-chip]").count()) === 0, "the chip turns it off again");
+ok((await p.locator("[data-testid=research-chip]").count()) === 0 && !(await p.locator(".sug-item:has-text('/research')").count()), "Deep research is gone");
 
 // Message queue: messages sent while an answer is being written wait and go out one by one.
 await p.click("text=New chat");

@@ -252,8 +252,6 @@ pub trait Host {
     }
     fn web_search(&mut self, query: &str) -> Result<String, String>;
     fn fetch_page(&mut self, url: &str) -> Result<String, String>;
-    /// Web search results with their addresses (deep research opens them). Hosts without it cannot do research.
-    fn web_search_hits(&mut self, _query: &str) -> Result<Vec<crate::research::Hit>, String> { Err("Web search is not available here.".into()) }
     /// The AI browser: `action` is the tool name (browser_open, browser_read, browser_click, browser_type, browser_screenshot).
     fn browser(&mut self, _action: &str, _args: &[String]) -> Result<String, String> {
         Err("the AI browser is not available".into())

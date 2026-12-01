@@ -121,7 +121,7 @@ pub fn extractive(earlier: Option<&str>, msgs: &[ChatMsg]) -> String {
     out.trim().to_string()
 }
 
-/// Inside a long run (Code tasks, deep research): when the messages near the window, older tool results are shortened
+/// Inside a long run (Code tasks, long tool use): when the messages near the window, older tool results are shortened
 /// first (they are the biggest and least needed later). Returns how many were shortened.
 pub fn shrink_tool_results(msgs: &mut [ChatMsg], limit_tokens: usize) -> usize {
     if limit_tokens == 0 || tokens(msgs) <= limit_tokens { return 0; }

@@ -3,7 +3,7 @@ import { backend } from "../lib/backend";
 import { Icon } from "../lib/icons";
 import { setSetting, useSettings } from "../lib/settings";
 import { cleanError, toast } from "../lib/toast";
-import type { BrowserState } from "../lib/types";
+import type { BrowserAction, BrowserState } from "../lib/types";
 import { useT } from "../lib/useT";
 
 /** The browser the AI drives, shown beside the chat: the page as a picture that follows every action, an address bar, and
@@ -39,6 +39,12 @@ export function BrowserPanel({ active, tick = 0 }: { active: boolean; tick?: num
   const input = (a: Parameters<typeof backend.browserInput>[0], refresh = 150) => { void backend.browserInput(a).then(() => setTimeout(() => void poll(), refresh)).catch((er) => setErr(cleanError(er))); };
 
   const [shotErr, setShotErr] = useState("");
+  // The AI's last action: shown for a few seconds as a line above the page and a cursor on it.
+  const [imgScale, setImgScale] = useState(1);
+  const [now, setNow] = useState(Date.now());
+  const act = st?.action ?? null;
+  const fresh = !!act && now - act.at < 7000;
+  useEffect(() => { if (!act) return; setNow(Date.now()); const id = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(id); }, [act?.at]); // eslint-disable-line react-hooks/exhaustive-deps
   const poll = useCallback(async () => {
     try {
       const state = await backend.browserState();
@@ -114,8 +120,19 @@ export function BrowserPanel({ active, tick = 0 }: { active: boolean; tick?: num
       </div>
       {st && !st.available && <div className="err-inline">{t("browser.missing")}</div>}
       {err && <div className="err-inline">{err}</div>}
+      {st?.running && <div className={"bp-activity" + (fresh ? " on" : "")} data-testid="browser-activity" aria-live="polite">
+        <span className="bp-ai-dot" aria-hidden />
+        <span className="bp-act-t">{fresh && act ? actionText(t, act) : t("browser.act.idle", { url: shortUrl(st.url) })}</span>
+      </div>}
       <div className="bp-view" ref={view}>
-        {shot ? <img ref={img} src={shot} alt={st?.title || t("browser.title")} title={t("browser.useHint")} className="bp-shot" data-testid="browser-shot" tabIndex={0}
+        {shot && fresh && act && act.x !== null && act.y !== null && (
+          <div className={"bp-cursor k-" + act.kind} style={{ left: act.x * imgScale, top: act.y * imgScale }} data-testid="browser-cursor" aria-hidden>
+            <svg width="22" height="22" viewBox="0 0 24 24"><path d="M4 2l15 10-6.5 1.4L16 21l-3 1.3-3.4-7.5L4 19z" /></svg>
+            <span key={act.at} className="bp-ripple" />
+            <span className="bp-cursor-tag">AI</span>
+          </div>
+        )}
+        {shot ? <img ref={img} onLoad={(e) => { const im = e.currentTarget; if (im.naturalWidth) setImgScale(im.clientWidth / im.naturalWidth); }} src={shot} alt={st?.title || t("browser.title")} title={t("browser.useHint")} className="bp-shot" data-testid="browser-shot" tabIndex={0}
           onClick={(e) => { e.currentTarget.focus(); input({ kind: "click", ...at(e) }, 400); }}
           onWheel={(e) => { const p0 = at(e); input({ kind: "scroll", ...p0, dy: e.deltaY * SCALE }, 120); }}
           onKeyDown={(e) => { if (e.ctrlKey || e.metaKey || e.altKey) return; e.preventDefault(); input({ kind: "key", key: e.key, text: e.key.length === 1 ? e.key : "" }, 200); }} />
@@ -126,4 +143,18 @@ export function BrowserPanel({ active, tick = 0 }: { active: boolean; tick?: num
       {st?.running && <div className="bp-foot muted" title={st.url}><span className="bp-live" aria-hidden />{t("browser.private")}<span className="bp-foot-t">{st.title || st.url}</span></div>}
     </div>
   );
+}
+
+/** "kettle-shop.com/prices" from an address. */
+function shortUrl(u: string): string { return u.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "").slice(0, 70) || "about:blank"; }
+
+/** The AI's action in words: "Opened kettle-shop.com", "Clicked “See prices”", ... */
+function actionText(t: ReturnType<typeof useT>, a: BrowserAction): string {
+  switch (a.kind) {
+    case "open": return t("browser.act.open", { url: shortUrl(a.label) });
+    case "click": return t("browser.act.click", { label: a.label });
+    case "type": return t("browser.act.type", { label: a.label.slice(0, 40) });
+    case "scroll": return t("browser.act.scroll", { label: a.label });
+    default: return t("browser.act.key", { label: a.label });
+  }
 }

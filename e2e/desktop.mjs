@@ -206,6 +206,31 @@ await step("browser-tabs", async () => {
   ok(await b.execute(() => { const i = document.querySelector(".bp img"); return !!i && i.naturalWidth < i.clientWidth * 1.6; }), "the page is laid out for the panel (readable, not a shrunk desktop page)");
   ok((await lastAi()).includes("47"), "and answered from the page: " + (await lastAi()).slice(0, 80));
 });
+await step("browser-cursor", async () => {
+  // The AI uses the page itself (opens it, clicks a link); the panel must show what it does: address, activity line, cursor.
+  await (await $("//div[contains(@class,'modeswitch')]//button[contains(.,'Chat')]")).click(); await newChat();
+  await pickModel("4B");
+  await (await $(".composer .icon-btn[aria-haspopup='menu']")).click(); await b.pause(300);
+  if ((await b.execute(() => document.querySelector("[data-testid=menu-browser]")?.getAttribute("aria-checked"))) !== "true") await (await $("[data-testid=menu-browser]")).click();
+  await b.keys("Escape");
+  await send("Use the browser: open http://127.0.0.1:8765/ and click the link See prices. Then tell me what the Orion kettle costs.");
+  const seen = new Set(); let cursor = false;
+  for (let i = 0; i < 400; i++) {
+    const st = await b.execute(() => ({ act: document.querySelector("[data-testid=browser-activity]")?.textContent ?? "", cur: !!document.querySelector("[data-testid=browser-cursor]"), busy: !!document.querySelector(".composer .send.stop"), approve: !!document.querySelector(".tc-actions button") }));
+    if (st.act) seen.add(st.act); if (st.cur) cursor = true;
+    if (st.approve) await b.execute(() => document.querySelector(".tc-actions button")?.click()); // clicking is asked first
+    if (cursor && !st.busy && i > 3) break;
+    if (!st.busy && i > 20) break;
+    await b.pause(1500);
+  }
+  console.log("ACTIVITY:", [...seen].join(" | "));
+  await idle(600000);
+  ok([...seen].some((a) => a.includes("AI opened 127.0.0.1:8765")), "the panel said which address the AI opened");
+  ok([...seen].some((a) => a.includes("AI clicked")), "the panel said that the AI clicked");
+  ok(cursor, "an AI cursor was shown on the page where it clicked");
+  ok((await b.execute(() => document.querySelector(".bp-addr")?.value ?? "")).includes("prices"), "the address bar shows the page the AI went to");
+  ok((await lastAi()).includes("47"), "and it answered from that page: " + (await lastAi()).slice(0, 80));
+});
 await step("quit-clean", async () => {
   await b.keys(["Control", "q"]).catch(() => {}); await b.pause(3000); // the app closes, so the session ends here
   const left = execSync("ps aux | grep -c '[l]lama-server' || true").toString().trim();

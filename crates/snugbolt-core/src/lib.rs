@@ -2,7 +2,6 @@
 //! Everything here is unit-testable on any OS and is reused by a future phone shell.
 
 pub mod compact;
-pub mod research;
 pub mod agent;
 pub mod fit;
 pub mod paths;
