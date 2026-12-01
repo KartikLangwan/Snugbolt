@@ -4,6 +4,36 @@ The recommender in `crates/snugbolt-core/src/recommend.rs` is built from the liv
 For each candidate: repo and file names were read from the HF API, licences checked, and the main speed claim was
 **measured** here. Anything not measured is marked.
 
+## Real tasks check (2 Dec 2026), run for real: the owner found Granite fast but unreliable with tools
+Same PC and engine (b12774, CPU only), with the rewritten start-up prompt. Two tests per model:
+- `real_model_tool_report`: the 6-question tool check, the real file task, and **three "own app" questions** that must be answered
+  without a tool ("Audit my app and find bugs...", "Review this function...", "Suggest three new features for my to-do list app.").
+- `real_model_agent_flow` (new): **three real multi-step tasks** with a simulated web: (1) "How much does the new Orion Kettle 2 cost?
+  Look it up." The price is only on the review page, so the model must search, open the right result and answer from it;
+  (2) "3 kettles at 2899 and 2 cups at 349: what is the total?" (9395); (3) "Audit my app..." without any web search.
+
+| Model | Tool check | Own-app questions without a tool | Real file task | Multi-step tasks | Speed (words/s, CPU) |
+|---|---|---|---|---|---|
+| Granite 4.0 H-Tiny (MoE, 1B of 7B active) | 6/6 | 2/3 (used the code runner once) | passed | **2/3**: searched twice, never opened the page, then called the calculator; no price | **18.7** |
+| Qwen3.5 2B | 6/6 | 0/3 (reached for a tool) | passed | 3/3 | 12.9 |
+| gpt-oss 20B (MoE, 3.6B of 21B active) | 6/6 | 3/3 | passed | 3/3 | 10.9 |
+| Ministral 3 3B | 6/6 | 3/3 | passed | 3/3 | 9.9 |
+| Qwen3 4B Instruct 2507 | 6/6 | 3/3 | passed | 3/3 | 7.4 |
+| Nemotron 3 Nano 4B | 6/6 | 3/3 | passed | 3/3 | 6.8 |
+| Qwen3.5 4B | 6/6 | 3/3 | passed | 3/3 | 6.5 |
+
+New fast MoE candidates, **not added**: Trinity Nano Preview 6B-A1B (5/6, used tools for all three own-app questions, failed the
+file task), Lythri 4B-A2B (1/6: never called a tool), Moon-Beam 2 8B-A1B (the engine cannot load it), LFM2.5 8B-A1B Hermes agentic
+fine-tune (1/6: never called a tool).
+
+What changed in the app because of this:
+- The app now stops the search loop seen with Granite: a second web search right after one that found results is answered with
+  "open the best result with fetch_page" (not counted as a call).
+- The catalog records the multi-step result (`.agent("3/3")`). A model that fell short there is not the default and not the light
+  pick; untested models (too big for this PC) are not penalised. On a 16 GB PC without a graphics card the default is now
+  **Ministral 3 3B** (fast and 3/3); Granite stays in the list, described honestly, for people who want the fastest answers.
+  On a 6 GB graphics card the default stays Qwen3.5 4B; on 16 GB with room to spare, gpt-oss 20B gives the best reasoning.
+
 ## Tool-calling check (30 Nov 2026), run for real
 Every model was downloaded and run with the same flags as the app on a real llama.cpp engine (build b12774), on the development
 PC (4 CPU cores, 15 GB RAM, no GPU). The check is the app's own quick check (6 questions: web search, a price, maths, code, reading a

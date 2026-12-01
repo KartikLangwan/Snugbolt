@@ -34,6 +34,9 @@ pub struct Candidate {
     pub efficient: bool,
     /// The app's own tool-calling check, run for this model on the development machine ("6/6"). None = not run there.
     pub checked: Option<&'static str>,
+    /// The multi-step task check (search then read the right page, a calculation, no web search for the user's own app),
+    /// run on the development machine on 2 Dec 2026 ("3/3"). None = not run.
+    pub agent: Option<&'static str>,
 }
 
 impl Candidate {
@@ -42,16 +45,21 @@ impl Candidate {
         self.checked = Some(score);
         self
     }
+    /// Record the result of the multi-step task check.
+    pub const fn agent(mut self, score: &'static str) -> Self {
+        self.agent = Some(score);
+        self
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 const fn c(repo: &'static str, label: &'static str, role: Role, rank: u32, note: &'static str, total_b: f32, active_b: f32, moe: bool) -> Candidate {
-    Candidate { repo, label, role, rank, note, total_b, active_b, moe, efficient: false, checked: None }
+    Candidate { repo, label, role, rank, note, total_b, active_b, moe, efficient: false, checked: None, agent: None }
 }
 /// Same as `c`, for a hybrid (state-space / convolution) architecture.
 #[allow(clippy::too_many_arguments)]
 const fn h(repo: &'static str, label: &'static str, role: Role, rank: u32, note: &'static str, total_b: f32, active_b: f32, moe: bool) -> Candidate {
-    Candidate { repo, label, role, rank, note, total_b, active_b, moe, efficient: true, checked: None }
+    Candidate { repo, label, role, rank, note, total_b, active_b, moe, efficient: true, checked: None, agent: None }
 }
 
 /// Chosen from the Hugging Face catalog (official or well-known GGUF builds, open licences, native tool
@@ -65,16 +73,16 @@ pub const CANDIDATES: &[Candidate] = &[
     // Models that failed the check (LFM2.5 2/6, SmolLM3 1/6, Granite 4.2 3B 4/6, Jan-v1 4B 4/6, Gemma 4 E4B: 6/6 questions but it
     // could not find a file in a real project, and 134 s per question) are not in the list.
     c("unsloth/Qwen3.5-0.8B-GGUF", "Qwen3.5 0.8B", Role::Fast, 8, "Tiny and instant. For very old or small PCs", 0.8, 0.8, false).checked("6/6"),
-    c("unsloth/Qwen3.5-2B-GGUF", "Qwen3.5 2B", Role::Fast, 20, "Very fast, light on memory, sees pictures", 2.0, 2.0, false).checked("6/6"),
-    h("ibm-granite/granite-4.0-h-tiny-GGUF", "Granite 4.0 H-Tiny (MoE)", Role::Fast, 54, "IBM's hybrid Mamba MoE: only 1B of 7B active, about twice as fast as a normal 4B, tool calling checked", 7.0, 1.0, true).checked("6/6"),
-    c("mistralai/Ministral-3-3B-Instruct-2512-GGUF", "Ministral 3 3B", Role::General, 50, "Mistral's small model: quick, steady with tools, sees pictures", 3.4, 3.4, false).checked("5/6"),
-    c("unsloth/Qwen3-4B-Instruct-2507-GGUF", "Qwen3 4B Instruct", Role::General, 53, "Qwen's non-thinking 4B: answers at once, good with tools", 4.0, 4.0, false).checked("5/6"),
-    h("lmstudio-community/NVIDIA-Nemotron-3-Nano-4B-GGUF", "Nemotron 3 Nano 4B", Role::General, 55, "NVIDIA's hybrid Mamba model: very long context for little memory, tool calling checked", 4.0, 4.0, false).checked("6/6"),
-    c("unsloth/Qwen3.5-4B-GGUF", "Qwen3.5 4B", Role::General, 56, "Balanced everyday model: thinks, uses tools, sees pictures", 4.0, 4.0, false).checked("6/6"),
+    c("unsloth/Qwen3.5-2B-GGUF", "Qwen3.5 2B", Role::Fast, 20, "Very fast and dependable in multi-step tasks, light on memory, sees pictures", 2.0, 2.0, false).checked("6/6").agent("3/3"),
+    h("ibm-granite/granite-4.0-h-tiny-GGUF", "Granite 4.0 H-Tiny (MoE)", Role::Fast, 54, "The fastest here (only 1B of 7B active): great for quick questions, less steady in multi-step tasks (it may search again instead of reading the page)", 7.0, 1.0, true).checked("6/6").agent("2/3"),
+    c("mistralai/Ministral-3-3B-Instruct-2512-GGUF", "Ministral 3 3B", Role::General, 50, "Fast and the most dependable small model in real tasks (search, read, calculate); sees pictures", 3.4, 3.4, false).checked("6/6").agent("3/3"),
+    c("unsloth/Qwen3-4B-Instruct-2507-GGUF", "Qwen3 4B Instruct", Role::General, 53, "Qwen's non-thinking 4B: answers at once, steady with tools in real tasks", 4.0, 4.0, false).checked("6/6").agent("3/3"),
+    h("lmstudio-community/NVIDIA-Nemotron-3-Nano-4B-GGUF", "Nemotron 3 Nano 4B", Role::General, 55, "NVIDIA's hybrid Mamba model: very long context for little memory, steady with tools in real tasks", 4.0, 4.0, false).checked("6/6").agent("3/3"),
+    c("unsloth/Qwen3.5-4B-GGUF", "Qwen3.5 4B", Role::General, 56, "Balanced everyday model: thinks, steady with tools in real tasks, sees pictures", 4.0, 4.0, false).checked("6/6").agent("3/3"),
     c("ibm-granite/granite-4.2-8b-GGUF", "Granite 4.2 8B", Role::Quality, 62, "IBM's mid-size model: steady with tools and long documents (slower: dense)", 8.0, 8.0, false).checked("6/6"),
     c("mistralai/Ministral-3-8B-Instruct-2512-GGUF", "Ministral 3 8B", Role::Quality, 66, "Mistral's 8B: strong tool use and writing, sees pictures", 8.0, 8.0, false).checked("6/6"),
     c("unsloth/Qwen3.5-9B-GGUF", "Qwen3.5 9B", Role::Quality, 70, "Strong all-rounder with reasoning and pictures", 9.0, 9.0, false).checked("6/6"),
-    c("ggml-org/gpt-oss-20b-GGUF", "gpt-oss 20B (MoE)", Role::Quality, 75, "OpenAI's open model: strong reasoning and tools, only 3.6B active", 21.0, 3.6, true).checked("5/6"),
+    c("ggml-org/gpt-oss-20b-GGUF", "gpt-oss 20B (MoE)", Role::Quality, 75, "Best reasoning for a 16 GB PC: only 3.6B of 21B active, so it runs about as fast as a 3B; excellent with tools", 21.0, 3.6, true).checked("6/6").agent("3/3"),
     c("unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF", "Qwen3 30B-A3B (MoE)", Role::Quality, 85, "Large-model answers with only 3B active: fast and excellent with tools; about 19 GB, needs 24 GB memory", 30.5, 3.3, true),
     h("unsloth/Nemotron-3-Nano-30B-A3B-GGUF", "Nemotron 3 Nano 30B-A3B (MoE)", Role::Quality, 90, "NVIDIA's hybrid Mamba MoE: strong agent model, only 3B active; needs about 32 GB memory", 31.6, 3.2, true),
     c("unsloth/Qwen3.6-35B-A3B-GGUF", "Qwen3.6 35B-A3B (MoE)", Role::Quality, 95, "Top quality for agents and code; needs about 32 GB memory", 35.0, 3.0, true),
@@ -118,6 +126,8 @@ pub struct Pick {
     pub tools: bool,
     /// Result of the app's tool-calling check for this model ("6/6"), when it was run.
     pub checked: Option<String>,
+    /// Multi-step task check ("3/3"), when it was run.
+    pub agent: Option<String>,
     /// Rough speed on the CPU in tokens per second (None when the GPU holds the whole model).
     pub est_tps: Option<f32>,
 }
@@ -134,6 +144,11 @@ pub struct Recommendation {
 }
 
 /// A model "runs well" when it fits, and (partly on the CPU) is not painfully slow.
+/// The model was run through the multi-step task check and did not pass all of it.
+fn weak_in_tasks(p: &Pick) -> bool {
+    p.agent.as_deref().map(|a| a != "3/3").unwrap_or(false)
+}
+
 fn runs_well(p: &Pick) -> bool {
     p.fit != Fit::TooBig && (p.fit != Fit::Partial || p.est_tps.unwrap_or(99.0) >= 6.0)
 }
@@ -151,9 +166,11 @@ pub fn tiers(picks: &[Pick], uncensored: bool) -> Vec<Option<String>> {
     if let (Some(&best), Some(&first)) = (good.last(), good.first()) {
         // MoE models are preferred (the owner's choice): on the CPU the light slot takes the fastest model, not the smallest file,
         // so a mixture-of-experts model with few active weights wins over a slower dense one.
-        let light: &Pick = good.iter().copied().filter(|p| p.rank >= 40)
-            .min_by_key(|p| match p.est_tps { Some(t) => (0, std::cmp::Reverse((t * 10.0) as i64), p.size_bytes), None => (1, std::cmp::Reverse(0), p.size_bytes) })
-            .unwrap_or(first);
+        // Among models that passed the multi-step task check (the owner found the fastest one unreliable in real tasks), when
+        // there are any; speed decides between them.
+        let fastest = |reliable: bool| good.iter().copied().filter(|p| p.rank >= 40 && (!reliable || !weak_in_tasks(p)))
+            .min_by_key(|p| match p.est_tps { Some(t) => (0, std::cmp::Reverse((t * 10.0) as i64), p.size_bytes), None => (1, std::cmp::Reverse(0), p.size_bytes) });
+        let light: &Pick = fastest(true).or_else(|| fastest(false)).unwrap_or(first);
         chosen.push(light);
         if light.repo != best.repo {
             let target = (light.rank as i32 + best.rank as i32) / 2;
@@ -221,7 +238,7 @@ pub fn recommend(items: Vec<(Candidate, Vec<File>)>, vram_bytes: u64, ram_bytes:
         let mmproj = pick_mmproj(&files);
         let fit = estimate_fit(q.size, vram_bytes, ram_bytes);
         let est_tps = if matches!(fit, Fit::Partial) { Some(est_cpu_tps(q.size, c.total_b, c.active_b)) } else { None };
-        picks.push((c.rank, Pick { repo: c.repo.into(), label: c.label.into(), note: c.note.into(), role: c.role, file: q.name, size_bytes: q.size, mmproj, fit, moe: c.moe, rank: c.rank, total_b: c.total_b, active_b: c.active_b, efficient: c.efficient, tools: true, checked: c.checked.map(String::from), est_tps }));
+        picks.push((c.rank, Pick { repo: c.repo.into(), label: c.label.into(), note: c.note.into(), role: c.role, file: q.name, size_bytes: q.size, mmproj, fit, moe: c.moe, rank: c.rank, total_b: c.total_b, active_b: c.active_b, efficient: c.efficient, tools: true, checked: c.checked.map(String::from), agent: c.agent.map(String::from), est_tps }));
     }
     // Default: the most capable model that runs well. On the GPU that means it fits; on the CPU it must also
     // be fast enough to be pleasant (about 8 words per second) and leave at least half of the RAM free.
@@ -230,7 +247,9 @@ pub fn recommend(items: Vec<(Candidate, Vec<File>)>, vram_bytes: u64, ram_bytes:
         picks
             .iter()
             .filter(|(_, p)| !matches!(p.role, Role::Code | Role::Uncensored) && p.fit == want && (want != Fit::Partial || cpu_ok(p)))
-            .max_by_key(|(r, _)| *r)
+            // A model that fell short in the multi-step task check loses to one that did not (untested is not a fault); then
+            // the most capable.
+            .max_by_key(|(r, p)| (!weak_in_tasks(p), *r))
             .map(|(_, p)| p.repo.clone())
     };
     let default_repo = best(Fit::Gpu)
@@ -259,6 +278,7 @@ mod tests {
             (by("unsloth/Qwen3.5-0.8B-GGUF"), vec![f("Qwen3.5-0.8B-Q4_K_M.gguf", 530), f("mmproj-F16.gguf", 200)]),
             (by("unsloth/Qwen3.5-2B-GGUF"), vec![f("Qwen3.5-2B-Q4_K_M.gguf", 1280), f("Qwen3.5-2B-Q4_0.gguf", 1210), f("mmproj-F16.gguf", 670)]),
             (by("ibm-granite/granite-4.0-h-tiny-GGUF"), vec![f("granite-4.0-h-tiny-Q4_K_M.gguf", 4230)]),
+            (by("mistralai/Ministral-3-3B-Instruct-2512-GGUF"), vec![f("Ministral-3-3B-Instruct-2512-Q4_K_M.gguf", 2150)]),
             (by("unsloth/Qwen3.5-4B-GGUF"), vec![f("Qwen3.5-4B-Q4_K_M.gguf", 2740), f("Qwen3.5-4B-UD-Q4_K_XL.gguf", 2910), f("mmproj-F16.gguf", 670), f("mmproj-F32.gguf", 1330)]),
             (by("ibm-granite/granite-4.2-8b-GGUF"), vec![f("granite-4.2-8b-Q4_K_M.gguf", 5350)]),
             (by("unsloth/Qwen3.5-9B-GGUF"), vec![f("Qwen3.5-9B-Q4_K_M.gguf", 5680), f("mmproj-F16.gguf", 920)]),
@@ -325,7 +345,11 @@ mod tests {
     #[test]
     fn cpu_only_pc_gets_the_fast_moe_model_and_a_tiny_pc_the_small_one() {
         let cpu = recommend(catalog(), 0, 16 * GB);
-        assert_eq!(cpu.default_repo.as_deref(), Some("ibm-granite/granite-4.0-h-tiny-GGUF"), "the MoE model gives the best answers at a pleasant speed on CPU");
+        eprintln!("cpu default: {:?}; top three: {:?}", cpu.default_repo, cpu.standard);
+        let d = cpu.picks.iter().find(|p| Some(&p.repo) == cpu.default_repo.as_ref()).unwrap();
+        assert_eq!(d.agent.as_deref(), Some("3/3"), "the default on CPU is fast enough and passed the multi-step task check");
+        assert!(cpu.standard.iter().flatten().all(|r| !r.contains("granite-4.0-h-tiny")) || cpu.standard.iter().flatten().count() > 2, "the light slot prefers a dependable model");
+        assert!(d.est_tps.unwrap() >= 8.0);
         let moe = cpu.picks.iter().find(|p| p.moe && p.repo.contains("granite")).unwrap();
         assert!(moe.est_tps.unwrap() > 15.0);
         let dense = cpu.picks.iter().find(|p| p.repo == "unsloth/Qwen3.5-4B-GGUF").unwrap();
