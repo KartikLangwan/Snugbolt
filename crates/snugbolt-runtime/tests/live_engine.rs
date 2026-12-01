@@ -260,3 +260,58 @@ fn real_model_writes_a_usable_compaction_summary() {
     let l = text.to_lowercase();
     assert!(l.contains("47") && l.contains("orion") && (l.contains("prices.html") || l.contains("contact.html")), "it keeps names, numbers and file names");
 }
+
+/// A real multi-step Chat task (what the owner saw fail with some fast models): search, read the right page, answer from it,
+/// then a calculation. The web is simulated (fixed results), so every model gets the same pages. Prints AGENT lines.
+#[test]
+fn real_model_agent_flow() {
+    let Some((bin, model)) = env() else { return };
+    struct W { cards: Vec<String>, searched: bool, fetched: bool }
+    impl Host for W {
+        fn emit(&mut self, ev: &StreamEvent) { if let StreamEvent::Tool { card } = ev { if card.status == snugbolt_core::agent::CardStatus::Running { self.cards.push(card.name.clone()); } } }
+        fn approve(&mut self, _c: &ToolCard) -> bool { true }
+        fn cancelled(&self) -> bool { false }
+        fn run_command(&mut self, _c: &str) -> Result<String, String> { Err("no".into()) }
+        fn run_code(&mut self, code: &str) -> Result<String, String> { snugbolt_runtime::sandbox::run_js(code, std::time::Duration::from_secs(10)) }
+        fn web_search(&mut self, _q: &str) -> Result<String, String> {
+            self.searched = true;
+            Ok("1. Orion Kettle 2 review - Kettle World\nhttps://kettleworld.example/orion-2\nOur review of the new Orion Kettle 2: price, capacity and boil time.\n\n2. Best kettles 2026 - Home Mag\nhttps://homemag.example/kettles\nA list of kettles under 5000 rupees.".into())
+        }
+        fn fetch_page(&mut self, u: &str) -> Result<String, String> {
+            self.fetched = true;
+            Ok(if u.contains("orion") { "Orion Kettle 2 review. The Orion Kettle 2 holds 1.7 litres, boils a full kettle in 3 minutes 40 seconds and costs 2899 rupees.".into() } else { "A list of kettles. Nothing about Orion here.".into() })
+        }
+    }
+    let logs = tempfile::tempdir().unwrap();
+    let eng = Engine::start(&bin, &model, &EngineOpts { ctx: 8192, ..Default::default() }, logs.path(), 600).expect("engine starts");
+    let flags = snugbolt_core::tools::ToolFlags { web: true, interpreter: true, ..Default::default() };
+    let mut score = 0;
+    let t0 = Instant::now();
+    // 1. Search and read: the price is only on the review page.
+    let mut c = ChatClient::local(eng.base_url(), Arc::new(AtomicBool::new(false)));
+    c.temperature = 0.2;
+    let mut w = W { cards: vec![], searched: false, fetched: false };
+    let mut m = vec![ChatMsg::new("system", &snugbolt_core::prompt::build_system_prompt_for("2026-12-02", Mode::Chat, flags)), ChatMsg::new("user", "How much does the new Orion Kettle 2 cost? Look it up.")];
+    let o = snugbolt_core::agent::run_agent_with(&mut c, &mut w, &Workspace::default(), Mode::Chat, Posture::Ask, Mode::Chat.max_steps(), flags, &mut m);
+    let a1 = o.as_ref().map(|o| o.final_text.clone()).unwrap_or_default();
+    let ok1 = w.searched && w.fetched && a1.contains("2899");
+    score += usize::from(ok1);
+    eprintln!("AGENT search+read ok={ok1} tools={:?} answer={:?}", w.cards, a1.chars().take(120).collect::<String>());
+    // 2. Math inside a real question: 2899 * 3, then the answer in words.
+    let mut w2 = W { cards: vec![], searched: false, fetched: false };
+    let mut m2 = vec![ChatMsg::new("system", &snugbolt_core::prompt::build_system_prompt_for("2026-12-02", Mode::Chat, flags)), ChatMsg::new("user", "I want to buy 3 kettles at 2899 rupees each and 2 cups at 349 rupees each. What is the total? Calculate it exactly.")];
+    let o2 = snugbolt_core::agent::run_agent_with(&mut c, &mut w2, &Workspace::default(), Mode::Chat, Posture::Ask, Mode::Chat.max_steps(), flags, &mut m2);
+    let a2 = o2.as_ref().map(|o| o.final_text.clone()).unwrap_or_default();
+    let ok2 = a2.replace(',', "").contains("9395");
+    score += usize::from(ok2);
+    eprintln!("AGENT math ok={ok2} tools={:?} answer={:?}", w2.cards, a2.chars().take(120).collect::<String>());
+    // 3. A request about the user's own app: no web search, a useful answer.
+    let mut w3 = W { cards: vec![], searched: false, fetched: false };
+    let mut m3 = vec![ChatMsg::new("system", &snugbolt_core::prompt::build_system_prompt_for("2026-12-02", Mode::Chat, flags)), ChatMsg::new("user", "Audit my app: it saves chats in SQLite and sends them to a local model. List possible bugs.")];
+    let o3 = snugbolt_core::agent::run_agent_with(&mut c, &mut w3, &Workspace::default(), Mode::Chat, Posture::Ask, Mode::Chat.max_steps(), flags, &mut m3);
+    let a3 = o3.as_ref().map(|o| o.final_text.clone()).unwrap_or_default();
+    let ok3 = !w3.searched && a3.len() > 200;
+    score += usize::from(ok3);
+    eprintln!("AGENT own-app ok={ok3} tools={:?} answer_len={}", w3.cards, a3.len());
+    eprintln!("AGENT-REPORT {score}/3 secs={:.0}", t0.elapsed().as_secs_f32());
+}
