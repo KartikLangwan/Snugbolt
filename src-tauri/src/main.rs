@@ -716,24 +716,17 @@ fn history_view(all: &[snugbolt_core::store::Message]) -> (Option<String>, Vec<s
 /// summarised by a model and stored as a "summary" row; the newest messages stay word for word. Returns how many stored
 /// messages the summary now covers (0 = nothing to do).
 #[allow(clippy::too_many_arguments)] // all plain settings of one compaction run
-fn compact_chat_history(st: &AppState, chat_id: i64, code: bool, room: usize, model_ctx: usize, force: bool, base: &str, compact_model: Option<&str>) -> Result<usize, String> {
+fn compact_chat_history(st: &AppState, chat_id: i64, code: bool, room: usize, model_ctx: usize, force: bool, base: &str, compact_model: Option<&str>) -> Result<(usize, String), String> {
     use snugbolt_core::compact::{needed, tokens, transcript, Summary};
     let all = st.store.lock().unwrap().messages(chat_id).map_err(err)?;
     let (earlier, rows) = history_view(&all);
     let to_msgs = |r: &[snugbolt_core::store::Message]| snugbolt_core::agent::history_from_stored(&r.iter().map(|h| (h.role.clone(), h.content.clone())).collect::<Vec<_>>(), code);
     let hist = tokens(&to_msgs(&rows)) + earlier.as_ref().map(|e| e.len() / 4).unwrap_or(0);
-    if !force && !needed(hist, room) { return Ok(0); }
-    // Keep the newest messages: about half the room (at least the last two), starting on a user message.
-    let mut cut = rows.len();
-    let mut kept = 0usize;
-    while cut > 0 {
-        let t = rows[cut - 1].content.chars().count() / 4 + 4;
-        if rows.len() - cut >= 2 && kept + t > room / 2 { break; }
-        kept += t; cut -= 1;
-        if force && rows.len() - cut >= 2 { break; }
-    }
-    while cut < rows.len() && rows[cut].role != "user" { cut += 1; }
-    if cut == 0 || cut >= rows.len() { return Ok(0); }
+    if !force && !needed(hist, room) { return Ok((0, String::new())); }
+    // Everything goes into the summary and the main model starts over from it (the owner's choice: a clean context).
+    // Automatic compaction keeps only the message being answered now; /compact summarises everything.
+    let cut = if force { rows.len() } else { rows.iter().rposition(|r| r.role == "user").unwrap_or(rows.len()) };
+    if cut == 0 { return Ok((0, String::new())); }
     let max_chars = (model_ctx.saturating_sub(900) * 3).clamp(2000, 24_000);
     let old_part = to_msgs(&rows[..cut]);
     // The model writes the summary; if it fails or comes back unusable, one is built from the messages (the goal is never lost).
@@ -743,18 +736,18 @@ fn compact_chat_history(st: &AppState, chat_id: i64, code: bool, room: usize, mo
         Err(e) => return Err(e),
     };
     let upto = rows[cut - 1].id;
-    st.store.lock().unwrap().add_message(chat_id, "summary", &Summary { upto, text }.to_json(), "local", now()).map_err(err)?;
-    Ok(cut)
+    st.store.lock().unwrap().add_message(chat_id, "summary", &Summary { upto, text: text.clone() }.to_json(), "local", now()).map_err(err)?;
+    Ok((cut, text))
 }
 
 /// /compact: summarise the chat now (all but the last exchange).
 #[tauri::command(async)]
-fn compact_chat(st: tauri::State<AppState>, chat_id: i64, mode: String, compact_model: Option<String>) -> Res<usize> {
+fn compact_chat(st: tauri::State<AppState>, chat_id: i64, mode: String, compact_model: Option<String>) -> Res<(usize, String)> {
     if st.busy.load(Ordering::SeqCst) { return Err("Wait until the answer is finished, then compact.".into()); }
     let base = st.engine.lock().unwrap().as_mut().and_then(|e| if e.is_running() { Some(e.base_url()) } else { None }).ok_or("Load a model first: it writes the summary.")?;
     let ctx = st.engine.lock().unwrap().as_ref().map(|e| e.n_ctx as usize).filter(|n| *n > 0).unwrap_or(8192);
     let n = compact_chat_history(&st, chat_id, mode == "code", ctx.saturating_sub(1600), if compact_model.as_deref().map(|m| !m.is_empty()).unwrap_or(false) { 8192 } else { ctx }, true, &base, compact_model.as_deref())?;
-    if n == 0 { return Err("This chat is still short: there is nothing to compact yet.".into()); }
+    if n.0 == 0 { return Err("This chat is still short: there is nothing to compact yet.".into()); }
     Ok(n)
 }
 
@@ -823,8 +816,8 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     if !is_cloud {
         let cm = opts.compact_model.as_deref().filter(|c| !c.is_empty());
         match compact_chat_history(&st, opts.chat_id, m == Mode::Code, room, if cm.is_some() { 8192 } else { ctx }, false, &base, cm) {
-            Ok(0) => {}
-            Ok(n) => { let _ = on_event.send(StreamEvent::Notice { text: format!("compacted:{n}") }); }
+            Ok((0, _)) => {}
+            Ok((n, text)) => { let _ = on_event.send(StreamEvent::Notice { text: format!("compacted:{n}\n{text}") }); }
             Err(e) => { let _ = on_event.send(StreamEvent::Notice { text: format!("compact-failed:{e}") }); }
         }
     }
@@ -880,7 +873,6 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     // A picture is in the message: the answer comes from looking at it (small models otherwise search the web for "what colour is this").
     if image_cost > 0 { sys.push_str("\nThe user sent a picture: answer from what you see in it; do not search the web for it."); }
     let research = opts.research && m == Mode::Chat && opts.web;
-    if research { sys.push_str(snugbolt_core::prompt::RESEARCH_PROMPT); }
     if let Some(ci) = opts.custom_instructions.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
         sys.push_str(&format!("\nThe user's own instructions:\n{}", ci.chars().take(2500).collect::<String>()));
     }
@@ -912,7 +904,13 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     st.browser_show.store(opts.browser_window, Ordering::Relaxed);
 
     let t0 = std::time::Instant::now();
-    let result = run_agent_with(&mut client, &mut host, &ws, m, posture, if m == Mode::Code { opts.max_steps.unwrap_or(m.max_steps()).clamp(2, 100) } else if research { snugbolt_core::tools::MAX_RESEARCH_STEPS } else { m.max_steps() }, flags, &mut convo);
+    let result = if research {
+        // Deep research is run by the app step by step (plan, search, read, notes, report), not by the general agent loop.
+        let q = convo.iter().rev().find(|x| x.role == "user").map(|x| x.content.clone()).unwrap_or_default();
+        snugbolt_core::research::run_research(&mut client, &mut host, &q, "")
+    } else {
+        run_agent_with(&mut client, &mut host, &ws, m, posture, if m == Mode::Code { opts.max_steps.unwrap_or(m.max_steps()).clamp(2, 100) } else { m.max_steps() }, flags, &mut convo)
+    };
     host.flush_segment();
     match result {
         Ok(out) => {

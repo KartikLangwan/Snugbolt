@@ -8,7 +8,7 @@ import { ContextSlider } from "../components/ContextSlider";
 import { EngineCard } from "../components/EngineInstall";
 import { ModelList } from "../components/ModelList";
 import { Recommended } from "../components/Recommended";
-import { refresh as refreshStore, useEngineStore } from "../lib/engineStore";
+import { downloadModel, refresh as refreshStore, useEngineStore } from "../lib/engineStore";
 import { useThermal } from "../lib/useUsage";
 import { Icon, type IconName } from "../lib/icons";
 import { LANGUAGES, type Key, type Lang } from "../i18n";
@@ -19,7 +19,7 @@ import { CloudEditor } from "./CloudEditor";
 import { McpEditor } from "./McpEditor";
 import { slashCommands } from "../components/Composer";
 import { DEFAULT_PERSONAS, parseMemory, parsePersonas, type Persona } from "../lib/instructions";
-import { toast } from "../lib/toast";
+import { cleanError, toast } from "../lib/toast";
 import { confirmDialog } from "../lib/confirm";
 import { useT } from "../lib/useT";
 
@@ -224,16 +224,34 @@ function HelperSetting() {
   );
 }
 
+/** The recommended compact model: small, uncensored (it must summarise whatever the chat was about) and checked for real
+ *  (it kept the goal, names, numbers and file names of a long chat, in about 10 seconds on a 4-core CPU). */
+export const COMPACT_MODEL = { repo: "mradermacher/Huihui-Qwen3.5-0.8B-abliterated-GGUF", file: "Huihui-Qwen3.5-0.8B-abliterated.Q4_K_M.gguf", mb: 530 };
+
 function CompactSetting() {
   const t = useT();
   const s = useSettings();
-  const { models } = useEngineStore();
+  const { models, downloads } = useEngineStore();
+  const rec = models.find((m) => m.id === COMPACT_MODEL.file || m.path.endsWith(COMPACT_MODEL.file));
+  const dl = Object.values(downloads).find((d) => d.id.endsWith(COMPACT_MODEL.file));
+  const [err, setErr] = useState("");
+  const get = async () => {
+    setErr("");
+    try { const path = await downloadModel(COMPACT_MODEL.repo, COMPACT_MODEL.file); setSetting("compactModel", path); toast.ok(t("set.compact.ready")); }
+    catch (e) { setErr(cleanError(e)); }
+  };
   return (
     <div className="setting">
-      <div><div className="label">{t("set.compact")}</div><div className="help">{t("set.compact.help")}</div></div>
+      <div><div className="label">{t("set.compact")}</div><div className="help">{t("set.compact.help")}</div>
+        {!rec && !inWeb && <div className="compact-get">
+          {dl ? <span className="muted">{t("set.compact.downloading", { pct: dl.total ? Math.round((dl.done / dl.total) * 100) : 0 })}</span>
+            : <button className="btn sm" onClick={() => void get()} data-testid="compact-get"><Icon name="download" size={13} />{t("set.compact.get", { mb: COMPACT_MODEL.mb })}</button>}
+          {err && <span className="err-inline">{err}</span>}
+        </div>}
+      </div>
       <select aria-label={t("set.compact")} value={String(s.compactModel || "")} onChange={(e) => setSetting("compactModel", e.target.value)} data-testid="compact-select">
         <option value="">{t("set.compact.main")}</option>
-        {[...models].filter((m) => m.size_bytes < 2.2 * 1024 ** 3).sort((a, b) => a.size_bytes - b.size_bytes).map((m) => <option key={m.path} value={m.path}>{prettyModel(m.id)} · {fmtBytes(m.size_bytes)}</option>)}
+        {[...models].filter((m) => m.size_bytes < 2.2 * 1024 ** 3).sort((a, b) => a.size_bytes - b.size_bytes).map((m) => <option key={m.path} value={m.path}>{prettyModel(m.id)} · {fmtBytes(m.size_bytes)}{m.path === rec?.path ? " · " + t("set.compact.recommended") : ""}</option>)}
       </select>
     </div>
   );

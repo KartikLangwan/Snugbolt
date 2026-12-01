@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Composer } from "../components/Composer";
-import { AiMsg, ErrorRow, NoticeRow, SourcesRow, ThinkBlock, UserMsg, Working } from "../components/Messages";
+import { SummaryCard, AiMsg, ErrorRow, NoticeRow, SourcesRow, ThinkBlock, UserMsg, Working } from "../components/Messages";
 import { ResourceNotice } from "../components/ResourceNotice";
 import { useSystemUsage, useThermal } from "../lib/useUsage";
 import { setPref } from "../lib/modelPrefs";
@@ -419,7 +419,7 @@ export function ChatScreen(p: Props) {
       const cid = idRef.current;
       if (cid === null || !items.length) { toast.info(t("compact.none")); return; }
       if (busy) { toast.info(t("chat.otherBusy")); return; }
-      void backend.compactChat(cid, p.mode, String(s.compactModel || "")).then((n) => setItems((x) => [...x, { kind: "notice", key: "c" + Date.now(), text: `compacted:${n}` }])).catch((e) => toast.error(cleanError(e)));
+      void backend.compactChat(cid, p.mode, String(s.compactModel || "")).then(([n, text]) => setItems((x) => [...x, { kind: "summary", key: "c" + Date.now(), text, count: n }])).catch((e) => toast.error(cleanError(e)));
     }
   }, [p, s.webSearch, s.thinking, s.aiBrowser, s.helperOn, helperM, items, busy, openPanel, undoAll, exportChat, send, t]);
   const toggleResearch = useCallback(() => {
@@ -592,6 +592,7 @@ export function ChatScreen(p: Props) {
                     case "tool": return <ToolCardView key={it.key} card={it.card} onDecide={(id, allow) => void backend.approveTool(id, allow)} onUndo={isCode ? (id) => void undo(id) : undefined} />;
                     case "sources": return <SourcesRow key={it.key} items={it.items} />;
                     case "notice": return <NoticeRow key={it.key} text={it.text} />;
+                    case "summary": return <SummaryCard key={it.key} text={it.text} count={it.count} />;
                     case "error": return <ErrorRow key={it.key} text={it.text} />;
                   }
                 })}

@@ -12,7 +12,9 @@ pub const COMPACT_AT: f32 = 0.9;
 pub const KEEP_RECENT: usize = 4;
 
 /// The instruction for the model that writes the summary (system message). Small, so even a 0.5B model follows it.
-pub const SUMMARY_SYSTEM: &str = "You summarise conversations accurately and briefly. You never invent anything.";
+pub const SUMMARY_SYSTEM: &str = "You are the memory of a chat app. Another AI will continue this conversation knowing only what you write, \
+so keep everything it needs: the user's goal, every request, names, numbers, file paths, commands and decisions, what is done and \
+what is still open. Never invent anything. Never repeat a line. Write in the language of the conversation.";
 
 /// Put after the conversation: small models follow an instruction that comes last much better than a template.
 pub const SUMMARY_ASK: &str = "Write the summary of the conversation above now, at most 200 words. Use these headings, each followed by short bullet \
@@ -43,8 +45,10 @@ pub fn needed(history_tokens: usize, room: usize) -> bool { room > 0 && history_
 pub fn transcript(earlier: Option<&str>, msgs: &[ChatMsg], per_msg: usize, max: usize) -> String {
     let mut parts: Vec<String> = msgs.iter().filter(|m| !m.content.trim().is_empty()).map(|m| {
         let who = match m.role.as_str() { "user" => "User", "assistant" => "Assistant", "tool" => "Tool result", r => r };
-        let body: String = m.content.trim().chars().take(per_msg).collect();
-        format!("{who}: {body}{}", if m.content.trim().chars().count() > per_msg { " ..." } else { "" })
+        // The user's own words go in whole (up to 4000 characters each): they hold the goal and the requests.
+        let limit = if m.role == "user" { per_msg.max(4000) } else { per_msg };
+        let body: String = m.content.trim().chars().take(limit).collect();
+        format!("{who}: {body}{}", if m.content.trim().chars().count() > limit { " ..." } else { "" })
     }).collect();
     // Keep the newest messages when the whole is too long.
     let mut total: usize = parts.iter().map(|p| p.len() + 1).sum();
@@ -76,6 +80,10 @@ pub fn usable(text: &str) -> bool {
 
 /// Clean a model's summary before it is stored: repeated lines (small models loop) are dropped, the length is capped.
 pub fn tidy(text: &str) -> String {
+    // Hidden thinking that leaked into the reply is not part of the summary.
+    let mut text = text.to_string();
+    while let (Some(a), Some(b)) = (text.find("<think>"), text.find("</think>")) { if b > a { text.replace_range(a..b + 8, ""); } else { break; } }
+    let text = text.as_str();
     let mut seen: Vec<String> = Vec::new();
     let mut out: Vec<&str> = Vec::new();
     for l in text.lines() {
@@ -154,7 +162,7 @@ mod tests {
 
     #[test]
     fn repeated_lines_are_dropped_before_a_summary_is_stored() {
-        let t = tidy("Goal: kettle site\n- Command: build\n- Command: build\n- Command: build\nOpen tasks:\n- test");
+        let t = tidy("<think>\nlet me see\n</think>\nGoal: kettle site\n- Command: build\n- Command: build\n- Command: build\nOpen tasks:\n- test");
         assert_eq!(t, "Goal: kettle site\n- Command: build\nOpen tasks:\n- test");
     }
 

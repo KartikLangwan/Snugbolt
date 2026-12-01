@@ -79,7 +79,7 @@ export const mock = {
     else if (action === "close" && index !== undefined) { if (mockTabs.length > 1) { mockTabs.splice(index, 1); mockActive = Math.min(mockActive > index ? mockActive - 1 : mockActive, mockTabs.length - 1); } else mockTabs = ["about:blank"]; }
     browserUrl = mockTabs[mockActive];
   },
-  async compactChat(chatId: number): Promise<number> { const n = db.messages.filter((m) => m.chat_id === chatId).length; if (n < 4) throw new Error("This chat is still short: there is nothing to compact yet."); push(chatId, "summary", JSON.stringify({ upto: 0, text: "Goal: test" })); return n - 2; },
+  async compactChat(chatId: number): Promise<[number, string]> { const n = db.messages.filter((m) => m.chat_id === chatId).length; if (n < 4) throw new Error("This chat is still short: there is nothing to compact yet."); const text = "Goal:\n- Plan a 3-day trip to Jaipur\nLast request:\n- And what about day two?"; push(chatId, "summary", JSON.stringify({ upto: 0, text })); return [n, text]; },
   async browserInput(a: { kind: string; x?: number; y?: number }): Promise<void> { (window as unknown as { __browserInput?: unknown[] }).__browserInput = [...((window as unknown as { __browserInput?: unknown[] }).__browserInput ?? []), a]; }, // read by the browser tests
   async browserShot(): Promise<string | null> {
     if (!browserUrl) return null;

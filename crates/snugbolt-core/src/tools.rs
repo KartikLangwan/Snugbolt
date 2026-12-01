@@ -6,9 +6,6 @@ use serde_json::{json, Value};
 
 /// Chat answers use at most this many tool calls in total.
 pub const MAX_TOOL_CALLS_PER_MESSAGE: usize = 3;
-/// Deep research (Chat, chosen by the user for one question): many searches and pages before one report.
-/// The owner approved a larger limit for that mode only (30 Nov 2026; raised to 30 steps the same day); normal Chat keeps the limit above.
-pub const MAX_RESEARCH_STEPS: usize = 30;
 /// Code mode may take many small steps (read, edit, run tests, fix...).
 pub const MAX_STEPS_CODE: usize = 40;
 

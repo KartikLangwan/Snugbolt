@@ -231,7 +231,7 @@ fn real_throttle_slows_the_model_and_lifting_it_restores_speed() {
 #[test]
 fn real_model_writes_a_usable_compaction_summary() {
     use snugbolt_core::agent::{ChatMsg, Llm};
-    use snugbolt_core::compact::{transcript, usable, SUMMARY_ASK, SUMMARY_SYSTEM};
+    use snugbolt_core::compact::{tidy, transcript, usable, SUMMARY_ASK, SUMMARY_SYSTEM};
     let Some((bin, model)) = env() else { return };
     let logs = tempfile::tempdir().unwrap();
     let eng = Engine::start(&bin, &model, &EngineOpts { ctx: 8192, ..Default::default() }, logs.path(), 600).expect("engine starts");
@@ -243,8 +243,9 @@ fn real_model_writes_a_usable_compaction_summary() {
     let mut c = ChatClient::local(eng.base_url(), Arc::new(AtomicBool::new(false)));
     c.temperature = 0.2; c.thinking = Some(false); c.max_tokens = Some(500);
     let r = c.complete(&[ChatMsg::new("system", SUMMARY_SYSTEM), ChatMsg::new("user", &format!("{}\n\n{SUMMARY_ASK}", transcript(None, &msgs, 600, 20_000)))], None, &mut |_| {}).expect("summary");
-    println!("SUMMARY:\n{}", r.content);
-    assert!(usable(&r.content), "a usable summary (not empty, not repeating)");
-    let l = r.content.to_lowercase();
-    assert!(l.contains("47") && (l.contains("prices.html") || l.contains("contact.html")), "it keeps numbers and file names");
+    let text = tidy(&r.content); // as the app stores it
+    println!("SUMMARY ({:.1}s):\n{}", r.gen_ms as f64 / 1000.0, text);
+    assert!(usable(&text), "a usable summary (not empty, not repeating)");
+    let l = text.to_lowercase();
+    assert!(l.contains("47") && l.contains("orion") && (l.contains("prices.html") || l.contains("contact.html")), "it keeps names, numbers and file names");
 }

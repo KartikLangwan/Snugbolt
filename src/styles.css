@@ -873,3 +873,9 @@ body.resizing { cursor: col-resize; user-select: none; }
 .queue-n { width: 18px; height: 18px; border-radius: 6px; display: grid; place-items: center; background: var(--blue-soft); color: var(--blue); font-size: 11px; font-weight: 700; flex: none; }
 .queue-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .send.queue-btn { margin-right: 6px; background: var(--blue-soft); color: var(--blue); box-shadow: none; }
+.compact-get { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.summary-card { margin: 6px 0 6px 40px; border: 1px dashed color-mix(in srgb, var(--blue) 40%, var(--line)); border-radius: 12px; background: color-mix(in srgb, var(--blue) 5%, var(--panel)); }
+.summary-card .sc-head { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; color: var(--text); padding: 8px 12px; font-size: 13px; text-align: left; }
+.summary-card .sc-head > svg:first-child { color: var(--blue); } .summary-card .sc-head > svg:last-child { margin-left: auto; color: var(--muted); }
+.summary-card .sc-head .muted { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.summary-card .sc-body { white-space: pre-wrap; padding: 0 14px 12px 34px; font-size: 13px; color: var(--muted); }

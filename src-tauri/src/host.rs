@@ -286,6 +286,34 @@ pub struct TauriHost {
 }
 
 impl TauriHost {
+    /// Search with the chosen engine (the other one if it fails), cached for 10 minutes.
+    fn search_results(&mut self, query: &str) -> Result<Vec<snugbolt_core::search::SearchResult>, String> {
+        if !self.web { return Err("Web search is turned off in Settings.".into()); }
+        let st = self.app.state::<AppState>();
+        let now = Self::now();
+        let cached = st.search_cache.lock().unwrap().get(query, now, 600).cloned();
+        let results = match cached {
+            Some(r) => r,
+            None => {
+                // Chosen engine first; if it is blocked or down, try the other one before giving up.
+                let order: [&dyn SearchProvider; 2] = if self.engine == "duckduckgo" { [&web::DuckDuckGo, &web::ExaHosted] } else { [&web::ExaHosted, &web::DuckDuckGo] };
+                let mut last_err = String::new();
+                let mut found = None;
+                for p in order {
+                    match p.search(query, 8) {
+                        Ok(r) if !r.is_empty() => { found = Some(r); break; }
+                        Ok(_) => last_err = format!("{} returned no results", p.id()),
+                        Err(e) => last_err = format!("{}: {e}", p.id()),
+                    }
+                }
+                let r = trim_results(found.ok_or_else(|| format!("Web search failed ({last_err}). Try again in a moment."))?);
+                st.search_cache.lock().unwrap().put(query, now, r.clone());
+                r
+            }
+        };
+        Ok(results)
+    }
+
     pub fn new(app: AppHandle, chat_id: i64, channel: Channel<StreamEvent>, root: Option<PathBuf>, web: bool, engine: String, cmd_timeout: Duration) -> Self {
         Self { app, chat_id, channel, root, web, engine, cmd_timeout, origin: "local".into(), seg: String::new(), think_seg: String::new(), card_msgs: HashMap::new(), browser_on: false, vision: false, helper_model: None, pending_image: None }
     }
@@ -386,30 +414,13 @@ impl Host for TauriHost {
         snugbolt_runtime::sandbox::run_js(code, Duration::from_secs(10))
     }
 
+    fn web_search_hits(&mut self, query: &str) -> Result<Vec<snugbolt_core::research::Hit>, String> {
+        let results = self.search_results(query)?;
+        Ok(results.into_iter().map(|r| snugbolt_core::research::Hit { title: r.title, url: r.url, snippet: r.snippet }).collect())
+    }
+
     fn web_search(&mut self, query: &str) -> Result<String, String> {
-        if !self.web { return Err("Web search is turned off in Settings.".into()); }
-        let st = self.app.state::<AppState>();
-        let now = Self::now();
-        let cached = st.search_cache.lock().unwrap().get(query, now, 600).cloned();
-        let results = match cached {
-            Some(r) => r,
-            None => {
-                // Chosen engine first; if it is blocked or down, try the other one before giving up.
-                let order: [&dyn SearchProvider; 2] = if self.engine == "duckduckgo" { [&web::DuckDuckGo, &web::ExaHosted] } else { [&web::ExaHosted, &web::DuckDuckGo] };
-                let mut last_err = String::new();
-                let mut found = None;
-                for p in order {
-                    match p.search(query, 8) {
-                        Ok(r) if !r.is_empty() => { found = Some(r); break; }
-                        Ok(_) => last_err = format!("{} returned no results", p.id()),
-                        Err(e) => last_err = format!("{}: {e}", p.id()),
-                    }
-                }
-                let r = trim_results(found.ok_or_else(|| format!("Web search failed ({last_err}). Try again in a moment."))?);
-                st.search_cache.lock().unwrap().put(query, now, r.clone());
-                r
-            }
-        };
+        let results = self.search_results(query)?;
         if results.is_empty() { return Ok("No results found.".into()); }
         self.emit(&StreamEvent::Sources { items: results.iter().map(|r| Source { title: r.title.clone(), url: r.url.clone() }).collect() });
         Ok(format_for_model(&results))

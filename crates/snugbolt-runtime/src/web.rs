@@ -325,12 +325,20 @@ pub fn fetch_page_text(url: &str, max_chars: usize) -> Result<String, String> {
 pub fn html_to_text(html: &str) -> String {
     let mut s = html.to_string();
     for tag in ["script", "style", "noscript", "svg", "head"] {
+        let open = format!("<{tag}");
+        let end_tag = format!("</{tag}>");
+        let mut from = 0;
         loop {
-            let lower = s.to_lowercase();
-            let Some(a) = lower.find(&format!("<{tag}")) else { break };
-            let end_tag = format!("</{tag}>");
-            let Some(b) = lower[a..].find(&end_tag) else { s.truncate(a); break };
-            s.replace_range(a..a + b + end_tag.len(), " ");
+            // ASCII lowercase keeps every byte position (full Unicode lowercasing can shift them and break the cut).
+            let lower = s.to_ascii_lowercase();
+            // The tag itself, not a longer one that starts the same way: "<head" must not match "<header".
+            let Some(a) = lower[from..].match_indices(&open).map(|(i, _)| from + i).find(|&i| matches!(lower.as_bytes().get(i + open.len()), Some(b' ' | b'>' | b'/' | b'\t' | b'\n' | b'\r'))) else { break };
+            match lower[a..].find(&end_tag) {
+                Some(b) => { s.replace_range(a..a + b + end_tag.len(), " "); from = a; }
+                // No closing tag: an unclosed script or style is code to the end, so it goes; an unclosed <head> only loses its tag.
+                None if tag != "head" => { s.truncate(a); break; }
+                None => { let e = lower[a..].find('>').map(|x| a + x + 1).unwrap_or(s.len()); s.replace_range(a..e, " "); from = a; }
+            }
         }
     }
     strip_tags(&s).split_whitespace().collect::<Vec<_>>().join(" ")
@@ -349,6 +357,15 @@ mod tests {
  <h2 class="result__title"><a rel="nofollow" class="result__a" href="https://blog.rust-lang.org/">Rust Blog</a></h2>
  <a class="result__snippet" href="x">News and releases.</a>
 </div>"#;
+
+    #[test]
+    fn page_text_keeps_the_content_after_a_header_element() {
+        let html = "<html><head><title>T</title><style>p{}</style></head><body><header><nav>Menu</nav></header><main><p>The kettle uses 0.11 kWh per boil.</p><script>x()</script></main><svg><path/></svg><p>İstanbul café</p></body></html>";
+        let t = html_to_text(html);
+        assert!(t.contains("Menu") && t.contains("0.11 kWh per boil") && t.contains("İstanbul café"), "{t}");
+        assert!(!t.contains("x()") && !t.contains("p{}"), "{t}");
+        assert_eq!(html_to_text("<p>a</p><script>never closed"), "a", "an unclosed script is dropped, the text before it stays");
+    }
 
     #[test]
     fn parses_titles_urls_and_snippets() {

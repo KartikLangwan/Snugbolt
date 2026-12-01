@@ -19,7 +19,7 @@ export function itemsFromMessages(msgs: Message[]): Item[] {
         out.push({ kind: "tool", key: `m${m.id}`, card });
       } catch { /* ignore a corrupt row */ }
     } else if (m.role === "summary") {
-      out.push({ kind: "notice", key: `m${m.id}`, text: "compacted-stored" });
+      try { out.push({ kind: "summary", key: `m${m.id}`, text: String(JSON.parse(m.content).text ?? "") }); } catch { /* ignore a corrupt row */ }
     } else if (m.role === "sources") {
       try { out.push({ kind: "sources", key: `m${m.id}`, items: JSON.parse(m.content) as Source[] }); } catch { /* ignore */ }
     }
@@ -61,8 +61,11 @@ export function applyEvent(items: Item[], ev: StreamEvent, origin = "local"): It
       const idx = items.map((x) => x.kind === "ai").lastIndexOf(true);
       return items.map((x, j) => (j === idx && x.kind === "ai" ? { ...x, live: false, stats: { tps: ev.tps, tokens: ev.tokens, truncated: !!ev.truncated, context: ev.context || undefined } } : x.kind === "ai" || x.kind === "think" ? { ...x, live: false } : x));
     }
-    case "notice":
+    case "notice": {
+      const c = /^compacted:(\d+)\n([\s\S]*)$/.exec(ev.text);
+      if (c) return [...items, { kind: "summary", key: nextKey("s"), text: c[2], count: Number(c[1]) }];
       return [...items, { kind: "notice", key: nextKey("n"), text: ev.text }];
+    }
     case "retry":
       return [...items.map((x) => (x.kind === "ai" || x.kind === "think" ? { ...x, live: false } : x)), { kind: "notice", key: nextKey("n"), text: `retry:${ev.attempt}/${ev.max}:${ev.reason}` }];
     case "error":

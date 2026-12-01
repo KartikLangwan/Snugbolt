@@ -48,6 +48,8 @@ export type Item =
   | { kind: "tool"; key: string; card: ToolCard }
   | { kind: "sources"; key: string; items: Source[] }
   | { kind: "notice"; key: string; text: string }
+  /** The conversation was compacted: what the main model now knows of the earlier part. */
+  | { kind: "summary"; key: string; text: string; count?: number }
   | { kind: "error"; key: string; text: string };
 
 export interface ChatSendArgs {

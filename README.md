@@ -70,7 +70,7 @@ may ask you to confirm the first time.
 - **Browser access** like Ollama's local server (off by default, protected by a token)
 - MCP tool servers, off until you enable them
 - **AI browser** (off by default): the AI opens pages in a side panel with your Edge or Chrome and an empty profile, in several tabs; it reads, clicks, types, scrolls and takes screenshots, and you can use the page yourself; pages on this PC or your network are never opened by it
-- **Deep research**: many searches and pages first, then one report with sections
+- **Deep research**: the app plans, searches, reads several pages and takes notes step by step, then writes one report with sources
 - An app menu (File, Edit, View, Go, Help) with full screen, zoom and keyboard shortcuts; / commands such as /goal, /research, /think, /copy
 - **Helper model** (off by default): a small second model that does lookups for the main one
 - A context slider (4k to 128k) with the memory each size needs; 10k to 20k by default, chosen for your PC

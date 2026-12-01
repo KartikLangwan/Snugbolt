@@ -187,3 +187,19 @@ export function NoticeRow({ text }: { text: string }) {
   const body = m ? t("chat.retrying", { n: m[1], max: m[2], reason: m[3] }) : c ? t("compact.done", { n: c[1] }) : f ? t("compact.failed", { reason: f[1] }) : text === "compacted-stored" ? t("compact.stored") : text;
   return <div className={"notice-row muted" + (c || text === "compacted-stored" ? " compact-note" : "")} role="status" data-testid={c || text === "compacted-stored" ? "compact-note" : undefined}><Icon name={c || text === "compacted-stored" ? "layers" : "refresh"} size={13} /> {body}</div>;
 }
+
+/** The chat was compacted: the main model now starts from this summary. Click to read it. */
+export function SummaryCard({ text, count }: { text: string; count?: number }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={"summary-card" + (open ? " open" : "")} data-testid="compact-note">
+      <button className="sc-head" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        <Icon name="layers" size={14} /><b>{t("compact.title")}</b>
+        <span className="muted">{count ? t("compact.count", { n: count }) : t("compact.stored")}</span>
+        <Icon name={open ? "chevronDown" : "chevronRight"} size={13} />
+      </button>
+      {open && <div className="sc-body">{text}</div>}
+    </div>
+  );
+}

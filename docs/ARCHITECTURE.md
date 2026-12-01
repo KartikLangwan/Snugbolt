@@ -49,16 +49,21 @@ browser is never touched.
 
 ## Compacting (core/compact.rs)
 Before each message the app measures the stored history against the room in the window (window minus system prompt and a
-reserve for the answer). At 90 percent the older part is summarised by a model (the main one, or a small one started only
-for this) under fixed headings: goal, done so far, facts, open tasks, last request. The summary is tidied (repeated lines
-dropped), checked (headings alone or an echoed template are rejected; then a summary is built from the messages without a
-model) and stored as a `summary` row covering messages up to an id. The newest messages always stay word for word. During a
-run, old tool results are shortened before the window overflows. `/compact` runs the same thing on demand.
+reserve for the answer). At 90 percent the whole chat (every user message in full, replies and tool results shortened) goes
+to the compact model with its own start-up prompt ("you are the memory of a chat app ..."). The recommended compact model is
+Huihui Qwen3.5 0.8B abliterated (0.53 GB, Settings > AI & Models), started only for the summary and stopped right after; the
+main model can do it instead. The summary is tidied (leaked thinking and repeated lines removed), checked (headings alone or an
+echoed template are rejected; then a summary is built from the messages without a model) and stored as a `summary` row. The
+main model's context then holds only the summary plus the message being answered; the chat shows the summary as a card.
+During a run, old tool results are shortened before the window overflows. `/compact` summarises the whole chat on demand.
 
-## Deep research
-Chat only, switched on by the user (+ menu or `/research`). It adds `prompt::RESEARCH_PROMPT` (plan sub-questions, search, read
-at least eight pages, compare, then report; no links, the app shows them) and allows up to `MAX_RESEARCH_STEPS` (30) tool calls
-for that message, an exception to the 3-call rule that the owner approved on 30 Nov 2026.
+## Deep research (core/research.rs)
+Chat only, switched on by the user (+ menu or `/research`). The app runs it step by step instead of relying on a small model
+to follow a long prompt: the model plans 3 to 6 search queries; for each the app searches and opens the two best new pages
+(up to 12); after every page the model writes up to five notes; a failed search is tried again with the whole question and a
+failing page is skipped for the next result. The report is written from the notes only, and the app adds the source links.
+Every model call holds one page at most, so this works with small context windows. The owner approved this exception to the
+3-tool-call rule on 30 Nov 2026.
 
 ## The helper model (sub-agent)
 Optional second small model (Settings > AI & Models, switched on in a chat). Only then the `helper` tool exists. It is started

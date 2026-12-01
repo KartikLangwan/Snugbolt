@@ -59,8 +59,6 @@ pub fn estimate_tokens(s: &str) -> usize {
     s.chars().count().div_ceil(4)
 }
 
-/// Added to the start-up prompt in Deep research mode (Chat, switched on by the user). The app adds the source links itself.
-pub const RESEARCH_PROMPT: &str = "\nDeep research mode: take your time, the user wants a long and careful search. Work step by step: 1. Plan 4 to 8 sub-questions. 2. For each, call web_search, then fetch_page the 2 best results (official, recent and primary sources first). 3. Keep going until every sub-question has at least two sources and you have read at least 8 different pages; if a tool fails, try another query or page. Do not answer before that. Then write the report: a short direct answer, then sections with headings (key facts with numbers and dates, where sources disagree, what is still uncertain). End with \"Sources:\" naming the sites you used, without links.";
 
 #[cfg(test)]
 mod tests {
@@ -84,12 +82,6 @@ mod tests {
         assert!(p.contains("your model is Qwen3.5 4B Instruct"));
         assert!(p.contains("You are Snugbolt, a helpful private AI assistant"));
         assert!(estimate_tokens(&p) <= PROMPT_TOKEN_BUDGET, "{} tokens", estimate_tokens(&p));
-    }
-
-    #[test]
-    fn the_research_text_stays_small() {
-        assert!(estimate_tokens(RESEARCH_PROMPT) <= 190, "{} tokens", estimate_tokens(RESEARCH_PROMPT));
-        assert!(RESEARCH_PROMPT.contains("without links"), "links are added by the app, never written by the model");
     }
 
     #[test]

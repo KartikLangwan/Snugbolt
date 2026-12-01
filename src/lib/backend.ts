@@ -209,7 +209,7 @@ export const backend = {
     await document.documentElement.requestFullscreen?.().catch(() => {}); return !!document.fullscreenElement;
   },
   /** /compact: summarise the older part of a chat now. Returns how many stored messages the summary covers. */
-  compactChat: (chatId: number, mode: string, compactModel?: string): Promise<number> => (live ? invoke("compact_chat", { chatId, mode, compactModel: compactModel || null }) : mock.compactChat(chatId)),
+  compactChat: (chatId: number, mode: string, compactModel?: string): Promise<[number, string]> => (live ? invoke("compact_chat", { chatId, mode, compactModel: compactModel || null }) : mock.compactChat(chatId)),
   browserClose: (): Promise<void> => (live ? invoke("browser_close") : mock.browserClose()),
   /** Tabs from the panel: a new tab (optionally with an address), switch to one, close one (0-based). */
   browserTab: (action: "new" | "switch" | "close", index?: number, url?: string): Promise<void> => (live ? invoke("browser_tab", { action, index: index ?? null, url: url ?? null }) : mock.browserTab(action, index, url)),

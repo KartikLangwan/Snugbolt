@@ -69,10 +69,10 @@ await step("compact", async () => {
   ok(sum.length > 40, "the summary is stored with the chat");
   await send("What is the code word I asked you to remember? Answer with the code word only."); await idle();
   ok((await lastAi()).toUpperCase().includes("ZEBRA"), "after compacting, the model still knows facts from the start: " + (await lastAi()).slice(0, 60));
-  // Back to the normal window for the next steps.
-  await (await $("[data-testid=ctx-meter]")).click(); await waitFor("[data-testid=ctx-menu]");
+  // Back to the normal window for the next steps (clicked through the page: a notice may lie over the button).
+  await b.execute(() => document.querySelector("[data-testid=ctx-meter]")?.click()); await waitFor("[data-testid=ctx-menu]");
   await b.execute(() => { const r = document.querySelector("[data-testid=ctx-menu] input[type=range]"); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; set.call(r, "3"); r.dispatchEvent(new Event("input", { bubbles: true })); r.dispatchEvent(new Event("change", { bubbles: true })); });
-  await (await $("[data-testid=ctx-apply]")).click(); await waitFor(".model-chip .dot.on", 180000);
+  await b.execute(() => document.querySelector("[data-testid=ctx-apply]")?.click()); await waitFor(".model-chip .dot.on", 180000);
 });
 await step("pic-blind", async () => { await newChat(); const inp = await $("[data-testid=pic-input]"); await b.execute((el) => { el.hidden = false; el.style.display = "block"; }, inp); await inp.setValue(`${L}/assets/red.png`); await b.execute((el) => { el.hidden = true; el.style.display = ""; }, inp); await waitFor(".pic-thumb img", 15000); ok(true, "a picture attaches in the desktop app (the old blob: bug is gone)"); await send("What colour is this picture?"); await waitFor(".err-row", 20000); ok((await (await $(".err-row")).getText()).includes("cannot see pictures"), "a text-only model says clearly that it cannot see pictures"); });
 await step("pic-vision", async () => { await pickModel("2B"); await newChat(); const inp = await $("[data-testid=pic-input]"); await b.execute((el) => { el.hidden = false; el.style.display = "block"; }, inp); await inp.setValue(`${L}/assets/red.png`); await b.execute((el) => { el.hidden = true; el.style.display = ""; }, inp); await waitFor(".pic-thumb img", 15000); await send("What colour is this picture? Answer with one word."); await idle(); await shot("vision"); if (await exists(".err-row")) console.log("ERR ROW:", await (await $(".err-row")).getText()); console.log("THREAD:", (await (await $(".thread")).getText()).slice(0, 400)); const a = (await lastAi()).toLowerCase(); ok(a.includes("red"), "the vision model sees the real picture: " + a.slice(0, 60)); });
