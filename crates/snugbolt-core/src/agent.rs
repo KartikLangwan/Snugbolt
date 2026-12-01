@@ -526,11 +526,11 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
             let result = if i >= MAX_TOOL_CALLS_PER_MESSAGE || (mode == Mode::Chat && out.tool_calls >= MAX_TOOL_CALLS_PER_MESSAGE) {
                 "Skipped: the tool call limit for this message is reached. Answer with what you have.".to_string()
             } else {
-                out.tool_calls += 1;
+                // Only calls that run count towards the limit: a broken call the model then fixes does not use up a step.
                 let card_id = unique_card_id(&req.id);
                 if let Some(et) = ext.iter().find(|e| e.name == req.name) {
                     let r = run_external(host, posture, &card_id, et, &req.args);
-                    if r.1 { invalid_streak += 1; } else { invalid_streak = 0; }
+                    if r.1 { invalid_streak += 1; } else { invalid_streak = 0; out.tool_calls += 1; }
                     msgs.push(ChatMsg { role: "tool".into(), content: truncate_for_context(&r.0), tool_calls: vec![], tool_call_id: Some(req.id.clone()), images: vec![] });
                     continue;
                 }
@@ -546,6 +546,7 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
                     }
                     Ok(call) => {
                         invalid_streak = 0;
+                        out.tool_calls += 1;
                         if call.name == "edit_file" || call.name == "write_file" { edited = true; }
                         if call.name == "run_command" { edited = false; }
                         if call.name == "todo" { open_todos = call.args.first().map(|a| has_open_todos(a)).unwrap_or(false); }
@@ -821,6 +822,15 @@ mod tests {
         let mut llm = Script(VecDeque::from(vec![call("1", "browser_tab", json!({"action": "list"})), say("ok")]), 0);
         run_agent_with(&mut llm, &mut host, &ws, Mode::Code, Posture::AcceptEdits, 4, flags, &mut msgs()).unwrap();
         assert_eq!(host.asked, 0, "listing tabs sends nothing");
+    }
+
+    #[test]
+    fn a_broken_call_does_not_use_up_the_chat_limit() {
+        let ws = Workspace::default();
+        let mut llm = Script(VecDeque::from(vec![call("1", "calculator", json!({})), call("2", "calculator", json!({"expr": "1+1"})), call("3", "calculator", json!({"expr": "2+2"})), call("4", "calculator", json!({"expr": "3+3"})), say("6")]), 0);
+        let mut m = msgs();
+        let o = run_agent(&mut llm, &mut TestHost::new(true), &ws, Mode::Chat, Posture::Ask, 6, &mut m).unwrap();
+        assert_eq!(o.tool_calls, 3, "the invalid first call is not counted; three real calls run");
     }
 
     #[test]

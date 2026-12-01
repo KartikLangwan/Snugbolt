@@ -77,7 +77,7 @@ export function ChatScreen(p: Props) {
   const idRef = useRef<number | null>(p.chatId);
   const runRef = useRef(0); // identifies the current answer; events from older answers are ignored
   const busyRef = useRef(false);
-  const [panelTab, setPanelTab] = useState<PanelTab>(p.mode === "code" ? "files" : "browser");
+  const [panelTab, setPanelTab] = useState<PanelTab>("files");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [pictures, setPictures] = useState<{ name: string; url: string }[]>([]);
   const picCount = useRef(0);
@@ -435,26 +435,16 @@ export function ChatScreen(p: Props) {
   const changes = useMemo(() => changesFromItems(items), [items]);
   const noFolder = isCode && p.roots.length === 0;
   const empty = items.length === 0;
-  // The side panel: Code mode (files, changes, terminal, browser) or, in Chat, just the browser when the AI browser is on.
-  // When the AI starts using the browser, show it: the panel opens on the Browser tab.
-  const lastBrowserCard = useRef("");
-  // Any new browser step during an answer (running or already done: several events can arrive in one screen update).
-  const browserSteps = items.filter((i) => i.kind === "tool" && i.card.name.startsWith("browser_") && i.card.status !== "pending_approval");
-  const lastStep = browserSteps[browserSteps.length - 1];
-  const browserDone = browserSteps.filter((i) => i.kind === "tool" && i.card.status === "done").length;
-  useEffect(() => {
-    if (!busy || !p.active || !lastStep || lastStep.kind !== "tool" || lastStep.card.id === lastBrowserCard.current) return;
-    lastBrowserCard.current = lastStep.card.id; openPanel(); setPanelTab("browser");
-  }, [lastStep, busy, p.active, openPanel]);
-  const panelAllowed = isCode || (s.aiBrowser && !inWeb);
+  // The side panel: Code mode only (files, changes, terminal).
+  // The AI browser has no panel: it works in the background and its screenshots show in the chat.
+  const panelAllowed = isCode;
   // View menu / shortcuts (Ctrl+J, Ctrl+Shift+E/G/B, Ctrl+`) and File > Export, for the screen that is open.
   useEffect(() => {
     if (!p.active) return;
     const onPanel = (e: Event) => {
       const tab = (e as CustomEvent<string>).detail;
       if (tab === "toggle") { if (!panelAllowed) { toast.info(t("menu.panelNone")); return; } if (narrow) setDrawer((d) => !d); else setSetting("rightPanel", !s.rightPanel); return; }
-      if (tab === "browser" && !s.aiBrowser) { toast.info(t("menu.browserOff")); return; }
-      if (tab !== "browser" && !isCode) { toast.info(t("menu.codeOnly")); return; }
+      if (!isCode) { toast.info(t("menu.codeOnly")); return; }
       openPanel(); setPanelTab(tab as PanelTab);
     };
     const onExport = () => { if (items.length) void exportChat(); else toast.info(t("menu.nothingToExport")); };
@@ -596,7 +586,7 @@ export function ChatScreen(p: Props) {
       </div>
       {panelOn && !narrow && <Resizer setting="panelWidth" side="right" min={240} max={720} fallback={340} label={t("nav.resize")} />}
       {panelOn && narrow && <div className="drawer-backdrop" onClick={() => setDrawer(false)} aria-hidden />}
-      {panelOn && <div className={"rp-wrap" + (narrow ? " drawer" : "")} style={{ width: narrow ? undefined : isCode ? Number(s.panelWidth) || 340 : Math.max(Number(s.panelWidth) || 340, 440) /* web pages need room */ }}><RightPanel browserTick={browserDone} browserOnly={!isCode} roots={p.roots} changes={changes} refreshKey={items.length} tab={panelTab} onTab={setPanelTab} agentRuns={agentRuns} cmdTimeout={Number(s.cmdTimeout) || 120} onUndoAll={() => void undoAll()} /></div>}
+      {panelOn && <div className={"rp-wrap" + (narrow ? " drawer" : "")} style={{ width: narrow ? undefined : Number(s.panelWidth) || 340 }}><RightPanel roots={p.roots} changes={changes} refreshKey={items.length} tab={panelTab} onTab={setPanelTab} agentRuns={agentRuns} cmdTimeout={Number(s.cmdTimeout) || 120} onUndoAll={() => void undoAll()} /></div>}
     </div>
   );
 }

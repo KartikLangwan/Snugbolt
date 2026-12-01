@@ -1,7 +1,7 @@
 // Browser-only stand-in for the Rust backend: lets the UI be built, previewed and screenshotted
 // without Tauri. Never used inside the desktop app. Behaviour is scripted, not a model.
 import type {
-  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, SelfTestEvent, StreamEvent, TermEvent, ToolCard, BrowserState, PageInfo,
+  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, SelfTestEvent, StreamEvent, TermEvent, ToolCard, BrowserState,
 } from "./types";
 import type { AppInfo, Chat, Message } from "./backend";
 import type { Attachment } from "./attachments";
@@ -72,22 +72,7 @@ export const mock = {
     mockTabs[mockActive] = browserUrl;
     return { available: true, running: true, url: browserUrl, title: "Example Domain", action: (window as unknown as { __browserAction?: BrowserState["action"] }).__browserAction ?? null, tabs: mockTabs.map((u, i) => ({ id: "t" + i, title: u.replace(/^https?:\/\//, ""), url: u, active: i === mockActive })) };
   },
-  async browserTab(action: string, index?: number, url?: string): Promise<void> {
-    if (!mockTabs.length) mockTabs = [browserUrl || "about:blank"];
-    if (action === "new") { mockTabs.push(url ? (/^https?:\/\//.test(url) ? url : "https://" + url) : "about:blank"); mockActive = mockTabs.length - 1; }
-    else if (action === "switch" && index !== undefined && index < mockTabs.length) mockActive = index;
-    else if (action === "close" && index !== undefined) { if (mockTabs.length > 1) { mockTabs.splice(index, 1); mockActive = Math.min(mockActive > index ? mockActive - 1 : mockActive, mockTabs.length - 1); } else mockTabs = ["about:blank"]; }
-    browserUrl = mockTabs[mockActive];
-  },
   async compactChat(chatId: number): Promise<[number, string]> { const n = db.messages.filter((m) => m.chat_id === chatId).length; if (n < 4) throw new Error("This chat is still short: there is nothing to compact yet."); const text = "Goal:\n- Plan a 3-day trip to Jaipur\nLast request:\n- And what about day two?"; push(chatId, "summary", JSON.stringify({ upto: 0, text })); return [n, text]; },
-  async browserInput(a: { kind: string; x?: number; y?: number }): Promise<void> { (window as unknown as { __browserInput?: unknown[] }).__browserInput = [...((window as unknown as { __browserInput?: unknown[] }).__browserInput ?? []), a]; }, // read by the browser tests
-  async browserShot(): Promise<string | null> {
-    if (!browserUrl) return null;
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="780"><rect width="100%" height="100%" fill="#f6f7fb"/><text x="60" y="120" font-size="48" font-family="sans-serif" fill="#222">Example Domain</text><text x="60" y="180" font-size="22" font-family="sans-serif" fill="#555">${browserUrl}</text></svg>`;
-    return "data:image/svg+xml;base64," + btoa(svg);
-  },
-  async browserGo(url: string): Promise<PageInfo> { await sleep(150); browserUrl = /^https?:\/\//.test(url) ? url : "https://" + url; return { url: browserUrl, title: "Example Domain" }; },
-  async browserClose() { browserUrl = ""; mockTabs = []; mockActive = 0; },
   async engineUninstall() { engineInstalled = false; loaded = null; },
   async listModels(): Promise<LocalModel[]> { return models; },
   async importModel(path: string) { models = [...models, { id: path.split("/").pop() || path, path, size_bytes: 1 * GB, external: true }]; },
@@ -274,9 +259,9 @@ export const mock = {
     } else if (a.browser && /\bscreenshot\b/i.test(a.text)) {
       // The AI browser: open a page, take a screenshot; the picture shows on the tool card (as in the desktop app).
       browserUrl = "https://example.com/";
-      await tool({ id: "b1", name: "browser_open", args: { url: browserUrl }, status: "running", summary: `Open in browser: ${browserUrl}`, output: "Page: Example Domain" }, false);
       const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="780"><rect width="100%" height="100%" fill="#0b0b0a"/><text x="550" y="330" font-size="96" font-weight="900" text-anchor="middle" font-family="sans-serif" fill="#f2f0ea">Example</text><text x="550" y="430" font-size="96" font-weight="900" text-anchor="middle" font-family="sans-serif" fill="#f2f0ea">Domain.</text><rect x="420" y="490" width="260" height="56" rx="28" fill="#d4ff3a"/><text x="550" y="527" font-size="22" text-anchor="middle" font-family="sans-serif" fill="#111">enter</text></svg>`;
       images.set("shot-mock.png", "data:image/svg+xml;base64," + btoa(svg));
+      await tool({ id: "b1", name: "browser_open", args: { url: browserUrl }, status: "running", summary: `Open in browser: ${browserUrl}`, output: "Page: Example Domain", image: "shot-mock.png" }, false);
       await tool({ id: "b2", name: "browser_screenshot", args: {}, status: "running", summary: "Screenshot of the browser page", output: "The screenshot is shown to the user in the chat.", image: "shot-mock.png" }, false);
       text = "Here is the screenshot of **example.com**: a dark page with the title *Example Domain* and an **enter** button.";
     } else if (a.text.includes("[[image:")) {

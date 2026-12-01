@@ -12,7 +12,7 @@ import type { Attachment } from "./attachments";
 import type { CloudProvider, ProviderInfo } from "./cloud";
 import type { McpConfig, McpServerInfo } from "./mcp";
 import type {
-  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, SelfTestEvent, StreamEvent, SystemUsage, ThermalStatus, BrowserState, PageInfo, TermEvent,
+  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, SelfTestEvent, StreamEvent, SystemUsage, ThermalStatus, BrowserState, TermEvent,
 } from "./types";
 
 /** `project`: the folder a Code session works in ("" for chats and for sessions from before projects). */
@@ -194,14 +194,6 @@ export const backend = {
   thermalStatus: (): Promise<ThermalStatus> => (live ? invoke("thermal_status") : Promise.resolve(mockThermal())),
   setThermal: (on: boolean, gpuOn: boolean, cpuOn: boolean, gpuLimit: number, cpuLimit: number): Promise<void> => (live ? invoke("set_thermal", { on, gpuOn, cpuOn, gpuLimit, cpuLimit }) : Promise.resolve()),
   browserState: (): Promise<BrowserState> => (live ? invoke("browser_state") : mock.browserState()),
-  browserShot: (): Promise<string | null> => (live ? invoke("browser_shot") : mock.browserShot()),
-  /** The panel's size, so the page is laid out for it. */
-  browserView: (width: number, height: number): Promise<void> => (live ? invoke("browser_view", { width: Math.round(width), height: Math.round(height) }) : Promise.resolve()),
-  /** The user clicked, scrolled or typed on the page picture. */
-  browserInput: (a: { kind: "click" | "scroll" | "key"; x?: number; y?: number; dy?: number; key?: string; text?: string }): Promise<void> => (live ? invoke("browser_input", { kind: a.kind, x: a.x ?? null, y: a.y ?? null, dy: a.dy ?? null, key: a.key ?? null, text: a.text ?? null }) : mock.browserInput(a)),
-  browserGo: (url: string, showWindow?: boolean): Promise<PageInfo> => (live ? invoke("browser_go", { url, showWindow: showWindow ?? null }) : mock.browserGo(url)),
-  browserBack: (): Promise<PageInfo> => (live ? invoke("browser_back") : mock.browserGo("https://example.com")),
-  browserReload: (): Promise<PageInfo> => (live ? invoke("browser_reload") : mock.browserGo("https://example.com")),
   /** View > Full screen. The browser preview uses the page's own full screen. */
   toggleFullscreen: async (): Promise<boolean> => {
     if (live) return invoke("toggle_fullscreen");
@@ -210,10 +202,6 @@ export const backend = {
   },
   /** /compact: summarise the older part of a chat now. Returns how many stored messages the summary covers. */
   compactChat: (chatId: number, mode: string, compactModel?: string): Promise<[number, string]> => (live ? invoke("compact_chat", { chatId, mode, compactModel: compactModel || null }) : mock.compactChat(chatId)),
-  browserClose: (): Promise<void> => (live ? invoke("browser_close") : mock.browserClose()),
-  /** Tabs from the panel: a new tab (optionally with an address), switch to one, close one (0-based). */
-  browserTab: (action: "new" | "switch" | "close", index?: number, url?: string): Promise<void> => (live ? invoke("browser_tab", { action, index: index ?? null, url: url ?? null }) : mock.browserTab(action, index, url)),
-  browserExternal: (): Promise<void> => (live ? invoke("browser_external") : Promise.resolve()),
   browserClearData: (): Promise<void> => (live ? invoke("browser_clear_data") : Promise.resolve()),
   launchedAtLogin: (): Promise<boolean> => (inTauri ? invoke("launched_at_login") : Promise.resolve(false)),
   autostartSet: (on: boolean): Promise<void> => (inTauri ? invoke("autostart_set", { on }) : Promise.resolve()),

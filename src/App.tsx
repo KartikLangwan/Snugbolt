@@ -261,7 +261,7 @@ export default function App() {
       if (!(e.ctrlKey || e.metaKey)) return;
       const k = e.key.toLowerCase();
       if (e.shiftKey) {
-        const map: Record<string, () => void> = { n: () => { if (!inWeb) keys.current.newSession(); }, e: () => keys.current.panel("files"), g: () => keys.current.panel("changes"), b: () => keys.current.panel("browser") };
+        const map: Record<string, () => void> = { n: () => { if (!inWeb) keys.current.newSession(); }, e: () => keys.current.panel("files"), g: () => keys.current.panel("changes") };
         if (map[k]) { e.preventDefault(); map[k](); return; }
         if (e.key === "Tab") { e.preventDefault(); keys.current.step(-1); return; }
       }
@@ -352,7 +352,6 @@ export default function App() {
           { label: t("code.files"), icon: "folder" as const, shortcut: "Ctrl+Shift+E", run: () => panel("files") },
           { label: t("code.changes"), icon: "edit" as const, shortcut: "Ctrl+Shift+G", run: () => panel("changes") },
           { label: t("code.terminal"), icon: "terminal" as const, shortcut: "Ctrl+`", run: () => panel("terminal") },
-          { label: t("browser.title"), icon: "browser" as const, shortcut: "Ctrl+Shift+B", run: () => panel("browser") },
           "sep" as const]),
         { label: t("menu.theme"), icon: "eye", sub: [
           { label: t("set.theme.system"), checked: th === "system", run: () => setSetting("theme", "system") },

@@ -535,7 +535,7 @@ export function SettingsScreen({ info, hw, initialSection, onBack, onCleared, on
               )}
               {section.special === "shortcuts" && (
                 <>{([["set.shortcuts.chat", "Ctrl+1"], ["set.shortcuts.code", "Ctrl+2"], ["set.shortcuts.models", "Ctrl+3"], ["set.shortcuts.settings", "Ctrl+4"], ["set.shortcuts.new", "Ctrl+N"], ["set.shortcuts.sidebar", "Ctrl+B"], ["set.shortcuts.palette", "Ctrl+K"], ["set.shortcuts.help", "Ctrl+/"],
-                  ["nav.newSession", "Ctrl+Shift+N"], ["project.add", "Ctrl+O"], ["chat.export", "Ctrl+S"], ["nav.searchChats", "Ctrl+F"], ["menu.sidePanel", "Ctrl+J"], ["code.files", "Ctrl+Shift+E"], ["code.changes", "Ctrl+Shift+G"], ["code.terminal", "Ctrl+`"], ["browser.title", "Ctrl+Shift+B"],
+                  ["nav.newSession", "Ctrl+Shift+N"], ["project.add", "Ctrl+O"], ["chat.export", "Ctrl+S"], ["nav.searchChats", "Ctrl+F"], ["menu.sidePanel", "Ctrl+J"], ["code.files", "Ctrl+Shift+E"], ["code.changes", "Ctrl+Shift+G"], ["code.terminal", "Ctrl+`"],
                   ["menu.zoomIn", "Ctrl+="], ["menu.zoomOut", "Ctrl+-"], ["menu.actualSize", "Ctrl+0"], ["menu.fullscreen", "F11"], ["menu.nextChat", "Ctrl+Tab"], ["menu.reload", "Ctrl+R"], ["palette.quit", "Ctrl+Q"]] as const).map(([k, keys]) => (
                   <div className="setting" key={k}><span className="label">{t(k)}</span><kbd className="pill plain">{keys}</kbd></div>
                 ))}

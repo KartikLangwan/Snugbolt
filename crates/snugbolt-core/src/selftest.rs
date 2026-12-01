@@ -1,4 +1,4 @@
-//! The built-in self-test (PLAN.md section 7): 30 short questions that show whether the loaded model picks
+//! The built-in self-test (PLAN.md section 7): 33 short questions that show whether the loaded model picks
 //! the right tool (or no tool) and writes valid arguments. Only the model's first decision is judged; no
 //! tool is actually run, so the test needs no network and changes nothing.
 
@@ -49,6 +49,10 @@ pub const CASES: &[Case] = &[
     Case { prompt: "Give me three tips for better sleep.", expect: NONE },
     Case { prompt: "What is the capital of France?", expect: NONE },
     Case { prompt: "Summarize: The quick brown fox jumps over the lazy dog.", expect: NONE },
+    // The user's own app, code or idea: answered from knowledge, never searched for (small models used to search "audit my app").
+    Case { prompt: "Audit my app and find bugs: it is a chat app that saves chats in SQLite and sends messages to a local model.", expect: NONE },
+    Case { prompt: "Review this function: fn add(a: i32, b: i32) -> i32 { a - b }", expect: NONE },
+    Case { prompt: "Suggest three new features for my to-do list app.", expect: NONE },
 ];
 
 /// The quick check run when a model is first loaded: one case of each kind (indexes into CASES).
@@ -109,7 +113,7 @@ mod tests {
 
     #[test]
     fn there_are_thirty_cases_of_every_kind() {
-        assert_eq!(CASES.len(), 30);
+        assert_eq!(CASES.len(), 33);
         assert!(CASES.iter().filter(|c| c.expect.is_empty()).count() >= 5);
         let kinds: std::collections::HashSet<_> = QUICK.iter().map(|&i| CASES[i].expect.first().copied().unwrap_or("none")).collect();
         assert_eq!(kinds.len(), 5, "the quick check covers search, math, code, page and no-tool");

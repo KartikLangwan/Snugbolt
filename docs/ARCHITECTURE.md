@@ -32,7 +32,9 @@ force a plain answer. Tool schemas are sent only for the active mode and enabled
   the loaded model has a projector (`<model>.mmproj.gguf` next to it, passed as `--mmproj`).
 
 ## The AI browser (runtime/browser.rs)
-The model can drive a real browser shown in the side panel. It is the PC's own Edge or Chrome, started by Snugbolt with
+The model can drive a real browser in the background (there is no browser panel since 1.4.3: its screenshots show in the chat,
+and Settings can show it in its own window). It is offered to the model only for a message that asks for it (browser, screenshot,
+click, log in, form, tab, "khol"...) or right after a browser step; it closes itself after 5 idle minutes. It is the PC's own Edge or Chrome, started by Snugbolt with
 `--remote-debugging-port` on 127.0.0.1 and **its own empty profile folder** (no cookies or logins of the user), controlled over
 the DevTools protocol with one small websocket dependency (`tungstenite`). It is **off by default** (Settings > Connections).
 Tools (`browser_open/read/click/type/screenshot`) are sent to the model only while it is on. Safety: only http(s); addresses on

@@ -7,7 +7,7 @@ import { useT } from "../lib/useT";
 import { usePicture } from "./Messages";
 
 /** A browser screenshot on its tool card, always visible (like Claude shows what it looked at). Click to see it full size. */
-function Screenshot({ name, title }: { name: string; title: string }) {
+function Screenshot({ name, title, small }: { name: string; title: string; small?: boolean }) {
   const t = useT();
   const { url, missing } = usePicture(name);
   const [big, setBig] = useState(false);
@@ -21,7 +21,7 @@ function Screenshot({ name, title }: { name: string; title: string }) {
   if (!url) return <div className="tc-shot loading" />;
   return (
     <>
-      <button className="tc-shot" onClick={() => setBig(true)} title={t("shot.enlarge")} aria-label={t("shot.enlarge")} data-testid="tool-screenshot">
+      <button className={"tc-shot" + (small ? " small" : "")} onClick={() => setBig(true)} title={t("shot.enlarge")} aria-label={t("shot.enlarge")} data-testid="tool-screenshot">
         <img src={url} alt={title || t("shot.alt")} />
       </button>
       {big && (
@@ -70,7 +70,7 @@ export function ToolCardView({ card, onDecide, onUndo }: { card: ToolCard; onDec
         <span className="tc-status">{status}</span>
         {detail && <Icon name={show ? "chevronDown" : "chevronRight"} size={14} />}
       </button>
-      {card.image && <Screenshot name={card.image} title={card.summary ?? ""} />}
+      {card.image && <Screenshot name={card.image} title={card.summary ?? ""} small={card.name !== "browser_screenshot"} />}
       {(card.name === "edit_file" || card.name === "write_file") && card.status === "done" && card.args.path && <div className="tc-files"><span className="muted tn">{card.args.path}</span><FileActions path={card.args.path} /></div>}
       {show && detail && (
         <div className="tc-body">

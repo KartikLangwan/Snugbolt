@@ -59,6 +59,8 @@ jobs:
             - `Snugbolt-portable.zip`: no install, all data stays next to the app
 
             **New in 1.4.3:**
+            - **Web search only when it is needed**: the start-up prompt was rewritten. Questions about your own app, code or ideas ("audit my app", "review this code") are answered directly; web search is for news, prices, weather, recent releases and things the model cannot know.
+            - **The AI browser works in the background**: no more browser panel next to the chat. It is used only when you ask for it ("open the browser", a screenshot, clicking, logging in, a form); everything else uses web search. Every step it takes shows a small picture of the page in the chat, and screenshots show full width (click to enlarge). It closes itself after 5 idle minutes to free memory.
             - **Screenshots in the chat** (like Claude): when the AI takes a screenshot in the AI browser, the picture shows in the chat on its step. Click it to see it full size. It works with every model; models that can see pictures also get it.
             - **No more blank screenshots**: sites that play an intro or fade in (common on portfolios) were captured in their first fraction of a second and looked empty ("about:blank"). Snugbolt now waits until the page has settled. Opening a page waits for the new page to arrive, and a screenshot asked for before any page is open tells the AI to open the page first.
             - **Safer browser access** (phone or another PC): messages from the browser always run in Chat mode, ask before acting, and get no AI browser, MCP tools or model files; the browser cannot change desktop settings such as the permission mode or your instructions.

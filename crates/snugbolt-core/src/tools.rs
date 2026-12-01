@@ -25,7 +25,8 @@ impl Mode {
     }
     pub fn max_steps(&self) -> usize {
         match self {
-            Mode::Chat => MAX_TOOL_CALLS_PER_MESSAGE,
+            // Room for two broken calls to be fixed; at most MAX_TOOL_CALLS_PER_MESSAGE calls actually run (see the agent loop).
+            Mode::Chat => MAX_TOOL_CALLS_PER_MESSAGE + 2,
             Mode::Code => MAX_STEPS_CODE,
         }
     }
@@ -418,8 +419,33 @@ pub fn check_call_budget(already_made: usize) -> Result<(), ToolError> {
     }
 }
 
+/// Does this message call for the AI browser? Plain questions go to web_search and fetch_page; the browser (slower, and able to
+/// click and type on sites) is offered only when the user asks for it or the task needs a real page: a screenshot, clicking,
+/// logging in, filling a form, tabs. English, Hinglish and Hindi.
+pub fn wants_browser(text: &str) -> bool {
+    let t = text.to_lowercase();
+    const PHRASES: &[&str] = &["screen shot", "log in", "sign in", "sign up", "fill in", "fill out", "fill the", "type into", "go to the site", "go to the website"];
+    if PHRASES.iter().any(|p| t.contains(p)) { return true; }
+    // Whole words only ("tab" must not match "tablet"); word stems for Hinglish and Hindi ("khol", "kholo", "kholke", "खोलो").
+    const WORDS: &[&str] = &["browser", "browsers", "screenshot", "ss", "screenshots", "screengrab", "click", "clicks", "login", "signin", "signup", "form", "forms", "tab", "tabs", "scroll", "navigate", "dabao"];
+    const STEMS: &[&str] = &["khol", "ब्राउज़र", "ब्राउजर", "स्क्रीनशॉट", "खोल", "क्लिक", "लॉगिन"];
+    t.split(|c: char| !c.is_alphanumeric() && !matches!(c, '\u{0900}'..='\u{097F}')).any(|w| WORDS.contains(&w) || STEMS.iter().any(|s| w.starts_with(s)))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_browser_is_offered_only_when_the_message_needs_it() {
+        for t in ["browser kholo aur example.com ka screenshot lo", "google.com ka ss lo", "Take a screenshot of kartiklangwan.runs-on.dev", "Log in to my account and check the order",
+                  "click the Pricing button", "fill the form on that page", "open a new tab", "ब्राउज़र खोलो", "site khol ke dekh"] {
+            assert!(wants_browser(t), "{t}");
+        }
+        for t in ["What is the weather in Delhi today?", "Audit my app and find bugs", "Read https://example.com and summarize it", "latest Python version",
+                  "Write a poem about rain", "who is the prime minister of India", "what is a tablet computer"] {
+            assert!(!wants_browser(t), "{t}");
+        }
+    }
+
     use super::*;
 
     #[test]

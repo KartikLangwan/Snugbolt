@@ -178,6 +178,17 @@ fn real_model_tool_report() {
             eprintln!("  case {:?}: ok={} got={:?} {}ms", case.prompt, res.ok, res.got, ms);
         } else { eprintln!("  case {:?}: ERROR {:?}", case.prompt, r.err()); }
     }
+    // Requests about the user's own app, code or ideas must be answered without a tool (no web search).
+    let (mut quiet, mut quiet_n) = (0, 0);
+    for case in CASES.iter().skip(30) {
+        quiet_n += 1;
+        if let Ok(reply) = client.complete(&[ChatMsg::new("system", &sys), ChatMsg::new("user", case.prompt)], Some(&tools), &mut |_| {}) {
+            let text_calls = if reply.tool_calls.is_empty() { snugbolt_core::tools::parse_text_tool_calls(&reply.content).0 } else { vec![] };
+            let got = reply.tool_calls.first().map(|c| c.name.clone()).or_else(|| text_calls.first().map(|(n, _)| n.clone()));
+            quiet += usize::from(got.is_none());
+            eprintln!("  own-app case {:?}: tool={:?}", case.prompt, got);
+        }
+    }
     // Code mode: really find and read a file.
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("docs")).unwrap();
@@ -193,7 +204,7 @@ fn real_model_tool_report() {
     let used: Vec<String> = host.cards.iter().map(|c| c.name.clone()).collect();
     let file_ok = out.as_ref().map(|o| o.final_text.to_uppercase().contains("PINEAPPLE")).unwrap_or(false);
     let tps = out.as_ref().ok().map(|o| if o.gen_ms > 0 { o.tokens as f32 * 1000.0 / o.gen_ms as f32 } else { 0.0 }).unwrap_or(0.0);
-    eprintln!("REPORT quick={correct}/{} valid={valid} calls={calls} avg_ms={} | code_task_ok={file_ok} tools={used:?} secs={:.0} gen_tps={tps:.1}", QUICK.len(), ms_sum / QUICK.len() as u64, t1.elapsed().as_secs_f32());
+    eprintln!("REPORT quick={correct}/{} own_app_no_tool={quiet}/{quiet_n} valid={valid} calls={calls} avg_ms={} | code_task_ok={file_ok} tools={used:?} secs={:.0} gen_tps={tps:.1}", QUICK.len(), ms_sum / QUICK.len() as u64, t1.elapsed().as_secs_f32());
 }
 
 /// The temperature guard's pause really slows a running model down (tokens per second drops) and lifting it restores speed.

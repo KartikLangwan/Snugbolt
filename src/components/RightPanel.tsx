@@ -5,11 +5,9 @@ import type { FileChange } from "../lib/stream";
 import type { DiffLine, Entry, GitStatus } from "../lib/types";
 import { useT } from "../lib/useT";
 import { FileActions } from "./FileActions";
-import { BrowserPanel } from "./BrowserPanel";
-import { useSettings } from "../lib/settings";
 import { Terminal, type AgentRun } from "./Terminal";
 
-export type PanelTab = "files" | "changes" | "terminal" | "browser";
+export type PanelTab = "files" | "changes" | "terminal";
 
 function Tree({ root, rel, depth }: { root: string; rel: string; depth: number }) {
   const [entries, setEntries] = useState<Entry[] | null>(null);
@@ -68,8 +66,6 @@ function GitSection({ root, refreshKey }: { root: string; refreshKey: number }) 
 }
 
 interface Props {
-  /** Goes up each time the AI finishes a browser step: the panel shows the new page at once. */
-  browserTick?: number;
   roots: string[];
   changes: FileChange[];
   refreshKey: number;
@@ -79,33 +75,28 @@ interface Props {
   cmdTimeout: number;
   /** Undo every edit of this session, newest first. */
   onUndoAll?: () => void;
-  /** Chat mode: only the browser tab (the other tabs belong to a project). */
-  browserOnly?: boolean;
 }
 
-export function RightPanel({ roots, changes, refreshKey, tab, onTab, agentRuns, cmdTimeout, onUndoAll, browserOnly, browserTick = 0 }: Props) {
+export function RightPanel({ roots, changes, refreshKey, tab, onTab, agentRuns, cmdTimeout, onUndoAll }: Props) {
   const t = useT();
-  const s = useSettings();
   const [sure, setSure] = useState(false);
   useEffect(() => { if (!sure) return; const id = setTimeout(() => setSure(false), 4000); return () => clearTimeout(id); }, [sure]);
   const primary = roots[0] ?? null;
   return (
     <aside className="rightpanel">
       <div className="rp-tabs" role="tablist">
-        {!browserOnly && <button role="tab" aria-selected={tab === "files"} className={tab === "files" ? "on" : ""} onClick={() => onTab("files")}>{t("code.files")}</button>}
-        {!browserOnly && <button role="tab" aria-selected={tab === "changes"} className={tab === "changes" ? "on" : ""} onClick={() => onTab("changes")}>{t("code.changes")}{changes.length > 0 && <span className="count">{changes.length}</span>}</button>}
-        {!browserOnly && <button role="tab" aria-selected={tab === "terminal"} className={tab === "terminal" ? "on" : ""} onClick={() => onTab("terminal")}><Icon name="terminal" size={14} />{t("code.terminal")}</button>}
-        <button role="tab" aria-selected={tab === "browser"} className={tab === "browser" ? "on" : ""} onClick={() => onTab("browser")} data-testid="tab-browser"><Icon name="browser" size={14} />{t("browser.title")}{s.aiBrowser ? null : <span className="count off">{t("browser.offBadge")}</span>}</button>
+        {<button role="tab" aria-selected={tab === "files"} className={tab === "files" ? "on" : ""} onClick={() => onTab("files")}>{t("code.files")}</button>}
+        {<button role="tab" aria-selected={tab === "changes"} className={tab === "changes" ? "on" : ""} onClick={() => onTab("changes")}>{t("code.changes")}{changes.length > 0 && <span className="count">{changes.length}</span>}</button>}
+        {<button role="tab" aria-selected={tab === "terminal"} className={tab === "terminal" ? "on" : ""} onClick={() => onTab("terminal")}><Icon name="terminal" size={14} />{t("code.terminal")}</button>}
       </div>
-      <div className={"rp-body" + (tab === "terminal" || tab === "browser" ? " flush" : "")}>
-        {tab === "browser" && <BrowserPanel active tick={browserTick} />}
-        {tab === "files" && !browserOnly && (roots.length === 0 ? <div className="empty-note">{t("code.noFiles")}</div> : roots.map((r) => (
+      <div className={"rp-body" + (tab === "terminal" ? " flush" : "")}>
+        {tab === "files" && (roots.length === 0 ? <div className="empty-note">{t("code.noFiles")}</div> : roots.map((r) => (
           <div key={r + refreshKey}>
             <div className="rp-root"><Icon name="folderOpen" size={14} /><span>{r.split(/[\\/]/).pop()}</span></div>
             <Tree root={r} rel="." depth={0} />
           </div>
         )))}
-        {tab === "changes" && !browserOnly && (
+        {tab === "changes" && (
           <>
             <div className="rp-sub">{t("changes.session")}</div>
             {changes.length === 0 ? <div className="empty-note">{t("code.noChanges")}</div> : changes.map((c) => (

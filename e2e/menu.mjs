@@ -38,7 +38,7 @@ await p.keyboard.press("Control+b"); await p.waitForSelector(".sidebar");
 ok(true, "Ctrl+B brings the sidebar back");
 
 await pick("help", "Shortcuts");
-ok((await p.locator(".settings-overlay").count()) === 1 && (await p.locator(".settings").innerText()).includes("Ctrl+Shift+B"), "Help > Shortcuts lists the new shortcuts too");
+ok((await p.locator(".settings-overlay").count()) === 1 && (await p.locator(".settings").innerText()).includes("Ctrl+Shift+G"), "Help > Shortcuts lists the new shortcuts too");
 await p.keyboard.press("Escape"); await p.waitForSelector(".empty-hero");
 
 // Code mode: the View items open the side panel tabs.

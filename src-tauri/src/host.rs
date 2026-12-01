@@ -53,6 +53,8 @@ pub struct AppState {
     /// The AI browser (started on first use) and whether it shows its own window.
     pub browser: Mutex<Option<snugbolt_runtime::browser::Browser>>,
     pub browser_show: AtomicBool,
+    /// When the AI browser was last used: it is closed after a few idle minutes (it holds a few hundred MB of memory).
+    pub browser_used: Mutex<std::time::Instant>,
     /// The helper model (sub-agent): a small second engine, started on first use when memory allows.
     pub helper: Mutex<Option<Engine>>,
     /// Temperature guard: pause (ms) per received token, the guard\'s settings and the last reading.
@@ -84,7 +86,7 @@ impl AppState {
             store: Mutex::new(store), data_dir, portable, hardware: Mutex::new(None), engine: Mutex::new(None), opts: Mutex::new(EngineOpts::default()),
             loading: AtomicBool::new(false), busy: AtomicBool::new(false), installing: AtomicBool::new(false), cancel: Arc::new(AtomicBool::new(false)), install_cancel: AtomicBool::new(false), load_cancel: AtomicBool::new(false),
             approvals: Mutex::new(HashMap::new()), downloads: Mutex::new(HashMap::new()), search_cache: Mutex::new(QueryCache::default()), term_busy: AtomicBool::new(false), term_cancel: AtomicBool::new(false), term_cwd: Mutex::new(HashMap::new()),
-            secrets: Arc::new(Keychain), mcp: Mutex::new(HashMap::new()), mcp_errors: Mutex::new(HashMap::new()), mcp_cache: Mutex::new(None), mcp_failed_at: Mutex::new(HashMap::new()), web: Mutex::new(None), close_to_tray: AtomicBool::new(false), browser: Mutex::new(None), browser_show: AtomicBool::new(false), helper: Mutex::new(None),
+            secrets: Arc::new(Keychain), mcp: Mutex::new(HashMap::new()), mcp_errors: Mutex::new(HashMap::new()), mcp_cache: Mutex::new(None), mcp_failed_at: Mutex::new(HashMap::new()), web: Mutex::new(None), close_to_tray: AtomicBool::new(false), browser: Mutex::new(None), browser_show: AtomicBool::new(false), browser_used: Mutex::new(std::time::Instant::now()), helper: Mutex::new(None),
             throttle: Arc::new(std::sync::atomic::AtomicU32::new(0)), thermal_on: AtomicBool::new(true), thermal_gpu: AtomicBool::new(true), thermal_cpu: AtomicBool::new(true), gpu_limit: std::sync::atomic::AtomicU32::new(snugbolt_runtime::thermal::DEFAULT_GPU_LIMIT), cpu_limit: std::sync::atomic::AtomicU32::new(snugbolt_runtime::thermal::DEFAULT_CPU_LIMIT), thermal: Mutex::new(ThermalStatus::default()),
         }
     }
@@ -178,6 +180,7 @@ impl AppState {
     pub fn with_browser<R>(&self, f: impl FnOnce(&mut snugbolt_runtime::browser::Browser) -> Result<R, String>) -> Result<R, String> {
         use snugbolt_runtime::browser::{find_executable, Browser};
         let mut g = self.browser.lock().unwrap();
+        *self.browser_used.lock().unwrap() = std::time::Instant::now();
         if g.as_mut().map(|b| !b.is_running()).unwrap_or(true) {
             let exe = find_executable().ok_or("No Microsoft Edge or Google Chrome was found on this PC. Install one of them to use the AI browser.")?;
             *g = None;
@@ -235,6 +238,14 @@ impl AppState {
         let (delay, hot) = if guard { thermal::control(cur, &used, gl, cl) } else { (0, None) };
         self.throttle.store(delay, Ordering::Relaxed);
         *self.thermal.lock().unwrap() = ThermalStatus { gpu_c: t.gpu_c, cpu_c: t.cpu_c, hot, delay_ms: delay, gpu_limit: gl, cpu_limit: cl, guard };
+    }
+    /// Close the AI browser when nothing used it for `idle` (it starts again by itself on the next browser step).
+    /// `try_lock`: a browser step in progress holds the lock, and is never interrupted.
+    pub fn close_idle_browser(&self, idle: Duration) {
+        if self.busy.load(Ordering::SeqCst) || self.browser_used.lock().unwrap().elapsed() < idle { return; }
+        if let Ok(mut g) = self.browser.try_lock() {
+            if let Some(mut b) = g.take() { b.stop(); snugbolt_runtime::applog::info("AI browser closed after being idle"); }
+        }
     }
     /// Stop everything this app started: the engine, the helper engine and the AI browser (no processes are left behind).
     pub fn stop_all(&self) {
@@ -470,7 +481,7 @@ impl Host for TauriHost {
         if !self.browser_on { return Err("The AI browser is turned off in Settings > Connections.".into()); }
         self.card_image = None; // a picture belongs only to the step that took it
         let st = self.app.state::<AppState>();
-        match action {
+        let r = match action {
             "browser_open" => st.with_browser(|b| { b.navigate(&args[0])?; b.read() }),
             "browser_read" => st.with_browser(|b| b.read()),
             "browser_tab" => st.with_browser(|b| {
@@ -506,7 +517,15 @@ impl Host for TauriHost {
                 }
             }
             other => Err(format!("unknown browser action: {other}")),
+        };
+        // With no browser panel, the user follows the AI through a small picture of the page after each action it takes
+        // (shown on the step's card; never sent to the model). An explicit screenshot already carries its own picture.
+        if r.is_ok() && self.card_image.is_none() && matches!(action, "browser_open" | "browser_click" | "browser_type" | "browser_press" | "browser_scroll" | "browser_tab") {
+            if let Ok(shot) = st.with_browser(|b| { let i = b.info()?; if i.url == "about:blank" { Err(String::new()) } else { b.screenshot() } }) {
+                if let Ok(name) = crate::store_picture(&st.images_dir(), &shot) { self.card_image = Some(name); }
+            }
         }
+        r
     }
 
     fn helper(&mut self, task: &str) -> Result<String, String> {
