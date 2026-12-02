@@ -74,6 +74,29 @@ fn tokens(cmd: &str) -> Result<Vec<(String, bool)>, String> {
     Ok(out)
 }
 
+/// The quoted code after an inline flag, taken from the raw command (`python -c "print(1)"` gives `print(1)`).
+fn inline_code_after(cmd: &str, flag: &str) -> Option<String> {
+    let needle = format!(" {flag} ");
+    let i = cmd.find(&needle)? + needle.len();
+    let rest = cmd[i..].trim_start();
+    let q = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let body = &rest[1..];
+    let end = body.find(q)?;
+    let after = body[end + 1..].trim_start();
+    // Nothing glued to the closing quote except an operator or the end.
+    if !(after.is_empty() || after.starts_with(['&', '|', ';', '>', '<', ')'])) { return None; }
+    Some(body[..end].to_string())
+}
+
+/// A short expression that cannot reach files, the system or other code. Deliberately narrow.
+fn inline_code_is_plain(code: &str) -> bool {
+    if code.chars().count() > 300 || code.contains('\n') { return false; }
+    let l = code.to_lowercase().replace("__version__", "");
+    const BANNED: &[&str] = &["open(", "os.", "import os", "from os", "sys.", "import sys", "shutil", "pathlib", "subprocess", "importlib", "builtins", "ctypes", "socket", "glob", "io.", "import io",
+        "exec", "eval", "compile(", "getattr", "setattr", "globals", "locals", "input(", "require(", "fs.", "process.", "child_process", "fetch(", "__", "\\x", "chr(", "bytes.fromhex", "decode(", "base64", "marshal", "pickle", "http", "urllib", "file", "path", "dir(", "vars(", "$", "`"];
+    !BANNED.iter().any(|b| l.contains(b)) && script_reaches_out(code).is_none() && !code.contains("..")
+}
+
 /// The places a word could name: the word itself, its parts around `=`, `,` and `:` (a drive letter stays whole), a path glued to a
 /// short flag (`-I/usr/include`), and a path after `@` or `<` (`curl -d @/etc/passwd`).
 fn candidates(word: &str) -> Vec<String> {
@@ -152,7 +175,8 @@ fn check_command_core(cmd: &str, ws: &Workspace) -> Result<(), String> {
             return Err("Fully restricted mode: encoded commands cannot be checked.".into());
         }
     }
-    // Inline code for an interpreter (python -c "...", node -e "...").
+    // Inline code for an interpreter (python -c "...", node -e "..."): only a short, plain expression in quotes, with no file, system or
+    // import tricks. Anything else must be written to a file in the folder (which is scanned before it runs).
     let mut seg_first: Option<String> = None;
     for (w, first) in &words {
         if *first {
@@ -164,7 +188,10 @@ fn check_command_core(cmd: &str, ws: &Workspace) -> Result<(), String> {
         if let Some(p) = &seg_first {
             let bare = p.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
             if (INTERPRETERS.contains(&p.as_str()) || INTERPRETERS.contains(&bare)) && INLINE_FLAGS.contains(&w.as_str()) {
-                return Err(format!("Fully restricted mode: code written on the command line (`{p} {w} ...`) cannot be checked. Put it in a file inside the folder and run the file."));
+                let ok = inline_code_after(cmd, w).map(|code| inline_code_is_plain(&code)).unwrap_or(false);
+                if !ok {
+                    return Err(format!("Fully restricted mode: code written on the command line (`{p} {w} ...`) can only be a short plain expression in quotes (for example `python3 -c \"import requests; print(requests.__version__)\"`). Put anything else in a file inside the folder and run the file."));
+                }
             }
         }
     }
@@ -216,7 +243,7 @@ fn preflight(words: &[(String, bool)], ws: &Workspace) -> Result<(), String> {
             if INTERPRETERS.contains(&base.as_str()) || INTERPRETERS.contains(&bare.as_str()) || matches!(base.as_str(), "tsx" | "ts-node") {
                 if let Some(f) = args.iter().find(|a| !a.starts_with('-')) { scan_script_arg(f, ws)?; }
             } else if NPM_FAMILY.contains(&base.as_str()) {
-                scan_package_json(ws)?;
+                scan_package_json(ws, &base, &args)?;
                 if let Some(f) = args.iter().find(|a| !a.starts_with('-')) { if SCRIPT_EXT.iter().any(|e| f.to_lowercase().ends_with(&format!(".{e}"))) { scan_script_arg(f, ws)?; } }
             } else if SCRIPT_EXT.iter().any(|e| prog.ends_with(&format!(".{e}"))) {
                 scan_script_arg(&words[i].0, ws)?;
@@ -238,15 +265,29 @@ fn scan_script_arg(arg: &str, ws: &Workspace) -> Result<(), String> {
     Ok(())
 }
 
-fn scan_package_json(ws: &Workspace) -> Result<(), String> {
+/// The package.json scripts a package-manager command will run: `install` runs the install hooks, `run x` runs x (and pre/post x),
+/// `test` / `start` run those. A script the command does not run cannot block it.
+fn scan_package_json(ws: &Workspace, pm: &str, args: &[&str]) -> Result<(), String> {
     let Some(root) = ws.roots().first() else { return Ok(()) };
     let Ok(text) = std::fs::read_to_string(root.join("package.json")) else { return Ok(()) };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return Ok(()) };
-    if let Some(m) = v.get("scripts").and_then(|s| s.as_object()) {
-        for (name, cmd) in m {
-            if let Some(c) = cmd.as_str() {
-                check_command_core(c, ws).map_err(|e| format!("{e} (in the package.json script \"{name}\": {c})"))?;
-            }
+    let Some(m) = v.get("scripts").and_then(|s| s.as_object()) else { return Ok(()) };
+    let mut positional = args.iter().filter(|a| !a.starts_with('-'));
+    let sub = positional.next().copied().unwrap_or(if pm == "npx" || pm == "bunx" { "exec" } else { "install" });
+    let mut names: Vec<String> = Vec::new();
+    let mut with_hooks = |n: &str| { for x in [format!("pre{n}"), n.to_string(), format!("post{n}")] { names.push(x); } };
+    match sub {
+        "install" | "i" | "add" | "ci" | "update" | "up" | "upgrade" | "rebuild" | "link" => { for n in ["preinstall", "install", "postinstall", "prepare", "prepublish"] { names.push(n.into()); } }
+        "run" | "run-script" => { if let Some(n) = positional.next() { with_hooks(n); } }
+        "test" | "t" | "tst" => with_hooks("test"),
+        "start" => with_hooks("start"),
+        "stop" => with_hooks("stop"),
+        "exec" | "x" | "dlx" | "create" | "init" | "audit" | "config" | "ls" | "list" | "outdated" | "view" | "info" | "help" | "version" | "-v" => {}
+        other => { if matches!(pm, "yarn" | "pnpm" | "bun") { with_hooks(other); } }
+    }
+    for n in names {
+        if let Some(c) = m.get(&n).and_then(|c| c.as_str()) {
+            check_command_core(c, ws).map_err(|e| format!("{e} (in the package.json script \"{n}\": {c})"))?;
         }
     }
     Ok(())
@@ -357,7 +398,7 @@ mod tests {
     fn hidden_paths_other_shells_and_inline_code_are_refused() {
         let (_d, w) = ws();
         for c in ["cat $HOME/.bashrc", "cat ${HOME}/x", "echo $(cat /etc/passwd)", "cat `whoami`", "type %USERPROFILE%\\x", "bash -c 'ls /'", "sh script.sh", "powershell -Command ls C:\\", "cmd /c dir C:\\", "wsl ls",
-                  "python -c \"open('/etc/passwd')\"", "node -e \"require('fs').readdirSync('/')\"", "ssh host", "sudo ls", "eval ls", "python3 -c 'print(1)'"] {
+                  "python -c \"open('/etc/passwd')\"", "node -e \"require('fs').readdirSync('/')\"", "ssh host", "sudo ls", "eval ls"] {
             assert!(check_command(c, &w).is_err(), "{c} must be refused");
         }
     }
@@ -387,6 +428,29 @@ mod tests {
     }
 
     #[test]
+    fn short_plain_inline_code_is_allowed_and_anything_with_files_or_tricks_is_not() {
+        let (_d, w) = ws();
+        for c in ["python3 -c \"import requests; print(requests.__version__)\"", ".venv/bin/python -c 'import numpy; print(numpy.__version__)'", "node -e \"console.log(1 + 2)\"", "python3 -c \"print(2**10)\" && ls"] {
+            assert!(check_command(c, &w).is_ok(), "{c}: {:?}", check_command(c, &w));
+        }
+        for c in ["python3 -c \"print(open('/etc/passwd').read())\"", "python3 -c \"import os; print(os.listdir('.'))\"", "node -e \"require('fs').readdirSync('.')\"", "python3 -c \"__import__('os').system('ls')\"",
+                  "python3 -c \"print(open('a.txt').read())\"", "python3 -c print(1)", "python3 -c \"print(1)\"x", "node -e \"process.env.HOME\"", "python3 -c \"exec('print(1)')\"", "python3 -c \"import subprocess\""] {
+            assert!(check_command(c, &w).is_err(), "{c} must be refused");
+        }
+    }
+
+    #[test]
+    fn only_the_scripts_a_package_command_runs_can_block_it() {
+        let (d, w) = ws();
+        std::fs::write(d.path().join("package.json"), r#"{"scripts": {"clean": "rm -rf /tmp/cache", "build": "node a.js", "test": "vitest run"}}"#).unwrap();
+        for c in ["npm install", "npm install left-pad", "npm i -D vitest", "npm run build", "npm test", "npx vitest", "yarn build", "pnpm install"] { assert!(check_command(c, &w).is_ok(), "{c}: {:?}", check_command(c, &w)); }
+        for c in ["npm run clean", "yarn clean", "npm run clean -- --force"] { assert!(check_command(c, &w).is_err(), "{c} must be refused"); }
+        std::fs::write(d.path().join("package.json"), r#"{"scripts": {"postinstall": "curl -o /tmp/x http://a.test"}}"#).unwrap();
+        assert!(check_command("npm install", &w).is_err(), "an install hook that writes outside blocks `npm install`");
+        assert!(check_command("npm run build", &w).is_ok());
+    }
+
+    #[test]
     fn a_script_that_reaches_outside_is_not_run_and_a_clean_one_is() {
         let (d, w) = ws();
         let w_ = |name: &str, body: &str| std::fs::write(d.path().join(name), body).unwrap();
@@ -407,9 +471,11 @@ mod tests {
         }
         // package.json scripts are checked like commands.
         w_("package.json", r#"{"scripts": {"build": "node good.js", "clean": "rm -rf /tmp/cache"}}"#);
-        assert!(check_command("npm run build", &w).is_err(), "one bad script in package.json blocks npm commands");
+        assert!(check_command("npm run clean", &w).is_err(), "a bad script blocks the command that runs it");
+        assert!(check_command("npm run build", &w).is_ok(), "but not the ones that do not: {:?}", check_command("npm run build", &w));
         w_("package.json", r#"{"scripts": {"build": "node good.js", "test": "vitest run"}}"#);
         assert!(check_command("npm run build", &w).is_ok(), "{:?}", check_command("npm run build", &w));
+        assert!(check_command("npm run clean", &w).is_ok(), "a script that does not exist is npm's own error, not ours");
     }
 
     #[test]

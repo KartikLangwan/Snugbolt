@@ -11,7 +11,7 @@ pub const PROMPT_TOKEN_BUDGET: usize = 260;
 pub const CODE_PROMPT_TOKEN_BUDGET: usize = 360;
 
 /// Added to the start-up prompt in Fully restricted mode (Code mode).
-pub const SANDBOX_PROMPT_LINE: &str = "\nFully restricted mode: you can see and use only the project folder (the net is open). Use relative paths. Not allowed: paths outside the folder, $VARIABLES, `...`, other shells, code on the command line (python -c, node -e), system installers (apt, winget, brew), docker, and scripts that use the home or temp folder or start other programs. Python: python3 -m venv .venv, then .venv/bin/pip install ... (Windows: .venv\\Scripts\\pip). Node: npm install works and stays in the folder. Write code to a file, then run the file.";
+pub const SANDBOX_PROMPT_LINE: &str = "\nFully restricted mode: you can see and use only the project folder (the net is open). Use relative paths. Not allowed: paths outside the folder, $VARIABLES, `...`, other shells, code on the command line other than a short plain expression, system installers (apt, winget, brew), docker, and scripts that use the home or temp folder or start other programs. Python: python3 -m venv .venv, then .venv/bin/pip install ... (Windows: .venv\\Scripts\\pip). Node: npm install works and stays in the folder. Write code to a file, then run the file.";
 
 pub fn build_system_prompt(date: &str, mode: Mode) -> String {
     build_system_prompt_full(date, mode, ToolFlags::default(), "")
