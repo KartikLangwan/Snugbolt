@@ -38,6 +38,8 @@ ok((await p.locator("[data-testid=model-card]").count()) === 0, "no models yet")
 ok((await p.locator("[data-testid=open-models-folder]").count()) === 1, "the model list has an Open models folder button");
 await p.evaluate(() => { window.__pickGguf = "/home/me/my-own-model.gguf"; });
 await p.click("[data-testid=model-list] .btn.sm:has-text('Import')");
+await p.waitForSelector("[data-testid=confirm-cancel]"); // "Does it come with an image file?": this one is a text-only model
+await p.click("[data-testid=confirm-cancel]");
 await p.waitForSelector("[data-testid=model-card]");
 ok((await p.locator("[data-testid=model-card]").innerText()).includes("imported"), "an imported model appears right away in Settings");
 await p.click(".rec-card .btn-primary, .rec-card .btn");

@@ -117,12 +117,10 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact,
   // tiers each: Lightest, Balanced, Best. Everything else is under "More choices".
   const byRepo = (r: string | null | undefined) => rec.picks.find((p) => p.repo === r);
   const bestPc = byRepo(rec.default_repo);
-  const slots = (list: (string | null)[]) => [0, 1, 2].map((i) => byRepo(list[i] ?? null));
-  const std = slots(rec.standard ?? []);
-  const unc = slots(rec.uncensored ?? []);
   const toggleVision = (repo: string) => setNoVision((cur) => { const n = new Set(cur); if (n.has(repo)) n.delete(repo); else n.add(repo); return n; });
   const whyBest = (p: RecPick): string => (p.est_tps != null ? t("rec.why.cpu", { n: Math.max(1, Math.round(p.est_tps)) }) : p.fit === "tight" ? t("rec.why.tight") : t("rec.why.gpu")) + (p.tools ? ` · ${t("rec.why.tools")}` : "");
   const card = (p: RecPick, label: string | null, isBest = false) => {
+    const tier = p.tier ?? null;
     const f = fitUi(p.fit, rec.hardware.vram_mb > 0);
     const withVision = !!p.mmproj && !noVision.has(p.repo);
     const size = p.size_bytes + (withVision ? p.mmproj!.size : 0);
@@ -131,8 +129,9 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact,
     return (
       <div key={(isBest ? "best-" : "") + p.repo} className={"rec-card" + (isBest ? " best" : "")} data-testid={isBest ? "rec-best" : "rec-tier"}>
         <div className="rc-top"><span className="rc-role">{label ?? t(`rec.role.${p.role}` as Key)}</span>{isBest && <span className="pill blue"><Icon name="bolt" size={12} />{t("rec.badge")}</span>}</div>
-        <div className="rc-name">{p.label}<ModelCaps tools={p.tools} vision={!!p.mmproj} moe={p.moe} efficient={p.efficient} /></div>
-        <div className="muted rc-note">{p.note}</div>
+        <div className="rc-name">{tier ? t(`tier.${tier}.name` as Key) : p.label}<ModelCaps tools={p.tools} vision={!!p.mmproj} moe={p.moe} efficient={p.efficient} /></div>
+        <div className="muted rc-note">{tier ? t(`tier.${tier}.blurb` as Key) : p.note}</div>
+        {tier && <div className="muted rc-based" data-testid="tier-based">{t("tier.based", { base: t(`tier.${tier}.base` as Key) })}</div>}
         {isBest && <div className="rec-why">{whyBest(p)}</div>}
         <div className="rc-meta">{installed && <span className="pill ok"><Icon name="check" size={12} />{t("rec.installed")}</span>}<span className={"pill " + f.cls}>{t(f.key)}</span>{p.checked && <span className="pill ok" title={t("rec.checked.help")}><Icon name="wrench" size={11} />{t("rec.checked", { score: p.checked })}</span>}{p.role === "uncensored" && <span className="pill unc">{t("model.uncensored")}</span>}<span className="muted">{t("rec.size", { size: fmtSize(size) })}</span></div>
         <div className="rc-speed muted">{p.est_tps != null ? t("rec.speed.cpu", { n: Math.max(1, Math.round(p.est_tps)) }) : p.fit === "too_big" ? t("rec.speed.none") : t("rec.speed.gpu")}</div>
@@ -145,21 +144,18 @@ export function Recommended({ engineInstalled, onLoadModel, onFinished, compact,
   };
   const help = (key: string, label?: string) => <HelpCard key={key} label={label} onSearch={onSearch} />;
 
-  // First view: only three top models: the best for this PC, a light fast one, and the best uncensored one.
-  // The whole catalog (both groups, three tiers each, filters) opens under "More options".
-  const top: { p: RecPick; label: string | null; best?: boolean }[] = [];
-  const add = (p: RecPick | undefined, label: string | null, best = false) => { if (p && !top.some((x) => x.p.repo === p.repo)) top.push({ p, label, best }); };
-  add(bestPc, null, true);
-  // Then the lightest standard model (or, if that is the best one already, the next tier), then the best uncensored one.
-  const tierName = [t("rec.tier.lightest"), t("rec.tier.balanced"), t("rec.tier.best")];
-  const nextStd = std.findIndex((x) => x && !top.some((y) => y.p.repo === x.repo));
-  if (nextStd >= 0) add(std[nextStd], tierName[nextStd]);
-  add(unc[2] ?? unc[1] ?? unc[0], t("rec.group.uncensored"));
-  for (const x of [std[2], std[1], unc[0]]) if (top.length < 3) add(x, null);
+  // First view: Snugbolt's own three tiers (Lite, Mid, High), always the same three whatever the PC; each card says whether this
+  // PC can run it. "Best for your PC" goes to the strongest tier that runs well here. Everything else is under "More options".
+  const tierPicks = (["lite", "mid", "high"] as const).map((id) => rec.picks.find((p) => p.tier === id));
+  // Same rule as the app's default pick: on the CPU a model must be fast enough (about 8 words a second) and leave half of the RAM free.
+  const runsWell = (p: RecPick) => p.fit === "gpu" || p.fit === "tight" || (p.fit === "partial" && (p.est_tps ?? 99) >= 8 && p.size_bytes + 700 * 1024 * 1024 <= (rec.hardware.ram_mb * 1024 * 1024) / 2);
+  const bestTier = [...tierPicks].reverse().find((p) => p && runsWell(p)) ?? tierPicks.find((p) => p && p.fit !== "too_big");
+  const top: { p: RecPick; label: string | null; best?: boolean }[] = tierPicks.filter((p): p is RecPick => !!p).map((p) => ({ p, label: t(`tier.${p.tier}.role` as Key), best: p.repo === bestTier?.repo }));
+  // The catalog lookup failed for a tier (no network): fall back to the PC's best pick so the screen is never empty.
+  if (top.length === 0 && bestPc) top.push({ p: bestPc, label: null, best: true });
   return (
     <div className={"rec" + (compact ? " compact" : "")}>
       <div className="rec-grid" data-testid="rec-top">{top.map((x) => card(x.p, x.label, !!x.best))}{Array.from({ length: Math.max(0, 3 - top.length) }, (_, i) => help("top-empty" + i))}</div>
-      {top.some((x) => x.p.role === "uncensored") && <div className="unc-note"><Icon name="alert" size={15} /><span>{t("rec.uncensored.note")}</span></div>}
       <button className="link-btn more-btn" onClick={() => setMore((m) => !m)} data-testid="rec-more"><Icon name={more ? "chevronDown" : "chevronRight"} size={13} />{t("rec.moreOptions")}</button>
       {more && (
         <div data-testid="rec-all">

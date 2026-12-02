@@ -159,7 +159,7 @@ fn real_model_tool_report() {
     let eng = Engine::start(&bin, &model, &EngineOpts { ctx, ..Default::default() }, logs.path(), 600).expect("engine starts");
     let flags = ToolFlags::default();
     let tools = openai_tools_for(Mode::Chat, flags);
-    let sys = snugbolt_core::prompt::build_system_prompt_for("2026-11-30", Mode::Chat, flags);
+    let sys = snugbolt_core::prompt::build_system_prompt_full("2026-11-30", Mode::Chat, flags, &model.file_stem().unwrap().to_string_lossy());
     let mut client = ChatClient::local(eng.base_url(), Arc::new(AtomicBool::new(false)));
     client.temperature = 0.0; client.thinking = Some(false); client.max_tokens = Some(160);
     let (mut correct, mut valid, mut calls, mut ms_sum) = (0, 0, 0, 0u64);
@@ -197,7 +197,7 @@ fn real_model_tool_report() {
     let mut c2 = ChatClient::local(eng.base_url(), Arc::new(AtomicBool::new(false)));
     c2.temperature = 0.2;
     let mut host = H { tokens: String::new(), cards: vec![] };
-    let sys2 = snugbolt_core::prompt::build_system_prompt("2026-11-30", Mode::Code);
+    let sys2 = snugbolt_core::prompt::build_system_prompt_full("2026-11-30", Mode::Code, Default::default(), &model.file_stem().unwrap().to_string_lossy());
     let mut msgs = vec![ChatMsg::new("system", &sys2), ChatMsg::new("user", "Find the file notes.txt in this project, read it and tell me the secret code word.")];
     let t1 = Instant::now();
     let out = run_agent(&mut c2, &mut host, &ws, Mode::Code, Posture::Ask, 12, &mut msgs);
@@ -291,7 +291,7 @@ fn real_model_agent_flow() {
     let mut c = ChatClient::local(eng.base_url(), Arc::new(AtomicBool::new(false)));
     c.temperature = 0.2;
     let mut w = W { cards: vec![], searched: false, fetched: false };
-    let mut m = vec![ChatMsg::new("system", &snugbolt_core::prompt::build_system_prompt_for("2026-12-02", Mode::Chat, flags)), ChatMsg::new("user", "How much does the new Orion Kettle 2 cost? Look it up.")];
+    let mut m = vec![ChatMsg::new("system", &snugbolt_core::prompt::build_system_prompt_full("2026-12-02", Mode::Chat, flags, &model.file_stem().unwrap().to_string_lossy())), ChatMsg::new("user", "How much does the new Orion Kettle 2 cost? Look it up.")];
     let o = snugbolt_core::agent::run_agent_with(&mut c, &mut w, &Workspace::default(), Mode::Chat, Posture::Ask, Mode::Chat.max_steps(), flags, &mut m);
     let a1 = o.as_ref().map(|o| o.final_text.clone()).unwrap_or_default();
     let ok1 = w.searched && w.fetched && a1.replace([',', ' ', '\u{a0}', '\u{202f}'], "").contains("2899");
@@ -299,7 +299,7 @@ fn real_model_agent_flow() {
     eprintln!("AGENT search+read ok={ok1} tools={:?} answer={:?}", w.cards, a1.chars().take(120).collect::<String>());
     // 2. Math inside a real question: 2899 * 3, then the answer in words.
     let mut w2 = W { cards: vec![], searched: false, fetched: false };
-    let mut m2 = vec![ChatMsg::new("system", &snugbolt_core::prompt::build_system_prompt_for("2026-12-02", Mode::Chat, flags)), ChatMsg::new("user", "I want to buy 3 kettles at 2899 rupees each and 2 cups at 349 rupees each. What is the total? Calculate it exactly.")];
+    let mut m2 = vec![ChatMsg::new("system", &snugbolt_core::prompt::build_system_prompt_full("2026-12-02", Mode::Chat, flags, &model.file_stem().unwrap().to_string_lossy())), ChatMsg::new("user", "I want to buy 3 kettles at 2899 rupees each and 2 cups at 349 rupees each. What is the total? Calculate it exactly.")];
     let o2 = snugbolt_core::agent::run_agent_with(&mut c, &mut w2, &Workspace::default(), Mode::Chat, Posture::Ask, Mode::Chat.max_steps(), flags, &mut m2);
     let a2 = o2.as_ref().map(|o| o.final_text.clone()).unwrap_or_default();
     let ok2 = a2.replace([',', ' ', '\u{a0}', '\u{202f}'], "").contains("9395");
@@ -307,7 +307,7 @@ fn real_model_agent_flow() {
     eprintln!("AGENT math ok={ok2} tools={:?} answer={:?}", w2.cards, a2.chars().take(120).collect::<String>());
     // 3. A request about the user's own app: no web search, a useful answer.
     let mut w3 = W { cards: vec![], searched: false, fetched: false };
-    let mut m3 = vec![ChatMsg::new("system", &snugbolt_core::prompt::build_system_prompt_for("2026-12-02", Mode::Chat, flags)), ChatMsg::new("user", "Audit my app: it saves chats in SQLite and sends them to a local model. List possible bugs.")];
+    let mut m3 = vec![ChatMsg::new("system", &snugbolt_core::prompt::build_system_prompt_full("2026-12-02", Mode::Chat, flags, &model.file_stem().unwrap().to_string_lossy())), ChatMsg::new("user", "Audit my app: it saves chats in SQLite and sends them to a local model. List possible bugs.")];
     let o3 = snugbolt_core::agent::run_agent_with(&mut c, &mut w3, &Workspace::default(), Mode::Chat, Posture::Ask, Mode::Chat.max_steps(), flags, &mut m3);
     let a3 = o3.as_ref().map(|o| o.final_text.clone()).unwrap_or_default();
     let ok3 = !w3.searched && a3.len() > 200;

@@ -130,6 +130,8 @@ pub struct Pick {
     pub agent: Option<String>,
     /// Rough speed on the CPU in tokens per second (None when the GPU holds the whole model).
     pub est_tps: Option<f32>,
+    /// "lite" | "mid" | "high" when this model is one of Snugbolt's three own tiers.
+    pub tier: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -238,7 +240,7 @@ pub fn recommend(items: Vec<(Candidate, Vec<File>)>, vram_bytes: u64, ram_bytes:
         let mmproj = pick_mmproj(&files);
         let fit = estimate_fit(q.size, vram_bytes, ram_bytes);
         let est_tps = if matches!(fit, Fit::Partial) { Some(est_cpu_tps(q.size, c.total_b, c.active_b)) } else { None };
-        picks.push((c.rank, Pick { repo: c.repo.into(), label: c.label.into(), note: c.note.into(), role: c.role, file: q.name, size_bytes: q.size, mmproj, fit, moe: c.moe, rank: c.rank, total_b: c.total_b, active_b: c.active_b, efficient: c.efficient, tools: true, checked: c.checked.map(String::from), agent: c.agent.map(String::from), est_tps }));
+        picks.push((c.rank, Pick { repo: c.repo.into(), label: c.label.into(), note: c.note.into(), role: c.role, file: q.name, size_bytes: q.size, mmproj, fit, moe: c.moe, rank: c.rank, total_b: c.total_b, active_b: c.active_b, efficient: c.efficient, tools: true, checked: c.checked.map(String::from), agent: c.agent.map(String::from), est_tps, tier: crate::tiers::TIERS.iter().find(|t| t.repo == c.repo).map(|t| t.id.to_string()) }));
     }
     // Default: the most capable model that runs well. On the GPU that means it fits; on the CPU it must also
     // be fast enough to be pleasant (about 8 words per second) and leave at least half of the RAM free.

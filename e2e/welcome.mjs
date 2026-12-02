@@ -12,7 +12,7 @@ p.on("pageerror", (e) => errors.push(String(e))); p.on("console", (m) => { if (m
 await p.goto(URL + "/?fresh=1"); await p.waitForSelector(".welcome");
 ok((await p.locator(".welcome").innerText()).includes("Welcome to Snugbolt"), "a fresh install opens the welcome screen");
 await p.waitForSelector(".rec-card");
-ok((await p.locator(".rec-card.best").innerText()).includes("Qwen3.5 4B") && (await p.locator(".rec-card.best").innerText()).includes("Recommended"), "the best model for this PC is highlighted");
+ok((await p.locator(".rec-card.best").innerText()).includes("Snugbolt Mid") && (await p.locator(".rec-card.best").innerText()).includes("Recommended"), "the best model for this PC is highlighted");
 ok((await p.locator(".pc-chip").innerText()).includes("RAM"), "it shows the PC it detected");
 await p.click(".rec-card.best .btn-primary");
 await p.waitForSelector(".stage.now");

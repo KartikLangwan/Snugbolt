@@ -11,6 +11,7 @@ pub mod recommend;
 pub mod search;
 pub mod selftest;
 pub mod store;
+pub mod tiers;
 pub mod tools;
 pub mod workspace;
 

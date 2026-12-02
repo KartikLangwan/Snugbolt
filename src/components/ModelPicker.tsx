@@ -3,6 +3,7 @@ import { backend, inWeb, type Fit } from "../lib/backend";
 import { Icon } from "../lib/icons";
 import type { ProviderInfo } from "../lib/cloud";
 import type { EngineStatus, Hardware, LocalModel } from "../lib/types";
+import { tierOfFile } from "../lib/tiers";
 import { useT } from "../lib/useT";
 import type { Key } from "../i18n";
 import { Popover } from "./Popover";
@@ -42,6 +43,8 @@ export function fitUi(fit: Fit, hasGpu: boolean): { key: Key; cls: string } {
 
 /** "Qwen2.5-7B-Instruct-Q4_K_M.gguf" -> "Qwen2.5 7B Instruct · Q4_K_M": easier to read, the file name stays in the tooltip. */
 export function prettyModel(file: string): string {
+  const tier = tierOfFile(file);
+  if (tier) return tier.name;
   const base = file.replace(/\.gguf$/i, "").replace(/-\d{5}-of-\d{5}$/i, "");
   const q = /[-_.](i?q\d[\w]*|f16|bf16|f32)$/i.exec(base);
   const name = (q ? base.slice(0, q.index) : base).replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();

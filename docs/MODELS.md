@@ -1,3 +1,18 @@
+# Snugbolt tiers (2 Dec 2026): Lite, Mid, High
+
+The first screen shows three models under Snugbolt's own names, always the same three whatever the PC (each card says whether this PC can run it,
+and "Recommended" goes to the strongest tier that runs well here). The rest of the catalog is under "More options".
+
+| Tier | Based on | Kind | Why it was chosen (measured in this repo, see the tables below) |
+|---|---|---|---|
+| Snugbolt Lite | Ministral 3 3B (Mistral AI) | dense, under 5B | 6/6 tools, 3/3 real multi-step tasks, 3/3 own-app questions, 9.9 words/s on the CPU; faster than the other 3/3 small models. Granite 4.0 H-Tiny is faster (18.7) but was unreliable with tools; Qwen3.5 2B failed 0/3 "own app" questions |
+| Snugbolt Mid | Qwen3.5 9B (Alibaba Qwen) | dense, under 10B | 6/6 tools; reasoning and pictures; the multi-step result is in the section below |
+| Snugbolt High | gpt-oss 20B (OpenAI, open weights) | MoE, 3.6B of 21B active | 6/6 tools, 3/3 real tasks, 3/3 own-app questions, 10.9 words/s on the CPU; the best reasoning that fits a 16 GB PC |
+
+**What "tuned" means.** The weights are not changed (no fine-tune). For each tier the app adds one line to the start-up prompt
+(`crates/snugbolt-core/src/tiers.rs`, shown only to that model) and shows the tier name instead of the file name. The description in the app
+says which open model it is based on, so the credit and the licence terms stay visible. Other models get no extra line.
+
 # Model choices (researched 2026-11-29)
 
 The recommender in `crates/snugbolt-core/src/recommend.rs` is built from the live Hugging Face catalog, not from memory.
