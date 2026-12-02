@@ -404,7 +404,7 @@ export default function App() {
       act("quit", t("palette.quit"), "x", () => void backend.quitApp(), "Ctrl+Q"),
       act("theme", t("palette.theme"), "eye", () => setSetting("theme", document.documentElement.dataset.theme === "dark" ? "light" : "dark")),
       act("sidebar", t("palette.sidebar"), "sidebar", () => setSetting("sidebarOpen", !getSettings().sidebarOpen), "Ctrl+B"),
-      ...(["plan", "ask", "accept_edits", "full"] as const).map((pst) => act("posture-" + pst, t(`posture.${pst}` as const), "shield", () => setSetting("posture", pst), t("nav.code"))),
+      ...(["plan", "ask", "accept_edits", "full", "locked"] as const).map((pst) => act("posture-" + pst, t(`posture.${pst}` as const), "shield", () => setSetting("posture", pst), t("nav.code"))),
       ...models.map((m) => act("model-" + m.id, prettyModel(m.id), "cpu", () => void loadModel(m), t("palette.loadModel"))),
     ];
     for (const c of chats) items.push({ id: "chat-" + c.id, label: c.title, hint: c.mode === "code" ? t("nav.code") : t("nav.chat"), icon: c.mode === "code" ? "code" : "chat", group: "chats", run: () => { const m = c.mode === "code" ? "code" : "chat"; setMode(m); show(m, c.id); setScreen("main"); } });

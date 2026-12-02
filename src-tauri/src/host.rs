@@ -337,6 +337,8 @@ pub struct TauriHost {
     card_image: Option<String>,
     /// MCP servers may be used for this request (off for messages from browser access).
     pub mcp_on: bool,
+    /// Sandbox mode: commands run with home, temp and caches inside the project folder.
+    confined: bool,
 }
 
 impl TauriHost {
@@ -369,7 +371,7 @@ impl TauriHost {
     }
 
     pub fn new(app: AppHandle, chat_id: i64, channel: Channel<StreamEvent>, root: Option<PathBuf>, web: bool, engine: String, cmd_timeout: Duration) -> Self {
-        Self { app, chat_id, channel, root, web, engine, cmd_timeout, origin: "local".into(), seg: String::new(), think_seg: String::new(), card_msgs: HashMap::new(), browser_on: false, vision: false, helper_model: None, pending_image: None, card_image: None, mcp_on: true }
+        Self { app, chat_id, channel, root, web, engine, cmd_timeout, origin: "local".into(), seg: String::new(), think_seg: String::new(), card_msgs: HashMap::new(), browser_on: false, vision: false, helper_model: None, pending_image: None, card_image: None, mcp_on: true, confined: false }
     }
     fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) }
 
@@ -464,8 +466,10 @@ impl Host for TauriHost {
 
     fn run_command(&mut self, command: &str) -> Result<String, String> {
         let cwd = self.root.clone().ok_or("No workspace folder is open. Add a folder first.")?;
-        process::run_shell(command, &cwd, self.cmd_timeout)
+        let env = if self.confined { snugbolt_core::confine::sandbox_env(&cwd) } else { Vec::new() };
+        process::run_shell_env(command, &cwd, self.cmd_timeout, &env)
     }
+    fn set_confined(&mut self, on: bool) { self.confined = on; }
 
     fn run_code(&mut self, code: &str) -> Result<String, String> {
         // In a separate process (this app started in sandbox mode), so runaway code is killed instead of left running.

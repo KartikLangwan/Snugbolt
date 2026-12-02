@@ -241,6 +241,10 @@ impl Workspace {
             return out;
         }
         self.walk(&mut |p| {
+            // A link inside the folder that points outside of it is never read.
+            if self.resolve(&p.to_string_lossy()).is_err() {
+                return true;
+            }
             if fs::metadata(p).map(|m| m.len() > 1_000_000).unwrap_or(true) {
                 return true;
             }
@@ -517,6 +521,21 @@ mod tests {
             assert!(matches!(w.resolve("link/passwd"), Err(WsError::Outside(_))), "symlink escape");
         }
         assert!(w.resolve("new/dir/file.txt").is_ok(), "new files inside are fine");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn grep_does_not_read_a_file_link_that_points_outside_the_folder() {
+        let out = tempfile::tempdir().unwrap();
+        fs::write(out.path().join("secret.txt"), "CANARY outside secret\n").unwrap();
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("a.txt"), "CANARY inside\n").unwrap();
+        std::os::unix::fs::symlink(out.path().join("secret.txt"), d.path().join("link.txt")).unwrap();
+        let w = Workspace::new(vec![d.path().to_path_buf()]);
+        let hits = w.grep("CANARY");
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(hits[0].contains("a.txt") && !hits.iter().any(|h| h.contains("outside")));
+        assert!(w.read_file("link.txt").is_err(), "reading through the link is refused too");
     }
 
     #[test]

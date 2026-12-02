@@ -249,6 +249,8 @@ pub trait Host {
     /// Called after a file change was written, so the app can keep what is needed to undo it.
     fn on_applied(&mut self, _card: &ToolCard, _plan: &WritePlan) {}
     fn run_command(&mut self, command: &str) -> Result<String, String>;
+    /// Sandbox mode is on for this run: commands run with home, temp and caches moved inside the project folder.
+    fn set_confined(&mut self, _on: bool) {}
     /// Run JavaScript in the sandbox. Hosts without a sandbox may leave the default.
     fn run_code(&mut self, _code: &str) -> Result<String, String> {
         Err("the code interpreter is not available".into())
@@ -379,6 +381,7 @@ pub fn run_agent(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mode: M
 #[allow(clippy::too_many_arguments)]
 pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mode: Mode, posture: Posture, max_steps: usize, flags: ToolFlags, msgs: &mut Vec<ChatMsg>) -> Result<Outcome, String> {
     let mut out = Outcome::default();
+    host.set_confined(posture == Posture::Locked);
     let max_steps = max_steps.max(1);
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut invalid_streak = 0usize;
@@ -626,9 +629,22 @@ fn run_external(host: &mut dyn Host, posture: Posture, id: &str, et: &ExternalTo
     }
 }
 
+fn refuse(host: &mut dyn Host, mut card: ToolCard, reason: String) -> String {
+    card.status = CardStatus::Rejected;
+    card.output = Some(reason.clone());
+    host.emit(&StreamEvent::Tool { card });
+    format!("Denied: {reason}")
+}
+
 fn execute_call(host: &mut dyn Host, ws: &Workspace, posture: Posture, id: &str, call: &ValidCall) -> String {
     let mut card = card_for(id, call);
     card.summary = Some(summary_for(call));
+    // The user sees where a command runs (the approval card shows it with the full command).
+    if call.name == "run_command" { if let Some(r) = ws.roots().first() { card.args.insert("folder".into(), r.display().to_string()); } }
+    // Sandbox mode: a command that names anything outside the project folder is refused before it is even offered for approval.
+    if posture == Posture::Locked && call.kind == ToolKind::Exec {
+        if let Err(reason) = crate::confine::check_command(&call.args[0], ws) { return refuse(host, card, reason); }
+    }
 
     // Plan writes first so the user can see the diff before deciding.
     let mut plan: Option<WritePlan> = None;
@@ -834,6 +850,24 @@ mod tests {
         let mut llm = Script(VecDeque::from(vec![call("1", "browser_tab", json!({"action": "list"})), say("ok")]), 0);
         run_agent_with(&mut llm, &mut host, &ws, Mode::Code, Posture::AcceptEdits, 4, flags, &mut msgs()).unwrap();
         assert_eq!(host.asked, 0, "listing tabs sends nothing");
+    }
+
+    #[test]
+    fn sandbox_mode_refuses_a_command_outside_the_folder_without_asking_and_asks_for_the_rest() {
+        let (_d, ws) = setup();
+        let flags = ToolFlags::default();
+        let mut host = TestHost::new(true);
+        let mut llm = Script(VecDeque::from(vec![call("1", "run_command", json!({"command": "cat /etc/passwd"})), say("ok")]), 0);
+        run_agent_with(&mut llm, &mut host, &ws, Mode::Code, Posture::Locked, 4, flags, &mut msgs()).unwrap();
+        assert!(host.ran.is_empty() && host.asked == 0, "refused before it was even offered: ran={:?} asked={}", host.ran, host.asked);
+        let mut host = TestHost::new(true);
+        let mut llm = Script(VecDeque::from(vec![call("1", "run_command", json!({"command": "ls src"})), say("ok")]), 0);
+        run_agent_with(&mut llm, &mut host, &ws, Mode::Code, Posture::Locked, 4, flags, &mut msgs()).unwrap();
+        assert_eq!((host.ran.len(), host.asked), (1, 1), "an allowed command still asks");
+        let mut host = TestHost::new(true);
+        let mut llm = Script(VecDeque::from(vec![call("1", "read_file", json!({"path": "../../etc/passwd"})), say("ok")]), 0);
+        run_agent_with(&mut llm, &mut host, &ws, Mode::Code, Posture::Locked, 4, flags, &mut msgs()).unwrap();
+        assert!(host.ran.is_empty());
     }
 
     #[test]

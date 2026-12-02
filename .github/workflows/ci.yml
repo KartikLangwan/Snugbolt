@@ -40,3 +40,4 @@ jobs:
           node e2e/projects.mjs
           node e2e/menu.mjs
           node e2e/commands.mjs
+          node e2e/sandbox.mjs

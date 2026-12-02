@@ -44,6 +44,11 @@ fn drain(mut r: impl Read + Send + 'static) -> Drained {
 }
 
 pub fn run_shell(command: &str, cwd: &Path, timeout: Duration) -> Result<String, String> {
+    run_shell_env(command, cwd, timeout, &[])
+}
+
+/// Like `run_shell`, with extra environment variables (Sandbox mode moves home, temp and caches into the project folder).
+pub fn run_shell_env(command: &str, cwd: &Path, timeout: Duration, env: &[(String, String)]) -> Result<String, String> {
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt;
@@ -59,7 +64,7 @@ pub fn run_shell(command: &str, cwd: &Path, timeout: Duration) -> Result<String,
         c.args(["-c", command]).process_group(0);
         c
     };
-    let mut child = cmd.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("could not start: {e}"))?;
+    let mut child = cmd.current_dir(cwd).envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str()))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("could not start: {e}"))?;
 
     // Read both pipes on threads so a chatty command can't block on a full pipe.
     let t_out = drain(child.stdout.take().unwrap());

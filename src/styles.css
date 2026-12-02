@@ -857,3 +857,9 @@ body.resizing { cursor: col-resize; user-select: none; }
 .md .link-host { color: var(--muted); font-size: 0.86em; }
 .tc-shot.small { max-width: 240px; }
 .tc-shot.small img { max-height: 150px; }
+
+.tc-where { margin: 6px 12px 0; font-size: 12.5px; display: flex; gap: 6px; align-items: center; word-break: break-all; }
+.tc-more { margin: 6px 12px 0; }
+.tc-info { margin: 8px 12px 10px; display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; font-size: 12.5px; }
+.tc-info dt { color: var(--muted); } .tc-info dd { margin: 0; white-space: pre-wrap; word-break: break-all; }
+.cmd.wrap { white-space: pre-wrap; word-break: break-all; margin: 0; }

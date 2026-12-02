@@ -1,7 +1,7 @@
 // Shared UI types. The event protocol mirrors snugbolt-core / src-tauri (Rust).
 
 export type Mode = "chat" | "code";
-export type Posture = "plan" | "ask" | "accept_edits" | "full";
+export type Posture = "plan" | "ask" | "accept_edits" | "full" | "locked";
 
 export interface Hardware { cpu_name: string; cpu_threads: number; ram_mb: number; gpu_name: string | null; vram_mb: number }
 export interface EngineStatus { installed: boolean; version: string | null; running: boolean; model: string | null; loading: boolean; load_ms: number; ctx?: number; /** An install is running right now (survives the page reloading). */ installing?: boolean; /** An install was made earlier but llama-server is gone (antivirus, manual delete). */ broken?: boolean }

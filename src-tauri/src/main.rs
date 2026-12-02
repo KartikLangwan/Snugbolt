@@ -802,7 +802,7 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     let _guard = FlagGuard(&st.busy);
     st.cancel.store(false, Ordering::Relaxed);
     let m = if opts.mode == "code" { Mode::Code } else { Mode::Chat };
-    let posture = match opts.posture.as_str() { "plan" => Posture::Plan, "accept_edits" => Posture::AcceptEdits, "full" => Posture::Full, _ => Posture::Ask };
+    let posture = match opts.posture.as_str() { "plan" => Posture::Plan, "accept_edits" => Posture::AcceptEdits, "full" => Posture::Full, "locked" => Posture::Locked, _ => Posture::Ask };
     // Code mode works in the session's own project folder only.
     let code_roots: Vec<PathBuf> = if m == Mode::Code {
         match st.session_roots(opts.chat_id) { Ok(r) => r, Err(e) => { let _ = on_event.send(StreamEvent::Error { message: e }); return Ok(()); } }
@@ -912,7 +912,7 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
         }
         m.content = format!("{note}{text}").trim().to_string();
     }
-    if !opts.no_external && st.mcp_configs().iter().any(|c| c.enabled) { st.mcp_sync(); }
+    if !opts.no_external && posture != Posture::Locked && st.mcp_configs().iter().any(|c| c.enabled) { st.mcp_sync(); }
     // A picture in the new message is answered from the picture: no web search or browser for that message (small vision
     // models otherwise go looking for "the picture" online instead of looking at it).
     let pic = image_cost > 0;
@@ -928,6 +928,9 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     let mut sys = snugbolt_core::prompt::build_system_prompt_full(&opts.date, m, flags, &model_name);
     // A picture is in the message: the answer comes from looking at it (small models otherwise search the web for "what colour is this").
     if image_cost > 0 { sys.push_str("\nThe user sent a picture: answer from what you see in it; do not search the web for it."); }
+    if posture == Posture::Locked && m == Mode::Code {
+        sys.push_str(snugbolt_core::prompt::SANDBOX_PROMPT_LINE);
+    }
     if let Some(ci) = opts.custom_instructions.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
         sys.push_str(&format!("\nThe user's own instructions:\n{}", ci.chars().take(2500).collect::<String>()));
     }
@@ -959,7 +962,7 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     let mut host = host::TauriHost::new(app.clone(), opts.chat_id, on_event.clone(), ws.roots().first().cloned(), opts.web, opts.search_engine.clone(), std::time::Duration::from_secs(opts.cmd_timeout_secs.unwrap_or(120).clamp(5, 1800)));
     host.origin = origin;
     host.browser_on = opts.browser;
-    host.mcp_on = !opts.no_external;
+    host.mcp_on = !opts.no_external && posture != Posture::Locked;
     host.helper_model = opts.helper_model.as_ref().map(PathBuf::from).filter(|p| p.is_file() && (p.parent() == Some(st.models_dir().as_path()) || st.external_models().iter().any(|e| std::path::Path::new(e) == p.as_path())));
     host.vision = engine_sees;
     st.browser_show.store(opts.browser_window, Ordering::Relaxed);

@@ -16,6 +16,9 @@ pub enum Posture {
     AcceptEdits,
     /// Everything runs without asking, except blocked commands.
     Full,
+    /// The strictest: asks before every edit and command, and the model works only inside the project folder (commands that
+    /// name anything outside are refused before they are even offered, external tools are off, home / temp / caches move inside).
+    Locked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,12 +171,12 @@ pub fn decide(posture: Posture, kind: ToolKind, command: Option<&str>) -> Decisi
         ToolKind::Read | ToolKind::Net | ToolKind::Pure => Decision::Allow,
         ToolKind::Write => match posture {
             Posture::Plan => Decision::Deny("Plan mode is read-only. Switch the permission mode to make changes.".into()),
-            Posture::Ask => Decision::Ask,
+            Posture::Ask | Posture::Locked => Decision::Ask,
             Posture::AcceptEdits | Posture::Full => Decision::Allow,
         },
         ToolKind::Interact => match posture {
             Posture::Plan => Decision::Deny("Plan mode is read-only. Switch the permission mode to click or type in web pages.".into()),
-            Posture::Ask | Posture::AcceptEdits => Decision::Ask,
+            Posture::Ask | Posture::AcceptEdits | Posture::Locked => Decision::Ask,
             Posture::Full => Decision::Allow,
         },
         ToolKind::Exec => {
@@ -183,7 +186,7 @@ pub fn decide(posture: Posture, kind: ToolKind, command: Option<&str>) -> Decisi
             }
             match posture {
                 Posture::Plan => Decision::Deny("Plan mode is read-only. Switch the permission mode to run commands.".into()),
-                Posture::Ask => Decision::Ask,
+                Posture::Ask | Posture::Locked => Decision::Ask,
                 Posture::AcceptEdits => if class == CmdClass::Safe { Decision::Allow } else { Decision::Ask },
                 Posture::Full => Decision::Allow,
             }
@@ -197,6 +200,7 @@ pub fn decide_external(posture: Posture, trusted: bool) -> Decision {
     match posture {
         Posture::Plan => Decision::Deny("Plan mode is read-only. Switch the permission mode to use external tools.".into()),
         Posture::Full => Decision::Allow,
+        Posture::Locked => Decision::Deny("Sandbox mode: external tools (MCP servers) can reach anything on this PC, so they are off. Switch the permission mode to use them.".into()),
         Posture::Ask | Posture::AcceptEdits => if trusted { Decision::Allow } else { Decision::Ask },
     }
 }
@@ -239,6 +243,18 @@ mod tests {
         assert_eq!(decide(Posture::Ask, ToolKind::Interact, None), Decision::Ask);
         assert_eq!(decide(Posture::AcceptEdits, ToolKind::Interact, None), Decision::Ask);
         assert_eq!(decide(Posture::Full, ToolKind::Interact, None), Decision::Allow);
+    }
+
+    #[test]
+    fn sandbox_mode_asks_for_everything_and_turns_external_tools_off() {
+        for c in ["ls", "git status", "npm test"] {
+            assert_eq!(decide(Posture::Locked, ToolKind::Exec, Some(c)), Decision::Ask, "{c}: even a read-only command asks");
+        }
+        assert_eq!(decide(Posture::Locked, ToolKind::Write, None), Decision::Ask);
+        assert_eq!(decide(Posture::Locked, ToolKind::Interact, None), Decision::Ask);
+        assert_eq!(decide(Posture::Locked, ToolKind::Net, None), Decision::Allow, "the net stays open");
+        assert!(matches!(decide(Posture::Locked, ToolKind::Exec, Some("rm -rf /")), Decision::Deny(_)), "blocked commands stay blocked");
+        assert!(matches!(decide_external(Posture::Locked, true), Decision::Deny(_)), "even a trusted external tool is off");
     }
 
     #[test]

@@ -117,3 +117,13 @@ session meanwhile waits and goes out when the running answer is done.
 - Voice input is deliberately not built: the WebView's speech recognition sends audio to an online service, which breaks
   "stays home". A local speech model (whisper.cpp) would be the honest way, at the cost of another download.
 - The self-test judges only the model's first decision per question; scores must be measured on the owner's PC.
+
+## Sandbox permission mode (core/confine.rs, core/permissions.rs)
+The strictest of the five permission modes (Plan, Ask, Accept edits, Full access, **Sandbox**). The AI works only inside the project folder:
+- File tools (`read_file`, `edit_file`, `glob`, `grep`...) resolve every path through `Workspace::resolve` (symlinks and `..` cannot escape); `grep` also skips a file link that points outside.
+- A shell command is checked *before it is offered for approval* (`confine::check_command`): every word that names a place (also inside `--flag=value`, `-Ipath`, `@file`, `a:b`) must resolve inside the folder; variables, command substitution, backticks, `$'..'`, an unquoted `^`, brace expansion, other shells (cmd, powershell, bash, sh, wsl, ssh, sudo...), inline code (`python -c`, `node -e`) and `..` after a glob are refused. A refused command is shown to the model as "Denied" with the reason and never reaches the user.
+- Everything still asks (edits and every command, even `ls`); external tools (MCP) are off; web access stays open (a web search or page read in Code mode still asks, as in the other modes).
+- Allowed commands run in the project folder with HOME, USERPROFILE, APPDATA, TEMP/TMP, XDG_*, npm, pip, cargo and go caches and the git global config moved to `<folder>/.snugbolt-sandbox`, so installs and caches stay inside.
+- The approval card shows the full command, the folder it runs in, and under "More info" the paths the command names and the mode's rules.
+
+**Limits (stated plainly).** This is a strict guard, not an operating-system jail. A program the user approves (python, node, npm, make, a shell script in the folder) runs with the user's rights and can open any file by a path it builds itself or read from a file. The check cannot see inside such a program; it stops the AI from *asking* for outside paths, and the approval card shows what will run. A hostile repository that creates a link and reads through it in the same command is also not covered. For a hard guarantee, run the app in Windows Sandbox or a VM.

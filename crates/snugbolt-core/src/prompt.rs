@@ -10,6 +10,9 @@ pub const PROMPT_TOKEN_BUDGET: usize = 260;
 /// Code mode lists more tools and has its own workflow lines.
 pub const CODE_PROMPT_TOKEN_BUDGET: usize = 360;
 
+/// Added to the start-up prompt in Sandbox mode (Code mode).
+pub const SANDBOX_PROMPT_LINE: &str = "\nSandbox: you can only see and use the project folder. Use paths inside it (relative is best). Commands with paths outside it, $VARIABLES, `...`, another shell (bash, cmd, powershell) or code on the command line (python -c, node -e) are refused; write code to a file and run the file. Installs and caches stay in the folder.";
+
 pub fn build_system_prompt(date: &str, mode: Mode) -> String {
     build_system_prompt_full(date, mode, ToolFlags::default(), "")
 }

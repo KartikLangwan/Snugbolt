@@ -34,6 +34,16 @@ function Screenshot({ name, title, small }: { name: string; title: string; small
   );
 }
 
+/** The words of a command that look like file paths (shown under "More info" so nothing is hidden before approving). */
+export function pathsIn(cmd: string): string[] {
+  const out: string[] = [];
+  for (const w of cmd.split(/[\s;&|<>()]+/)) {
+    const x = w.replace(/^["']|["']$/g, "");
+    if (x && !x.startsWith("-") && (/[\\/]/.test(x) || /^[A-Za-z]:/.test(x) || x === ".." || x.startsWith("~")) && !out.includes(x)) out.push(x);
+  }
+  return out;
+}
+
 const ICON: Record<string, IconName> = {
   read_file: "file", list_dir: "folder", glob: "search", grep: "search", edit_file: "edit", write_file: "edit",
   run_command: "terminal", todo: "check", run_code: "code", web_search: "search", fetch_page: "globe", calculator: "bolt", browser_open: "browser", browser_read: "browser", browser_click: "browser", browser_type: "browser", browser_screenshot: "image",
@@ -44,6 +54,7 @@ export function ToolCardView({ card, onDecide, onUndo }: { card: ToolCard; onDec
   const t = useT();
   const pending = card.status === "pending_approval";
   const [open, setOpen] = useState(pending);
+  const [more, setMore] = useState(false);
   const hasDiff = !!card.diff?.length;
   const isCmd = card.name === "run_command";
   const isCode = card.name === "run_code";
@@ -77,6 +88,19 @@ export function ToolCardView({ card, onDecide, onUndo }: { card: ToolCard; onDec
           {isCode && <pre className="cmd code">{card.args.code}</pre>}
           {isTodo && <ul className="todo-list inline">{parseTodo(card.args.items ?? "").map((i, n) => <li key={n} className={i.state}><span className="todo-box">{i.state === "done" ? <Icon name="check" size={12} strokeWidth={3} /> : null}</span><span className="todo-text">{i.text}</span></li>)}</ul>}
           {isCmd && <pre className="cmd"><span className="prompt">$</span> {card.args.command}</pre>}
+          {isCmd && card.args.folder && <div className="tc-where muted" data-testid="tc-folder"><Icon name="folder" size={13} /> {t("tool.runsIn")} <span className="mono">{card.args.folder}</span></div>}
+          {pending && (isCmd || card.name === "edit_file" || card.name === "write_file") && (
+            <>
+              <button className="link-btn tc-more" onClick={() => setMore((m) => !m)} aria-expanded={more} data-testid="tc-more"><Icon name={more ? "chevronDown" : "chevronRight"} size={12} />{t("tool.moreInfo")}</button>
+              {more && (
+                <dl className="tc-info" data-testid="tc-info">
+                  {isCmd && <><dt>{t("tool.info.command")}</dt><dd><pre className="cmd wrap">{card.args.command}</pre></dd><dt>{t("tool.info.folder")}</dt><dd className="mono">{card.args.folder ?? "-"}</dd><dt>{t("tool.info.paths")}</dt><dd className="mono">{pathsIn(card.args.command ?? "").join("\n") || t("tool.info.none")}</dd></>}
+                  {!isCmd && <><dt>{t("tool.info.file")}</dt><dd className="mono">{card.args.path}</dd></>}
+                  <dt>{t("tool.info.rules")}</dt><dd>{t("tool.info.rules.text")}</dd>
+                </dl>
+              )}
+            </>
+          )}
           {hasDiff && <div className="diff" role="table">{card.diff!.map((l, i) => <div key={i} className={"dl " + l.kind}><span className="sign">{l.kind === "add" ? "+" : l.kind === "del" ? "−" : " "}</span><span className="tx">{l.text || " "}</span></div>)}</div>}
           {!hasDiff && !isTodo && card.output && <pre className="out">{card.output}</pre>}
         </div>

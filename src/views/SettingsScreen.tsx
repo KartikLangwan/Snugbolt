@@ -76,7 +76,7 @@ const SECTIONS: Section[] = [
   { id: "mcp", title: "settings.mcp", group: "sg.connections", special: "mcp" },
   { id: "web", title: "settings.web", group: "sg.connections", special: "web" },
   { id: "code", title: "settings.code", group: "sg.code", fields: [
-    { kind: "select", setting: "posture", sub: "set.sub.safety", label: "set.defaultPosture", options: [{ value: "plan", label: "posture.plan", tr: true }, { value: "ask", label: "posture.ask", tr: true }, { value: "accept_edits", label: "posture.accept_edits", tr: true }, { value: "full", label: "posture.full", tr: true }] },
+    { kind: "select", setting: "posture", sub: "set.sub.safety", label: "set.defaultPosture", options: [{ value: "plan", label: "posture.plan", tr: true }, { value: "ask", label: "posture.ask", tr: true }, { value: "accept_edits", label: "posture.accept_edits", tr: true }, { value: "full", label: "posture.full", tr: true }, { value: "locked", label: "posture.locked", tr: true }] },
     { kind: "number", setting: "cmdTimeout", sub: "set.sub.limits", label: "set.cmdTimeout", min: 5, max: 1800 },
     { kind: "number", setting: "maxSteps", sub: "set.sub.limits", label: "set.maxSteps", help: "set.maxSteps.help", min: 2, max: 100 },
     { kind: "toggle", setting: "projectInstructions", sub: "set.sub.project", label: "set.projectInstructions" },

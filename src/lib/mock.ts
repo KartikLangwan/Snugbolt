@@ -285,7 +285,7 @@ export const mock = {
         diff: [{ kind: "ctx", text: "pub fn parse(input: &str) -> Vec<Token> {" }, { kind: "del", text: "    input.split(' ').map(Token::from).collect()" }, { kind: "add", text: "    input.split_whitespace().map(Token::from).collect()" }, { kind: "ctx", text: "}" }],
       }, true);
       if (ok) {
-        const ran = await tool({ id: "c4", name: "run_command", args: { command: "cargo test parser" }, status: "running", summary: "Run cargo test parser", output: "running 3 tests\ntest parser::empty_input ... ok\ntest parser::spaces ... ok\ntest parser::tabs ... ok\n\ntest result: ok. 3 passed" }, true);
+        const ran = await tool({ id: "c4", name: "run_command", args: { command: "cargo test parser", folder: "/home/me/snugbolt-demo" }, status: "running", summary: "Run cargo test parser", output: "running 3 tests\ntest parser::empty_input ... ok\ntest parser::spaces ... ok\ntest parser::tabs ... ok\n\ntest result: ok. 3 passed" }, true);
         await tool({ id: "td2", name: "todo", args: { items: "[x] Read the parser\n[x] Fix empty tokens\n[x] Run the tests" }, status: "running", summary: "Update the task list", output: "Task list saved: 3 tasks, 3 done." }, false);
         text = ran ? "Done. `parse` now splits on any whitespace, so empty input and repeated spaces no longer create empty tokens. All 3 parser tests pass." : "I changed the splitting logic but did not run the tests, as you asked.";
       } else text = "Understood, I left the file unchanged. Tell me how you would like the parser to behave instead.";

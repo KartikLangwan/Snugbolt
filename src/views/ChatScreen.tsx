@@ -96,7 +96,7 @@ export function ChatScreen(p: Props) {
   const [focusTick, setFocusTick] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
-  const posture = (["plan", "ask", "accept_edits", "full"].includes(s.posture) ? s.posture : "ask") as Posture;
+  const posture = (["plan", "ask", "accept_edits", "full", "locked"].includes(s.posture) ? s.posture : "ask") as Posture;
   const isCode = p.mode === "code";
 
   // First mount: load the open chat's history.
@@ -396,7 +396,7 @@ export function ChatScreen(p: Props) {
   }, [items, t]);
 
   const slash = useCallback((id: string) => {
-    if (id === "plan" || id === "ask" || id === "accept_edits" || id === "full") setSetting("posture", id);
+    if (id === "plan" || id === "ask" || id === "accept_edits" || id === "full" || id === "locked") setSetting("posture", id);
     else if (id === "clear") p.onNewChat();
     else if (id === "terminal") { openPanel(); setPanelTab("terminal"); }
     else if (id === "agents") { if (helperM) { setSetting("helperOn", !s.helperOn); toast.info(t(s.helperOn ? "agents.off" : "agents.on")); } else toast.info(t("agents.choose")); }

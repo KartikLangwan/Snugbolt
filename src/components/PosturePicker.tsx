@@ -3,8 +3,8 @@ import type { Posture } from "../lib/types";
 import { useT } from "../lib/useT";
 import { Popover } from "./Popover";
 
-const ORDER: Posture[] = ["plan", "ask", "accept_edits", "full"];
-const TONE: Record<Posture, string> = { plan: "ok", ask: "blue", accept_edits: "warn", full: "bad" };
+const ORDER: Posture[] = ["plan", "ask", "accept_edits", "full", "locked"];
+const TONE: Record<Posture, string> = { plan: "ok", ask: "blue", accept_edits: "warn", full: "bad", locked: "ok" };
 
 export function PosturePicker({ value, onChange }: { value: Posture; onChange: (p: Posture) => void }) {
   const t = useT();
