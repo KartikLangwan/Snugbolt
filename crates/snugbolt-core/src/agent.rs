@@ -249,7 +249,7 @@ pub trait Host {
     /// Called after a file change was written, so the app can keep what is needed to undo it.
     fn on_applied(&mut self, _card: &ToolCard, _plan: &WritePlan) {}
     fn run_command(&mut self, command: &str) -> Result<String, String>;
-    /// Sandbox mode is on for this run: commands run with home, temp and caches moved inside the project folder.
+    /// Fully restricted mode is on for this run: commands run with home, temp and caches moved inside the project folder.
     fn set_confined(&mut self, _on: bool) {}
     /// Run JavaScript in the sandbox. Hosts without a sandbox may leave the default.
     fn run_code(&mut self, _code: &str) -> Result<String, String> {
@@ -641,7 +641,7 @@ fn execute_call(host: &mut dyn Host, ws: &Workspace, posture: Posture, id: &str,
     card.summary = Some(summary_for(call));
     // The user sees where a command runs (the approval card shows it with the full command).
     if call.name == "run_command" { if let Some(r) = ws.roots().first() { card.args.insert("folder".into(), r.display().to_string()); } }
-    // Sandbox mode: a command that names anything outside the project folder is refused before it is even offered for approval.
+    // Fully restricted mode: a command that names anything outside the project folder is refused before it is even offered for approval.
     if posture == Posture::Locked && call.kind == ToolKind::Exec {
         if let Err(reason) = crate::confine::check_command(&call.args[0], ws) { return refuse(host, card, reason); }
     }

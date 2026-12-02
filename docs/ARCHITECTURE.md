@@ -118,8 +118,8 @@ session meanwhile waits and goes out when the running answer is done.
   "stays home". A local speech model (whisper.cpp) would be the honest way, at the cost of another download.
 - The self-test judges only the model's first decision per question; scores must be measured on the owner's PC.
 
-## Sandbox permission mode (core/confine.rs, core/permissions.rs)
-The strictest of the five permission modes (Plan, Ask, Accept edits, Full access, **Sandbox**). The AI works only inside the project folder:
+## Fully restricted permission mode (core/confine.rs, core/permissions.rs)
+The strictest of the five permission modes (Plan, Ask, Accept edits, Full access, **Fully restricted**). The AI works only inside the project folder:
 - File tools (`read_file`, `edit_file`, `glob`, `grep`...) resolve every path through `Workspace::resolve` (symlinks and `..` cannot escape); `grep` also skips a file link that points outside.
 - A shell command is checked *before it is offered for approval* (`confine::check_command`): every word that names a place (also inside `--flag=value`, `-Ipath`, `@file`, `a:b`) must resolve inside the folder; variables, command substitution, backticks, `$'..'`, an unquoted `^`, brace expansion, other shells (cmd, powershell, bash, sh, wsl, ssh, sudo...), inline code (`python -c`, `node -e`) and `..` after a glob are refused. A refused command is shown to the model as "Denied" with the reason and never reaches the user.
 - Everything still asks (edits and every command, even `ls`); external tools (MCP) are off; web access stays open (a web search or page read in Code mode still asks, as in the other modes).

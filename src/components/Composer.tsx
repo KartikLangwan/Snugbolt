@@ -62,7 +62,7 @@ const SLASH: { name: string; id: string; desc: Key; code?: boolean; chat?: boole
   { code: true, name: "ask", id: "ask", desc: "slash.ask" },
   { code: true, name: "accept", id: "accept_edits", desc: "slash.accept" },
   { code: true, name: "full", id: "full", desc: "slash.full" },
-  { code: true, name: "sandbox", id: "locked", desc: "slash.locked" },
+  { code: true, name: "restricted", id: "locked", desc: "slash.locked" },
   { code: true, name: "terminal", id: "terminal", desc: "slash.terminal" },
   { code: true, name: "files", id: "files", desc: "slash.files" },
   { code: true, name: "changes", id: "changes", desc: "slash.changes" },

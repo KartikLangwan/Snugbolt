@@ -16,7 +16,16 @@ pub const SANDBOX_DIR: &str = ".snugbolt-sandbox";
 const REFUSED_PROGRAMS: &[&str] = &[
     "cmd", "powershell", "pwsh", "sh", "bash", "zsh", "fish", "wsl", "eval", "iex", "invoke-expression", "start", "start-process", "runas",
     "sudo", "doas", "su", "ssh", "scp", "sftp", "mount", "net", "reg", "regedit", "schtasks", "sc", "setx", "mshta", "wscript", "cscript", "rundll32",
+    // System-wide installs and services: the AI never changes the PC outside the folder.
+    "winget", "choco", "scoop", "apt", "apt-get", "dpkg", "yum", "dnf", "zypper", "pacman", "brew", "snap", "flatpak", "msiexec", "systemctl", "service", "launchctl", "crontab", "at",
+    "docker", "podman", "kubectl", "unset", "export", "chmod", "chown", "chgrp", "icacls", "takeown", "mklink",
 ];
+/// Variables that decide where a program keeps its home, caches and global installs. A command may not set them (the app does).
+const PROTECTED_VARS: &[&str] = &[
+    "home", "userprofile", "appdata", "localappdata", "homedrive", "homepath", "temp", "tmp", "tmpdir", "path", "pythonuserbase", "pythonhome", "pythonpath", "node_path", "ld_library_path",
+    "gopath", "goroot", "gocache", "cargo_home", "rustup_home", "gem_home", "gem_path", "git_config_global", "git_config_system", "git_dir", "git_work_tree", "java_home", "classpath", "comspec",
+];
+const PROTECTED_PREFIXES: &[&str] = &["xdg_", "npm_config_", "pip_", "pipx_", "yarn_", "pnpm_", "bun_", "deno_", "dotnet_", "nuget_", "gradle_", "maven_", "composer_", "git_config_", "_java_"];
 /// Interpreters: `-c` / `-e` code on the command line cannot be checked, so it must be a file in the folder instead.
 const INTERPRETERS: &[&str] = &["python", "python3", "py", "node", "deno", "bun", "perl", "ruby", "php"];
 const INLINE_FLAGS: &[&str] = &["-c", "-e", "-p", "-r", "--eval", "--print", "-x", "--command"];
@@ -42,12 +51,12 @@ fn tokens(cmd: &str) -> Result<Vec<(String, bool)>, String> {
             }
             None => match ch {
                 '"' | '\'' => { quote = Some(ch); has = true; }
-                '^' => return Err("Sandbox mode: the escape character ^ is not allowed, because it can hide a path from the check.".into()),
-                '$' if chars.get(i + 1) == Some(&'\'') => return Err("Sandbox mode: $'...' text is not allowed, because it can hide a path from the check.".into()),
+                '^' => return Err("Fully restricted mode: the escape character ^ is not allowed, because it can hide a path from the check.".into()),
+                '$' if chars.get(i + 1) == Some(&'\'') => return Err("Fully restricted mode: $'...' text is not allowed, because it can hide a path from the check.".into()),
                 '{' => {
                     let rest: String = chars[i..].iter().take_while(|c| **c != '}').collect();
                     if chars[i..].contains(&'}') && (rest.contains(',') || rest.contains("..")) {
-                        return Err("Sandbox mode: brace expansion ({a,b}) is not allowed, because it can hide a path from the check. Write each path out.".into());
+                        return Err("Fully restricted mode: brace expansion ({a,b}) is not allowed, because it can hide a path from the check. Write each path out.".into());
                     }
                     cur.push(ch);
                 }
@@ -103,28 +112,44 @@ fn is_url_start(w: &str) -> bool {
 }
 fn is_url(w: &str) -> bool { is_url_start(w) }
 
-/// Ok when the command may run in the Sandbox mode; otherwise a plain reason that is shown to the user and the model.
+/// Ok when the command may run in the Fully restricted mode; otherwise a plain reason that is shown to the user and the model.
 pub fn check_command(cmd: &str, ws: &Workspace) -> Result<(), String> {
-    if ws.roots().is_empty() { return Err("Sandbox mode needs a project folder: add one first.".into()); }
+    check_command_core(cmd, ws)?;
+    let words = tokens(cmd)?;
+    preflight(&words, ws)
+}
+
+fn check_command_core(cmd: &str, ws: &Workspace) -> Result<(), String> {
+    if ws.roots().is_empty() { return Err("Fully restricted mode needs a project folder: add one first.".into()); }
     let bytes: Vec<char> = cmd.chars().collect();
     for (i, &c) in bytes.iter().enumerate() {
         let next = bytes.get(i + 1).copied().unwrap_or(' ');
         if c == '`' || (c == '$' && (next.is_alphanumeric() || matches!(next, '{' | '(' | '_' | '?' | '@' | '*'))) {
-            return Err("Sandbox mode: variables and command substitution ($VAR, $(...), backticks) are not allowed, because they can hide where a command goes. Write the path out.".into());
+            return Err("Fully restricted mode: variables and command substitution ($VAR, $(...), backticks) are not allowed, because they can hide where a command goes. Write the path out.".into());
         }
         if c == '%' && bytes[i + 1..].iter().take(40).any(|x| *x == '%') && next.is_alphanumeric() {
-            return Err("Sandbox mode: %VARIABLES% are not allowed. Write the path out.".into());
+            return Err("Fully restricted mode: %VARIABLES% are not allowed. Write the path out.".into());
         }
     }
     let words = tokens(cmd)?;
     for (w, first) in &words {
         let lower = w.to_lowercase();
         let base = lower.rsplit(['/', '\\']).next().unwrap_or(&lower).trim_end_matches(".exe").trim_end_matches(".cmd").trim_end_matches(".bat").to_string();
+        // NAME=value with a protected NAME (HOME=..., npm_config_prefix=...), and `env -u / -i`.
+        if let Some((name, _)) = w.split_once('=') {
+            let n = name.to_lowercase();
+            if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && (PROTECTED_VARS.contains(&n.as_str()) || PROTECTED_PREFIXES.iter().any(|p| n.starts_with(p))) {
+                return Err(format!("Fully restricted mode: `{name}` decides where programs keep their home, caches and installs. Snugbolt sets it to the project folder; a command may not change it."));
+            }
+        }
+        if *first && base == "env" && words.iter().any(|(x, _)| matches!(x.as_str(), "-u" | "-i" | "--unset" | "--ignore-environment" | "-0" | "-S")) {
+            return Err("Fully restricted mode: `env -u` / `env -i` would remove the folder settings. Not allowed.".into());
+        }
         if *first && REFUSED_PROGRAMS.contains(&base.as_str()) {
-            return Err(format!("Sandbox mode: `{base}` starts another shell or reaches outside the folder, so it is not allowed. Run the program directly."));
+            return Err(format!("Fully restricted mode: `{base}` starts another shell or reaches outside the folder, so it is not allowed. Run the program directly."));
         }
         if matches!(lower.as_str(), "-encodedcommand" | "-enc" | "-ec" | "-e" if base != "node") && words.iter().any(|(x, f)| *f && x.to_lowercase().contains("powershell")) {
-            return Err("Sandbox mode: encoded commands cannot be checked.".into());
+            return Err("Fully restricted mode: encoded commands cannot be checked.".into());
         }
     }
     // Inline code for an interpreter (python -c "...", node -e "...").
@@ -139,7 +164,7 @@ pub fn check_command(cmd: &str, ws: &Workspace) -> Result<(), String> {
         if let Some(p) = &seg_first {
             let bare = p.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
             if (INTERPRETERS.contains(&p.as_str()) || INTERPRETERS.contains(&bare)) && INLINE_FLAGS.contains(&w.as_str()) {
-                return Err(format!("Sandbox mode: code written on the command line (`{p} {w} ...`) cannot be checked. Put it in a file inside the folder and run the file."));
+                return Err(format!("Fully restricted mode: code written on the command line (`{p} {w} ...`) cannot be checked. Put it in a file inside the folder and run the file."));
             }
         }
     }
@@ -149,9 +174,9 @@ pub fn check_command(cmd: &str, ws: &Workspace) -> Result<(), String> {
             let part = part.as_str();
             if part.starts_with("--") && !part.contains('/') && !part.contains('\\') { continue; }
             if matches!(part.to_lowercase().as_str(), "/dev/null" | "nul" | "/dev/stdin" | "/dev/stdout" | "/dev/stderr") || is_url(part) { continue; }
-            if part.starts_with('~') { return Err(format!("Sandbox mode: `{part}` points to the home folder, which is outside the project folder.")); }
+            if part.starts_with('~') { return Err(format!("Fully restricted mode: `{part}` points to the home folder, which is outside the project folder.")); }
             if !path_like(part) { continue; }
-            let outside = || format!("Sandbox mode: `{part}` is outside the project folder. The model cannot see or use anything outside it.");
+            let outside = || format!("Fully restricted mode: `{part}` is outside the project folder. The model cannot see or use anything outside it.");
             // A Windows drive or share path is never inside a project folder on another system.
             if !cfg!(windows) && (is_drive(part) || part.starts_with("\\\\")) { return Err(outside()); }
             // Glob characters: check the folder part before them, and refuse `..` after them (`./*/../..` climbs out).
@@ -164,14 +189,100 @@ pub fn check_command(cmd: &str, ws: &Workspace) -> Result<(), String> {
             match ws.resolve(upto) {
                 Ok(_) => {}
                 Err(WsError::NotFound(_)) | Err(WsError::Outside(_)) => return Err(outside()),
-                Err(e) => return Err(format!("Sandbox mode: could not check `{part}`: {e}")),
+                Err(e) => return Err(format!("Fully restricted mode: could not check `{part}`: {e}")),
             }
         }
     }
     Ok(())
 }
 
-/// Environment for a sandboxed command: home, temp and cache folders inside `<root>/.snugbolt-sandbox`.
+const SCRIPT_EXT: &[&str] = &["py", "js", "mjs", "cjs", "ts", "sh", "bat", "cmd", "ps1", "rb", "pl", "php"];
+const NPM_FAMILY: &[&str] = &["npm", "npx", "yarn", "pnpm", "bun", "bunx"];
+const SCRIPT_MAX_BYTES: usize = 300 * 1024;
+
+/// Programs and package scripts cannot be read like a command line, so before one runs, the file it starts is read: a script
+/// (python, node, sh...) is scanned for outside paths and calls that reach out, and the `scripts` of package.json are checked
+/// like commands. This catches what a model would write by accident or by trying; it is not a proof against a script built to hide.
+fn preflight(words: &[(String, bool)], ws: &Workspace) -> Result<(), String> {
+    let mut i = 0;
+    while i < words.len() {
+        if words[i].1 {
+            let prog = words[i].0.to_lowercase();
+            let base = prog.rsplit(['/', '\\']).next().unwrap_or(&prog).trim_end_matches(".exe").trim_end_matches(".cmd").to_string();
+            let bare = base.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').to_string();
+            let mut j = i + 1;
+            let mut args: Vec<&str> = Vec::new();
+            while j < words.len() && !words[j].1 { args.push(words[j].0.as_str()); j += 1; }
+            if INTERPRETERS.contains(&base.as_str()) || INTERPRETERS.contains(&bare.as_str()) || matches!(base.as_str(), "tsx" | "ts-node") {
+                if let Some(f) = args.iter().find(|a| !a.starts_with('-')) { scan_script_arg(f, ws)?; }
+            } else if NPM_FAMILY.contains(&base.as_str()) {
+                scan_package_json(ws)?;
+                if let Some(f) = args.iter().find(|a| !a.starts_with('-')) { if SCRIPT_EXT.iter().any(|e| f.to_lowercase().ends_with(&format!(".{e}"))) { scan_script_arg(f, ws)?; } }
+            } else if SCRIPT_EXT.iter().any(|e| prog.ends_with(&format!(".{e}"))) {
+                scan_script_arg(&words[i].0, ws)?;
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+fn scan_script_arg(arg: &str, ws: &Workspace) -> Result<(), String> {
+    if !SCRIPT_EXT.iter().any(|e| arg.to_lowercase().ends_with(&format!(".{e}"))) { return Ok(()); }
+    let Ok(path) = ws.resolve(arg) else { return Ok(()) }; // outside / missing files are the path check's business
+    let Ok(bytes) = std::fs::read(&path) else { return Ok(()) };
+    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(SCRIPT_MAX_BYTES)]).into_owned();
+    if let Some(why) = script_reaches_out(&text) {
+        return Err(format!("Fully restricted mode: `{arg}` {why}. A script may only use paths inside the project folder. Change the script (use relative paths, no home or temp folders, no other programs) and run it again."));
+    }
+    Ok(())
+}
+
+fn scan_package_json(ws: &Workspace) -> Result<(), String> {
+    let Some(root) = ws.roots().first() else { return Ok(()) };
+    let Ok(text) = std::fs::read_to_string(root.join("package.json")) else { return Ok(()) };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return Ok(()) };
+    if let Some(m) = v.get("scripts").and_then(|s| s.as_object()) {
+        for (name, cmd) in m {
+            if let Some(c) = cmd.as_str() {
+                check_command_core(c, ws).map_err(|e| format!("{e} (in the package.json script \"{name}\": {c})"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Why this script text could reach outside the folder (None = nothing found).
+pub fn script_reaches_out(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    const CALLS: &[(&str, &str)] = &[
+        ("expanduser", "asks for the home folder"), ("homedir", "asks for the home folder"), ("os.homedir", "asks for the home folder"), ("pathlib.path.home", "asks for the home folder"), ("path.home()", "asks for the home folder"),
+        ("gettempdir", "uses the system temp folder"), ("tmpdir(", "uses the system temp folder"), ("mkdtemp", "uses the system temp folder"), ("userprofile", "reads the user profile folder"),
+        ("%appdata%", "uses the app data folder"), ("$home", "uses the home folder"), ("os.system", "starts other programs"), ("os.popen", "starts other programs"), ("subprocess", "starts other programs"),
+        ("child_process", "starts other programs"), ("pty.spawn", "starts other programs"), ("ctypes", "calls system libraries directly"), ("runtime.getruntime", "starts other programs"),
+        ("process.env.home", "reads the home folder"), ("environ['home']", "reads the home folder"), ("environ[\"home\"]", "reads the home folder"), ("getenv(\"home\")", "reads the home folder"), ("getenv('home')", "reads the home folder"),
+        ("shutil.rmtree('/", "deletes outside the folder"), ("shutil.rmtree(\"/", "deletes outside the folder"), ("os.chroot", "changes the root folder"), ("os.chdir('/", "leaves the folder"), ("os.chdir(\"/", "leaves the folder"), ("process.chdir('/", "leaves the folder"), ("process.chdir(\"/", "leaves the folder"),
+    ];
+    for (needle, why) in CALLS { if lower.contains(needle) { return Some(why); } }
+    // Absolute paths written in the script (the first line may be a `#!/usr/bin/env ...` line).
+    let body: String = text.lines().skip(usize::from(text.starts_with("#!"))).collect::<Vec<_>>().join("\n");
+    let b: Vec<char> = body.chars().collect();
+    const DIRS: &[&str] = &["etc/", "home/", "usr/", "var/", "root/", "opt/", "mnt/", "proc/", "sys/", "boot/", "lib/", "bin/", "sbin/", "users/", "windows/", "programdata/", "program files"];
+    for (i, &c) in b.iter().enumerate() {
+        let prev = if i == 0 { ' ' } else { b[i - 1] };
+        if matches!(prev, '"' | '\'' | '`' | ' ' | '=' | '(' | '[' | ',' | ':' | '\n' | '\t') {
+            let rest: String = b[i..].iter().take(24).collect::<String>().to_lowercase();
+            if c == '/' && (rest.starts_with("/tmp") || DIRS.iter().any(|d| rest[1..].starts_with(d))) && !rest.starts_with("/dev/null") { return Some("names a folder outside the project (an absolute path)"); }
+            if c == '~' && (rest.starts_with("~/") || rest.starts_with("~\\") || rest.len() == 1 || matches!(rest.chars().nth(1), Some('"' | '\'' | '`'))) { return Some("uses the home folder (~)"); }
+            if c.is_ascii_alphabetic() && (rest[1..].starts_with(":\\") || rest[1..].starts_with(":/")) && !rest.starts_with("http") { return Some("names a drive outside the project (an absolute path)"); }
+        }
+    }
+    None
+}
+
+/// Environment for a sandboxed command: home, temp, caches and "global" install folders of the common tools moved inside
+/// `<root>/.snugbolt-sandbox`, so a program that is installed on the PC still keeps everything it writes inside the folder.
+/// pip refuses to install outside a virtual environment (the AI makes one in the folder).
 pub fn sandbox_env(root: &std::path::Path) -> Vec<(String, String)> {
     let base = root.join(SANDBOX_DIR);
     let d = |n: &str| { let p = base.join(n); let _ = std::fs::create_dir_all(&p); p.to_string_lossy().into_owned() };
@@ -180,14 +291,28 @@ pub fn sandbox_env(root: &std::path::Path) -> Vec<(String, String)> {
     let cache = d("cache");
     let config = d("config");
     let data = d("data");
-    vec![
+    let mut v: Vec<(String, String)> = vec![
         ("HOME".into(), home.clone()), ("USERPROFILE".into(), home.clone()), ("APPDATA".into(), d("appdata")), ("LOCALAPPDATA".into(), d("localappdata")),
         ("TEMP".into(), tmp.clone()), ("TMP".into(), tmp.clone()), ("TMPDIR".into(), tmp),
-        ("XDG_CACHE_HOME".into(), cache.clone()), ("XDG_CONFIG_HOME".into(), config), ("XDG_DATA_HOME".into(), data),
-        ("npm_config_cache".into(), format!("{cache}/npm")), ("npm_config_prefix".into(), d("npm-global")), ("PIP_CACHE_DIR".into(), format!("{cache}/pip")),
-        ("CARGO_HOME".into(), d("cargo")), ("GOCACHE".into(), format!("{cache}/go")), ("GOPATH".into(), d("gopath")),
-        ("GIT_CONFIG_GLOBAL".into(), format!("{home}/.gitconfig")), ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-    ]
+        ("XDG_CACHE_HOME".into(), cache.clone()), ("XDG_CONFIG_HOME".into(), config), ("XDG_DATA_HOME".into(), data.clone()), ("XDG_STATE_HOME".into(), d("state")),
+        // JavaScript
+        ("npm_config_cache".into(), format!("{cache}/npm")), ("npm_config_prefix".into(), d("npm-global")), ("npm_config_userconfig".into(), format!("{home}/.npmrc")), ("npm_config_globalconfig".into(), format!("{home}/.npmglobalrc")),
+        ("npm_config_update_notifier".into(), "false".into()), ("YARN_CACHE_FOLDER".into(), format!("{cache}/yarn")), ("YARN_GLOBAL_FOLDER".into(), d("yarn-global")), ("PNPM_HOME".into(), d("pnpm")),
+        ("COREPACK_HOME".into(), d("corepack")), ("DENO_DIR".into(), format!("{cache}/deno")), ("BUN_INSTALL".into(), d("bun")),
+        // Python: pip only inside a virtual environment; user installs and pipx also stay inside.
+        ("PIP_CACHE_DIR".into(), format!("{cache}/pip")), ("PIP_REQUIRE_VIRTUALENV".into(), "1".into()), ("PIP_USER".into(), "0".into()), ("PYTHONUSERBASE".into(), d("pyuser")),
+        ("PIPX_HOME".into(), d("pipx")), ("PIPX_BIN_DIR".into(), d("pipx-bin")), ("PIP_DISABLE_PIP_VERSION_CHECK".into(), "1".into()),
+        // Others
+        ("CARGO_HOME".into(), d("cargo")), ("GOCACHE".into(), format!("{cache}/go")), ("GOPATH".into(), d("gopath")), ("GOMODCACHE".into(), format!("{cache}/gomod")),
+        ("GEM_HOME".into(), d("gems")), ("BUNDLE_USER_HOME".into(), d("bundle")), ("COMPOSER_HOME".into(), d("composer")), ("GRADLE_USER_HOME".into(), d("gradle")),
+        ("DOTNET_CLI_HOME".into(), d("dotnet")), ("NUGET_PACKAGES".into(), d("nuget")), ("DOTNET_CLI_TELEMETRY_OPTOUT".into(), "1".into()),
+        ("_JAVA_OPTIONS".into(), format!("-Duser.home={home}")), ("MAVEN_OPTS".into(), format!("-Dmaven.repo.local={}", d("m2"))),
+        ("GIT_CONFIG_GLOBAL".into(), format!("{home}/.gitconfig")), ("GIT_CONFIG_NOSYSTEM".into(), "1".into()), ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+    ];
+    // rustup keeps its toolchains in the real home; they are only read. Without this, `cargo` would find no toolchain after HOME moves.
+    let real_rustup = std::env::var("RUSTUP_HOME").ok().map(std::path::PathBuf::from).or_else(|| std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok().map(|h| std::path::PathBuf::from(h).join(".rustup")));
+    if let Some(r) = real_rustup.filter(|r| r.is_dir()) { v.push(("RUSTUP_HOME".into(), r.to_string_lossy().into_owned())); }
+    v
 }
 
 #[cfg(test)]
@@ -250,6 +375,44 @@ mod tests {
     }
 
     #[test]
+    fn global_installs_system_tools_and_changing_the_folder_settings_are_refused() {
+        let (_d, w) = ws();
+        for c in ["winget install nodejs", "apt-get install -y curl", "brew install jq", "choco install git", "sudo npm i -g x", "docker run -v .:/x img", "systemctl enable x", "crontab -e", "chmod -R 777 .",
+                  "HOME=/tmp npm install", "npm_config_prefix=x npm i", "export HOME=.", "unset HOME", "env -u HOME npm install", "env -i npm install", "PATH=.:x node a.js", "setx PATH x", "reg add HKCU\\x"] {
+            assert!(check_command(c, &w).is_err(), "{c} must be refused");
+        }
+        for c in ["npm install -g left-pad", "pip install requests", "python3 -m venv .venv", ".venv/bin/pip install requests", "npm install --save-dev vitest", "git config user.name Me"] {
+            assert!(check_command(c, &w).is_ok(), "{c}: {:?}", check_command(c, &w));
+        }
+    }
+
+    #[test]
+    fn a_script_that_reaches_outside_is_not_run_and_a_clean_one_is() {
+        let (d, w) = ws();
+        let w_ = |name: &str, body: &str| std::fs::write(d.path().join(name), body).unwrap();
+        w_("bad1.py", "import os\nopen('/etc/passwd').read()\n");
+        w_("bad2.py", "from pathlib import Path\nPath.home().joinpath('x')\n");
+        w_("bad3.js", "const os = require('os');\nconsole.log(os.homedir());\n");
+        w_("bad4.js", "require('child_process').execSync('ls /');\n");
+        w_("bad5.py", "import tempfile\nprint(tempfile.gettempdir())\n");
+        w_("bad6.py", "f = open(\"C:\\\\Windows\\\\win.ini\")\n");
+        w_("bad7.sh", "#!/bin/sh\ncat ~/.ssh/id_rsa\n");
+        w_("good.py", "#!/usr/bin/env python3\nimport json, re\nprint(json.dumps({'ok': True, 'url': 'https://example.com/a/b', 'route': '/api/items'}))\nopen('out.txt','w').write('hi')\n");
+        w_("good.js", "const x = require('./src/a.js');\nconst fs = require('fs');\nfs.writeFileSync('out.txt', 'hi');\nconsole.log(1 / 2);\n");
+        for f in ["python3 bad1.py", "python bad2.py", "node bad3.js", "node bad4.js", "python3 bad5.py", "python3 bad6.py", "./bad7.sh"] {
+            assert!(check_command(f, &w).is_err(), "{f} must be refused");
+        }
+        for f in ["python3 good.py", "node good.js", "python3 good.py --verbose", "python3 -m http.server"] {
+            assert!(check_command(f, &w).is_ok(), "{f}: {:?}", check_command(f, &w));
+        }
+        // package.json scripts are checked like commands.
+        w_("package.json", r#"{"scripts": {"build": "node good.js", "clean": "rm -rf /tmp/cache"}}"#);
+        assert!(check_command("npm run build", &w).is_err(), "one bad script in package.json blocks npm commands");
+        w_("package.json", r#"{"scripts": {"build": "node good.js", "test": "vitest run"}}"#);
+        assert!(check_command("npm run build", &w).is_ok(), "{:?}", check_command("npm run build", &w));
+    }
+
+    #[test]
     fn a_symlink_that_points_outside_is_refused() {
         #[cfg(unix)]
         {
@@ -265,7 +428,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let env = sandbox_env(d.path());
         for (k, v) in &env {
-            if k != "GIT_CONFIG_NOSYSTEM" { assert!(v.starts_with(&d.path().display().to_string()), "{k}={v}"); }
+            let root = d.path().display().to_string();
+            let is_path = v.starts_with('/') || v.contains(&root) || is_drive(v);
+            // Everything that is a place stays inside, except rustup's toolchain folder, which is only read.
+            if is_path && k != "RUSTUP_HOME" { assert!(v.contains(&root), "{k}={v}"); }
+            if !is_path { assert!(v.len() < 3 || v == "false" || v == "true" || k == "_JAVA_OPTIONS" || k == "MAVEN_OPTS", "{k}={v} is not a place and not a known flag"); }
         }
         assert!(env.iter().any(|(k, _)| k == "HOME") && d.path().join(SANDBOX_DIR).join("home").is_dir());
     }

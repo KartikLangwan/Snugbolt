@@ -200,7 +200,7 @@ pub fn decide_external(posture: Posture, trusted: bool) -> Decision {
     match posture {
         Posture::Plan => Decision::Deny("Plan mode is read-only. Switch the permission mode to use external tools.".into()),
         Posture::Full => Decision::Allow,
-        Posture::Locked => Decision::Deny("Sandbox mode: external tools (MCP servers) can reach anything on this PC, so they are off. Switch the permission mode to use them.".into()),
+        Posture::Locked => Decision::Deny("Fully restricted mode: external tools (MCP servers) can reach anything on this PC, so they are off. Switch the permission mode to use them.".into()),
         Posture::Ask | Posture::AcceptEdits => if trusted { Decision::Allow } else { Decision::Ask },
     }
 }

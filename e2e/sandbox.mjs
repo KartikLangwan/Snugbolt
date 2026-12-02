@@ -1,4 +1,4 @@
-// Browser end-to-end test: the Sandbox permission mode and the detailed approval card (mock backend).
+// Browser end-to-end test: the Fully restricted permission mode and the detailed approval card (mock backend).
 import { createRequire } from "node:module";
 const { chromium } = createRequire(import.meta.url)("playwright");
 const URL = process.env.URL ?? "http://localhost:4173";
@@ -13,10 +13,10 @@ await p.goto(URL); await p.waitForSelector(".empty-hero");
 await p.click(".model-chip"); await p.click(".menu-item:has-text('Qwen3 4B')"); await p.waitForSelector(".model-chip .dot.on");
 await p.click(".modeswitch button:has-text('Code')"); await p.waitForSelector("[data-testid=projects]");
 await p.click(V + ".posture-chip");
-ok((await p.locator(".menu-item:has-text('Sandbox')").count()) === 1, "the permission menu has a Sandbox mode");
-ok((await p.locator(".menu-item:has-text('Sandbox')").innerText()).includes("project folder"), "and says the AI can only use the project folder");
-await p.click(".menu-item:has-text('Sandbox')");
-ok((await p.locator(V + ".posture-chip").innerText()).includes("Sandbox"), "the chip shows Sandbox");
+ok((await p.locator(".menu-item:has-text('Fully restricted')").count()) === 1, "the permission menu has a Fully restricted mode");
+ok((await p.locator(".menu-item:has-text('Fully restricted')").innerText()).includes("inside the project folder"), "and says the AI works only inside the project folder");
+await p.click(".menu-item:has-text('Fully restricted')");
+ok((await p.locator(V + ".posture-chip").innerText()).includes("Fully restricted"), "the chip shows Fully restricted");
 await p.fill(V + ".composer textarea", "fix the parser bug"); await p.keyboard.press("Enter");
 await p.waitForSelector(V + ".toolcard.pending_approval", { timeout: 15000 });
 await p.click(V + ".toolcard.pending_approval [data-testid=tc-more]");
@@ -28,7 +28,7 @@ ok((await p.locator(V + ".toolcard.pending_approval .cmd").first().innerText()).
 await p.click(V + ".toolcard.pending_approval [data-testid=tc-more]");
 const info = await p.locator(V + "[data-testid=tc-info]").innerText();
 ok(info.includes("Full command") && info.includes("Working folder") && info.includes("Paths in the command"), "More info lists the command, the folder and the paths in it");
-ok(info.includes("Sandbox"), "and explains the mode");
+ok(info.includes("Fully restricted"), "and explains the mode");
 await p.click(V + ".tc-actions button:has-text('Approve') >> nth=0");
 await p.waitForSelector(V + ".composer .send:not(.stop)", { timeout: 30000 });
 ok(errors.length === 0, "no console errors" + (errors.length ? ": " + errors[0] : ""));
