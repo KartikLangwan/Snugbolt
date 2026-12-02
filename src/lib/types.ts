@@ -26,8 +26,6 @@ export interface ToolCard {
   summary?: string | null;
   output?: string | null;
   diff?: DiffLine[] | null;
-  /** A browser screenshot for the user: a stored chat picture's file name. */
-  image?: string | null;
 }
 
 export type StreamEvent =
@@ -74,12 +72,8 @@ export interface ChatSendArgs {
   maxRetries?: number;
   /** A small model that writes compaction summaries ("" = the main model). */
   compactModel?: string;
-  /** The AI browser is on (Settings > Connections). */
-  browser?: boolean;
   /** Path of the helper model file; undefined = the helper is off. */
   helperModel?: string;
-  /** Show the AI browser in its own window too. */
-  browserWindow?: boolean;
   customInstructions?: string;
   /** Send this answer to a cloud provider (only when the user picked a cloud model). */
   cloud?: { provider: string; model: string };
@@ -102,10 +96,6 @@ export type SelfTestEvent = { type: "progress"; done: number; total: number } | 
 
 export interface SystemUsage { ram_free_mb: number; ram_total_mb: number; vram_free_mb: number | null }
 
-export interface BrowserTab { id: string; title: string; url: string; active: boolean }
-/** What the AI just did in the browser (page pixels for clicks and typing). */
-export interface BrowserAction { kind: "open" | "click" | "type" | "scroll" | "key"; label: string; x: number | null; y: number | null; at: number }
-export interface BrowserState { available: boolean; running: boolean; url: string; title: string; tabs?: BrowserTab[]; action?: BrowserAction | null }
 export interface PageInfo { url: string; title: string }
 
 export interface ThermalStatus { gpu_c: number | null; cpu_c: number | null; hot: "gpu" | "cpu" | null; delay_ms: number; gpu_limit: number; cpu_limit: number; guard: boolean }

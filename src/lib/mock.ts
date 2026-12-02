@@ -1,7 +1,7 @@
 // Browser-only stand-in for the Rust backend: lets the UI be built, previewed and screenshotted
 // without Tauri. Never used inside the desktop app. Behaviour is scripted, not a model.
 import type {
-  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, SelfTestEvent, StreamEvent, TermEvent, ToolCard, BrowserState,
+  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, SelfTestEvent, StreamEvent, TermEvent, ToolCard,
 } from "./types";
 import type { AppInfo, Chat, Message } from "./backend";
 import type { Attachment } from "./attachments";
@@ -22,9 +22,6 @@ let models: LocalModel[] = fresh ? [] : [
   { id: "gemma-3-4b-it-Q4_K_M.gguf", path: "/models/gemma-3-4b-it-Q4_K_M.gguf", size_bytes: 2.5 * GB, external: false, vision: true },
 ];
 let loaded: string | null = null;
-let browserUrl = "";
-let mockTabs: string[] = [];
-let mockActive = 0;
 const images = new Map<string, string>();
 let mcpServers: McpConfig[] = [];
 let providers: CloudProvider[] = [];
@@ -66,16 +63,11 @@ export const mock = {
   async hardware(): Promise<Hardware> { return { cpu_name: "Demo CPU", cpu_threads: 12, ram_mb: 16384, gpu_name: "Demo GPU 6 GB", vram_mb: 6144 }; },
   async engineStatus(): Promise<EngineStatus> { return { installed: engineInstalled, version: "b-demo (Cuda)", running: loaded !== null, model: loaded, loading: false, load_ms: 640 }; },
   async engineInstall(on: (e: InstallEvent) => void) { on({ stage: "check", done: 0, total: 0 }); await sleep(200); for (let i = 0; i <= 10; i++) { on({ stage: i < 8 ? "engine" : "runtime", done: i * 10, total: 100 }); await sleep(120); } engineInstalled = true; on({ stage: "done", done: 1, total: 1 }); return "b-demo"; },
-  async browserState(): Promise<BrowserState> {
-    if (!browserUrl) return { available: true, running: false, url: "", title: "", tabs: [] };
-    if (!mockTabs.length) mockTabs = [browserUrl];
-    mockTabs[mockActive] = browserUrl;
-    return { available: true, running: true, url: browserUrl, title: "Example Domain", action: (window as unknown as { __browserAction?: BrowserState["action"] }).__browserAction ?? null, tabs: mockTabs.map((u, i) => ({ id: "t" + i, title: u.replace(/^https?:\/\//, ""), url: u, active: i === mockActive })) };
-  },
   async compactChat(chatId: number): Promise<[number, string]> { const n = db.messages.filter((m) => m.chat_id === chatId).length; if (n < 4) throw new Error("This chat is still short: there is nothing to compact yet."); const text = "Goal:\n- Plan a 3-day trip to Jaipur\nLast request:\n- And what about day two?"; push(chatId, "summary", JSON.stringify({ upto: 0, text })); return [n, text]; },
   async engineUninstall() { engineInstalled = false; loaded = null; },
   async listModels(): Promise<LocalModel[]> { return models; },
-  async importModel(path: string) { models = [...models, { id: path.split("/").pop() || path, path, size_bytes: 1 * GB, external: true }]; },
+  async importModel(path: string, mmproj?: string) { models = [...models, { id: path.split("/").pop() || path, path, size_bytes: 1 * GB, external: true, vision: !!mmproj }]; return !!mmproj; },
+  async setModelMmproj(path: string, mmproj: string | null) { models = models.map((m) => (m.path === path ? { ...m, vision: !!mmproj } : m)); return !!mmproj; },
   async deleteModel(path: string) { models = models.filter((m) => m.path !== path); if (loaded && path.endsWith(loaded)) loaded = null; },
   async hfSearch(q: string): Promise<HfModel[]> {
     await sleep(250);
@@ -256,14 +248,6 @@ export const mock = {
     if (a.mode !== "code" && a.interpreter !== false && /\b(calculate|compute|sum of)\b/i.test(a.text)) {
       await tool({ id: "r1", name: "run_code", args: { code: "let t = 0; for (let i = 1; i <= 100; i++) t += i; t" }, status: "running", summary: "Run code", output: "=> 5050" }, false);
       text = "The sum of the numbers from 1 to 100 is **5050**. I checked it by running the code in the sandbox.";
-    } else if (a.browser && /\bscreenshot\b/i.test(a.text)) {
-      // The AI browser: open a page, take a screenshot; the picture shows on the tool card (as in the desktop app).
-      browserUrl = "https://example.com/";
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="780"><rect width="100%" height="100%" fill="#0b0b0a"/><text x="550" y="330" font-size="96" font-weight="900" text-anchor="middle" font-family="sans-serif" fill="#f2f0ea">Example</text><text x="550" y="430" font-size="96" font-weight="900" text-anchor="middle" font-family="sans-serif" fill="#f2f0ea">Domain.</text><rect x="420" y="490" width="260" height="56" rx="28" fill="#d4ff3a"/><text x="550" y="527" font-size="22" text-anchor="middle" font-family="sans-serif" fill="#111">enter</text></svg>`;
-      images.set("shot-mock.png", "data:image/svg+xml;base64," + btoa(svg));
-      await tool({ id: "b1", name: "browser_open", args: { url: browserUrl }, status: "running", summary: `Open in browser: ${browserUrl}`, output: "Page: Example Domain", image: "shot-mock.png" }, false);
-      await tool({ id: "b2", name: "browser_screenshot", args: {}, status: "running", summary: "Screenshot of the browser page", output: "The screenshot is shown to the user in the chat.", image: "shot-mock.png" }, false);
-      text = "Here is the screenshot of **example.com**: a dark page with the title *Example Domain* and an **enter** button.";
     } else if (a.text.includes("[[image:")) {
       const n = (a.text.match(/\[\[image: /g) ?? []).length;
       text = loaded?.includes("gemma") ? `I can see ${n} picture${n > 1 ? "s" : ""}. It shows a large red square on a white background.` : "";

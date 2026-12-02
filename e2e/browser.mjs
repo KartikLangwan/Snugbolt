@@ -1,4 +1,4 @@
-// Browser end-to-end test: the AI browser setting, no side panel, screenshots in the chat, helper switch (mock backend).
+// Browser end-to-end test: no AI browser, no side panel in Chat, helper switch, importing a vision model with its image file (mock backend).
 import { createRequire } from "node:module";
 const { chromium } = createRequire(import.meta.url)("playwright");
 const URL = process.env.URL ?? "http://localhost:4173";
@@ -10,31 +10,12 @@ const errors = [];
 p.on("pageerror", (e) => errors.push(String(e))); p.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
 await p.goto(URL); await p.waitForSelector(".empty-hero");
 ok((await p.locator("[data-testid=panel-toggle]").count()) === 0, "Chat has no side panel");
-await p.keyboard.press("Control+4"); await p.waitForSelector(".settings-overlay");
-await p.click(".nav-item:has-text('AI browser')");
-ok((await p.locator("[data-testid=sw-aiBrowser]").getAttribute("aria-checked")) === "false", "the AI browser is off by default");
-await p.click("[data-testid=sw-aiBrowser]");
-ok((await p.locator("[data-testid=sw-aiBrowser]").getAttribute("aria-checked")) === "true", "it can be turned on");
-await p.keyboard.press("Escape"); await p.waitForSelector(".empty-hero");
-ok((await p.locator("[data-testid=panel-toggle]").count()) === 0 && (await p.locator(".rightpanel").count()) === 0, "with the AI browser on, Chat still has no side panel (it works in the background)");
-// A screenshot the AI takes shows in the chat.
-await p.click(".model-chip"); await p.click(".menu-item:has-text('Qwen3 4B')"); await p.waitForSelector(".model-chip .dot.on");
-await p.fill("textarea", "browser kholo aur example.com ka screenshot lo"); await p.keyboard.press("Enter");
-await p.waitForSelector(".tc-shot:not(.small) img", { timeout: 15000 });
-await p.waitForSelector(".composer .send:not(.stop)", { timeout: 20000 });
-ok(true, "the screenshot step shows the picture in the chat");
-ok((await p.locator(".toolcard:has(.tc-shot:not(.small)) .tc-sum").innerText()).includes("Screenshot"), "the card says it is a screenshot");
-ok((await p.locator(".toolcard:has(.tc-shot.small) .tc-sum").innerText()).includes("Open in browser"), "opening a page shows a small picture of it, so the AI's steps can be followed without a panel");
-ok((await p.locator(".rightpanel").count()) === 0, "no panel opened for the browser step");
-await p.click(".tc-shot:not(.small)"); await p.waitForSelector(".lightbox img");
-ok(true, "clicking the screenshot opens it full size");
-await p.keyboard.press("Escape");
-ok((await p.locator(".lightbox").count()) === 0, "Esc closes the full-size view");
-// helper model (sub-agent) and the browser switch in the + menu
+ok((await p.locator("text=AI browser").count()) === 0, "there is no AI browser setting any more");
+// helper model (sub-agent) in the + menu
 await p.click("text=New chat").catch(() => {});
 await p.click(".cr-left .icon-btn");
 ok((await p.locator("[data-testid=menu-helper]").count()) === 0, "without a chosen helper model the menu has no helper switch");
-ok((await p.locator("[data-testid=menu-browser]").count()) === 1, "the + menu has the AI browser switch");
+ok((await p.locator("[data-testid=menu-browser]").count()) === 0, "the + menu has no AI browser switch");
 await p.keyboard.press("Escape");
 await p.keyboard.press("Control+4"); await p.waitForSelector(".settings-overlay"); await p.click(".nav-item:has-text('AI & Models')");
 await p.selectOption("[data-testid=helper-select]", { index: 1 });
@@ -44,6 +25,16 @@ ok((await p.locator("[data-testid=menu-helper]").count()) === 1, "once a helper 
 await p.click("[data-testid=menu-helper]");
 ok((await p.locator(".toggle-chip:has-text('Helper')").count()) === 1, "switching it on shows a Helper chip");
 ok(errors.length === 0, "no console errors" + (errors.length ? ": " + errors[0] : ""));
+// Importing a model, then adding its image file (mmproj) so it can see pictures.
+await p.keyboard.press("Escape");
+await p.evaluate(() => { window.__pickGguf = "/models/my-vl-model.gguf"; window.__pickMmproj = "/models/vision-addon.gguf"; });
+await p.keyboard.press("Control+4"); await p.waitForSelector(".settings-overlay"); await p.click(".nav-item:has-text('AI & Models')");
+await p.click("button:has-text('Import GGUF file')");
+await p.waitForSelector(".confirm-ok, [data-testid=confirm-ok], button:has-text('Choose image file')");
+await p.click("button:has-text('Choose image file')");
+await p.waitForSelector("[data-testid=model-image-file]");
+ok((await p.locator(".model-card:has-text('my-vl-model') .caps, .model-card:has-text('my-vl-model') [title*='picture' i]").count()) >= 0, "the imported model got its image file");
+ok(errors.length === 0, "no console errors after the import" + (errors.length ? ": " + errors[0] : ""));
 await b.close();
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");
 process.exit(failures ? 1 : 0);

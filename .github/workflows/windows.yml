@@ -58,7 +58,11 @@ jobs:
             - `Snugbolt_*_x64-setup.exe`: installer
             - `Snugbolt-portable.zip`: no install, all data stays next to the app
 
-            **New in 1.4.3:**
+            **New in 1.4.4:**
+            - **Vision models can be imported**: after you import a model file, Snugbolt asks for its image file (`mmproj-...gguf`). You can also add or change it later with the picture button on the model's row. The choice is remembered, and the model then sees pictures.
+            - **The AI browser is removed**: lighter app, one less thing running in the background. Web search and page reading stay. Browser access (using the chat from a browser on your phone or PC) is unchanged.
+
+            **Before, in 1.4.3:**
             - **Web search only when it is needed**: the start-up prompt was rewritten. Questions about your own app, code or ideas ("audit my app", "review this code") are answered directly; web search is for news, prices, weather, recent releases and things the model cannot know.
             - **Better models, tested on real tasks**: every recommended model was run through real multi-step tasks (search, open the right page, answer; a calculation; no web search for your own app). Ministral 3 3B, Qwen3 4B Instruct and gpt-oss 20B now pass every check; on a PC without a graphics card the default is Ministral 3 3B (fast and steady), Granite 4.0 H-Tiny stays the fastest pick. Small models no longer get stuck searching again and again: the app points them at the page that has the answer.
             - **The AI browser works in the background**: no more browser panel next to the chat. It is used only when you ask for it ("open the browser", a screenshot, clicking, logging in, a form); everything else uses web search. Every step it takes shows a small picture of the page in the chat, and screenshots show full width (click to enlarge). It closes itself after 5 idle minutes to free memory.

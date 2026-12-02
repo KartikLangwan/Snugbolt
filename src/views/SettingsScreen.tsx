@@ -32,7 +32,7 @@ type FieldBase =
   | { kind: "text" | "password"; setting: string; label: Key; help?: Key; phase?: number }
   | { kind: "textarea"; setting: string; label: Key; help?: Key; max?: number; phase?: undefined };
 
-interface Section { id: string; title: Key; group: Key; fields?: Field[]; special?: "privacy" | "shortcuts" | "advanced" | "hardware" | "diagnostics" | "personas" | "memory" | "mcp" | "cloud" | "accent" | "hf" | "storage" | "about" | "web" | "engine" | "browser" }
+interface Section { id: string; title: Key; group: Key; fields?: Field[]; special?: "privacy" | "shortcuts" | "advanced" | "hardware" | "diagnostics" | "personas" | "memory" | "mcp" | "cloud" | "accent" | "hf" | "storage" | "about" | "web" | "engine" }
 
 const SECTIONS: Section[] = [
   { id: "general", title: "settings.general", group: "sg.basics", fields: [
@@ -72,7 +72,6 @@ const SECTIONS: Section[] = [
     { kind: "toggle", setting: "webSearch", label: "set.searchEnabled" },
     { kind: "select", setting: "searchEngine", label: "set.searchEngine", help: "set.searchEngine.help", options: [{ value: "exa", label: "set.searchEngine.exa", tr: true }, { value: "duckduckgo", label: "DuckDuckGo" }] },
   ] },
-  { id: "browser", title: "settings.browser", group: "sg.connections", special: "browser" },
   { id: "mcp", title: "settings.mcp", group: "sg.connections", special: "mcp" },
   { id: "web", title: "settings.web", group: "sg.connections", special: "web" },
   { id: "code", title: "settings.code", group: "sg.code", fields: [
@@ -92,7 +91,7 @@ const SECTIONS: Section[] = [
 /** One icon per section, shown in the list and above the page. */
 const SECTION_ICON: Record<string, IconName> = {
   general: "settings", appearance: "eye", models: "cpu", chat: "chat", personas: "edit", memory: "pin", api: "globe", search: "search",
-  mcp: "command", browser: "browser", web: "send", code: "code", privacy: "shield", storage: "folderOpen", hardware: "bolt", shortcuts: "terminal", diagnostics: "alert", advanced: "dot",
+  mcp: "command", web: "send", code: "code", privacy: "shield", storage: "folderOpen", hardware: "bolt", shortcuts: "terminal", diagnostics: "alert", advanced: "dot",
 };
 
 /** Sections that work when Snugbolt is opened in a browser (the rest need the desktop app). */
@@ -156,27 +155,6 @@ function ContextSetting() {
       <div><div className="label">{t("set.context")}</div><div className="help">{t("set.context.help")} {m ? t("set.context.est", { gb: (kvBytes(m.size_bytes, val) / 1024 ** 3).toFixed(1), model: prettyModel(m.id) }) : ""}</div></div>
       <ContextSlider value={val} onChange={(n) => { setSetting("context", n); setSetting("contextSet", true); }} modelBytes={m?.size_bytes} />
     </div>
-  );
-}
-
-/** The browser the AI can use: on/off, a window of its own, clear its data. Off by default. */
-function BrowserSettings() {
-  const t = useT();
-  const s = useSettings();
-  const [avail, setAvail] = useState<boolean | null>(null);
-  useEffect(() => { void backend.browserState().then((b) => setAvail(b.available)).catch(() => setAvail(null)); }, []);
-  const toggle = (key: "aiBrowser" | "browserWindow", label: Key, help: Key) => (
-    <div className="setting"><div><div className="label">{t(label)}</div><div className="help">{t(help)}</div></div>
-      <button role="switch" aria-checked={!!s[key]} aria-label={t(label)} className={"toggle" + (s[key] ? " on" : "")} onClick={() => setSetting(key, !s[key])} data-testid={"sw-" + key} /></div>
-  );
-  return (
-    <>
-      {avail === false && <div className="err-inline">{t("browser.missing")}</div>}
-      {toggle("aiBrowser", "set.browser.on", "set.browser.on.help")}
-      {toggle("browserWindow", "set.browser.window", "set.browser.window.help")}
-      <div className="setting"><div><div className="label">{t("set.browser.clear")}</div><div className="help">{t("set.browser.clear.help")}</div></div>
-        <button className="btn" onClick={() => void confirmDialog(t("set.browser.clear.confirm"), t("set.browser.clear")).then(async (yes) => { if (yes) { try { await backend.browserClearData(); toast.ok(t("set.browser.cleared")); } catch (e) { toast.error(String(e)); } } })}><Icon name="trash" size={14} />{t("set.browser.clear")}</button></div>
-    </>
   );
 }
 
@@ -522,7 +500,6 @@ export function SettingsScreen({ info, hw, initialSection, onBack, onCleared, on
                     {ACCENTS.map((a) => <button key={a.id} role="radio" aria-checked={s.accent === a.id} aria-label={t(`accent.${a.id}` as Key)} title={t(`accent.${a.id}` as Key)} className={"swatch" + (s.accent === a.id ? " on" : "")} style={{ background: a.color }} onClick={() => setSetting("accent", a.id)}>{s.accent === a.id && <Icon name="check" size={14} strokeWidth={3} />}</button>)}
                   </div></div>
               )}
-              {section.special === "browser" && <BrowserSettings />}
               {section.special === "mcp" && <McpEditor />}
               {section.special === "cloud" && <CloudEditor />}
               {section.special === "hardware" && (

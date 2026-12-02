@@ -4,6 +4,10 @@
 import { useSyncExternalStore } from "react";
 import { backend } from "./backend";
 import { toast, cleanError } from "./toast";
+import { confirmDialog } from "./confirm";
+import { translate, type Key } from "../i18n";
+import { getSettings } from "./settings";
+const tr = (k: Key) => translate(getSettings().lang, k);
 import { Rate } from "./progress";
 import type { DownloadEvent, EngineStatus, InstallEvent, LocalModel } from "./types";
 
@@ -128,10 +132,24 @@ export async function importModel(): Promise<string | null> {
   try {
     const f = await backend.pickGguf();
     if (!f) return null;
-    await backend.importModel(f);
+    const sees = await backend.importModel(f);
     await refresh();
+    // A model that sees pictures needs its image file (mmproj). If none was found next to it, offer to choose one now.
+    if (!sees && (await confirmDialog(tr("models.mmproj.ask"), tr("models.mmproj.choose"), false))) await addImageFile(f);
     return f;
   } catch (e) { toast.error(cleanError(e)); await refresh(); return null; }
+}
+
+/** Choose the image file (mmproj) of an imported model. Returns true when the model can see pictures afterwards. */
+export async function addImageFile(modelPath: string): Promise<boolean> {
+  try {
+    const mm = await backend.pickMmproj();
+    if (!mm) return false;
+    const sees = await backend.setModelMmproj(modelPath, mm);
+    await refresh();
+    if (sees) toast.ok(tr("models.mmproj.ok"));
+    return sees;
+  } catch (e) { toast.error(cleanError(e)); return false; }
 }
 
 /** Delete a downloaded model (and its picture add-on) or, for an imported one, just drop it from the list. */

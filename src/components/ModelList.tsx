@@ -5,7 +5,7 @@ import { getSettings, setSetting, useSettings } from "../lib/settings";
 import { parseScores } from "../lib/toolTest";
 import { ToolBadge, fmtBytes, prettyModel } from "./ModelPicker";
 import { backend } from "../lib/backend";
-import { cancelDownload, deleteModel, dismissDownload, importModel, useEngineStore } from "../lib/engineStore";
+import { addImageFile, cancelDownload, deleteModel, dismissDownload, importModel, useEngineStore } from "../lib/engineStore";
 import { Icon } from "../lib/icons";
 import { toast, cleanError } from "../lib/toast";
 import { useT } from "../lib/useT";
@@ -143,6 +143,7 @@ export function ModelList(p: Props) {
                   : <button className="btn sm" disabled={bench === "running"} onClick={() => void runSelfTest()} title={t("selftest.help")}><Icon name="check" size={13} />{t("selftest.run")}</button>)}
                 {active && bench && bench !== "running" && <span className="pill blue" title={t("bench.result", bench)}>{bench.gen} tok/s</span>}
                 <button className={"icon-btn" + (prefsOpen === m.path ? " active" : "")} onClick={() => setPrefsOpen((o) => (o === m.path ? null : m.path))} aria-expanded={prefsOpen === m.path} aria-label={t("mprefs.title")} title={t("mprefs.title")}><Icon name="settings" size={16} /></button>
+                {m.external && <button className="icon-btn" onClick={() => void addImageFile(m.path)} aria-label={t("models.mmproj.button")} title={t(m.vision ? "models.mmproj.change" : "models.mmproj.button")} data-testid="model-image-file"><Icon name="image" size={16} /></button>}
                 <button className="icon-btn" onClick={() => void backend.revealModel(m.path).catch((e) => toast.error(cleanError(e)))} aria-label={t("models.showFolder")} title={t("models.showFolder")}><Icon name="folderOpen" size={16} /></button>
                 <button className="icon-btn" onClick={() => void remove(m)} aria-label={m.external ? t("models.remove") : t("models.delete")} title={m.external ? t("models.remove") : t("models.delete")} data-testid="model-delete"><Icon name="trash" size={16} /></button>
               </div>

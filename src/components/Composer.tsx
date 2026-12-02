@@ -29,7 +29,6 @@ interface Props {
   onToggleInterpreter: () => void;
   /** The helper model (sub-agent): shown only when one is chosen in Settings. */
   helper?: { on: boolean; name: string; onToggle: () => void };
-  browser?: { on: boolean; onToggle: () => void };
   thinking: string;
   onThinking: (m: "auto" | "on" | "off") => void;
   personas: Persona[];
@@ -75,7 +74,6 @@ const SLASH: { name: string; id: string; desc: Key; code?: boolean; chat?: boole
   { name: "copy", id: "copy", desc: "slash.copy" },
   { name: "export", id: "export", desc: "slash.export" },
   { name: "agents", id: "agents", desc: "slash.agents" },
-  { name: "browser", id: "browser", desc: "slash.browser" },
   { name: "new", id: "clear", desc: "slash.clear" },
   { name: "clear", id: "clear", desc: "slash.clear" },
   { name: "help", id: "help", desc: "slash.help" },
@@ -248,7 +246,6 @@ export function Composer(p: Props) {
                   <div className="menu-sep" />
                   <button className="menu-item" role="menuitemcheckbox" aria-checked={p.webOn} onClick={p.onToggleWeb}><Icon name="search" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.web")}</div></div><span className={"switch" + (p.webOn ? " on" : "")} /></button>
                   <button className="menu-item" role="menuitemcheckbox" aria-checked={p.interpreterOn} onClick={p.onToggleInterpreter}><Icon name="code" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.interpreter")}</div><div className="mi-sub">{t("tools.interpreter.help")}</div></div><span className={"switch" + (p.interpreterOn ? " on" : "")} /></button>
-                  {p.browser && <button className="menu-item" role="menuitemcheckbox" aria-checked={p.browser.on} onClick={p.browser.onToggle} data-testid="menu-browser"><Icon name="browser" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.browser")}</div><div className="mi-sub">{t("tools.browser.help")}</div></div><span className={"switch" + (p.browser.on ? " on" : "")} /></button>}
                   {p.helper && <button className="menu-item" role="menuitemcheckbox" aria-checked={p.helper.on} onClick={p.helper.onToggle} data-testid="menu-helper"><Icon name="cpu" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.helper")}</div><div className="mi-sub">{t("tools.helper.help", { name: p.helper.name })}</div></div><span className={"switch" + (p.helper.on ? " on" : "")} /></button>}
                   <div className="menu-item static"><Icon name="chat" size={16} /><div className="mi-main"><div className="mi-title">{t("persona.menu")}</div></div>
                     <select className="mini-select" value={p.activePersona} onChange={(e) => p.onPersona(e.target.value)} aria-label={t("persona.menu")}>
@@ -264,7 +261,6 @@ export function Composer(p: Props) {
             </Popover>
             {p.webOn && <button className="chip toggle-chip on icon-only" onClick={p.onToggleWeb} aria-pressed aria-label={t("chat.webOn")} title={t("chat.webOn")}><Icon name="search" size={14} /><span className="chip-t">{t("chat.webOn")}</span></button>}
             {p.helper?.on && <button className="chip toggle-chip on icon-only" onClick={p.helper.onToggle} aria-pressed aria-label={t("tools.helper")} title={t("tools.helper")}><Icon name="cpu" size={14} /><span className="chip-t">{t("chip.helper")}</span></button>}
-            {p.browser?.on && <button className="chip toggle-chip on icon-only" onClick={p.browser.onToggle} aria-pressed aria-label={t("tools.browser")} title={t("tools.browser")}><Icon name="browser" size={14} /><span className="chip-t">{t("chip.browser")}</span></button>}
             {p.interpreterOn && <button className="chip toggle-chip on icon-only" onClick={p.onToggleInterpreter} aria-pressed aria-label={t("tools.interpreter")} title={t("tools.interpreter")}><Icon name="code" size={14} /><span className="chip-t">{t("chip.interpreter")}</span></button>}
             {p.activePersona && p.personas.some((x) => x.id === p.activePersona) && <button className="chip toggle-chip on" onClick={() => p.onPersona("")} title={t("persona.menu")}><Icon name="chat" size={14} /><span className="chip-t">{p.personas.find((x) => x.id === p.activePersona)?.name}</span><Icon name="x" size={12} /></button>}
             {p.thinking !== "auto" && <button className="chip toggle-chip on" onClick={() => p.onThinking("auto")} title={t("tools.thinking")}><Icon name="bolt" size={14} /><span className="chip-t">{p.thinking === "on" ? t("chip.think.on") : t("chip.think.off")}</span></button>}

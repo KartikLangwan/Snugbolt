@@ -33,10 +33,7 @@ pub fn build_system_prompt_full(date: &str, mode: Mode, flags: ToolFlags, model:
     }
     p.push_str(&format!(".\nToday is {date}.\n"));
     // Names and parameters only: full descriptions travel in the native tool schema.
-    let mut tools: Vec<String> = tools_for(mode, flags).filter(|t| !t.name.starts_with("browser_")).map(|t| format!("{}({})", t.name, t.params.join(", "))).collect();
-    // The eight browser tools in one short entry (their parameters travel in the tool schema).
-    let browser: Vec<&str> = tools_for(mode, flags).filter_map(|t| t.name.strip_prefix("browser_")).collect();
-    if !browser.is_empty() { tools.push(format!("browser_({})", browser.join("|"))); }
+    let tools: Vec<String> = tools_for(mode, flags).map(|t| format!("{}({})", t.name, t.params.join(", "))).collect();
     p.push_str(&format!("Mode: {}. Tools: {}.\n", mode.as_str(), tools.join(", ")));
     // Rule 1 says what needs no tool; math and running code still go to their tools (said only when those tools are offered).
     let has = |n: &str| tools_for(mode, flags).any(|t| t.name == n);
@@ -61,9 +58,6 @@ pub fn build_system_prompt_full(date: &str, mode: Mode, flags: ToolFlags, model:
     }
     if flags.helper {
         p.push_str("\nHelper: helper(task) asks a small second model to read files or search and report back in a few lines. Use it for lookups so your own context stays free; give it one clear task.");
-    }
-    if flags.browser && flags.allows("browser_open") {
-        p.push_str("\nBrowser: only when the user asks for the browser or a screenshot, or a task needs clicking or typing on a website (forms, logins). To read a page, use fetch_page. browser_screenshot shows the page to the user.");
     }
     p
 }
@@ -96,18 +90,6 @@ mod tests {
         assert!(p.contains("your model is Qwen3.5 4B Instruct"));
         assert!(p.contains("You are Snugbolt, a helpful private AI assistant"));
         assert!(estimate_tokens(&p) <= PROMPT_TOKEN_BUDGET, "{} tokens", estimate_tokens(&p));
-    }
-
-    #[test]
-    fn the_browser_lines_appear_only_when_the_ai_browser_is_on() {
-        let off = build_system_prompt_for("2026-11-30", Mode::Chat, ToolFlags::default());
-        assert!(!off.contains("browser_"));
-        let on = build_system_prompt_for("2026-11-30", Mode::Chat, ToolFlags { browser: true, ..ToolFlags::default() });
-        assert!(on.contains("browser_(open|read|click") && on.contains("Browser: only when the user asks"), "{on}");
-        println!("chat+browser prompt: {} tokens", estimate_tokens(&on));
-        assert!(estimate_tokens(&on) <= PROMPT_TOKEN_BUDGET + 60, "{} tokens", estimate_tokens(&on));
-        let code = build_system_prompt_for("2026-11-30", Mode::Code, ToolFlags { browser: true, ..ToolFlags::default() });
-        assert!(estimate_tokens(&code) <= CODE_PROMPT_TOKEN_BUDGET + 60, "{} tokens", estimate_tokens(&code));
     }
 
     #[test]

@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.4.3-3d68f2">
+  <img alt="version" src="https://img.shields.io/badge/version-1.4.4-3d68f2">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011-1c2130">
   <img alt="local first" src="https://img.shields.io/badge/local--first-no%20telemetry-1a7a4c">
 </p>
@@ -30,7 +30,7 @@ Get the latest build from **[Releases](https://github.com/KartikLangwan/snugbolt
 
 | File | What it is |
 |---|---|
-| `Snugbolt_1.4.3_x64-setup.exe` | Installer (adds a Start menu entry) |
+| `Snugbolt_1.4.4_x64-setup.exe` | Installer (adds a Start menu entry) |
 | `Snugbolt-portable.zip` | No install: unzip and run; all data stays next to the app |
 
 **First start:** open **Models**, install the engine (one click, matched to your graphics card), then download one of
@@ -69,7 +69,6 @@ may ask you to confirm the first time.
 - Optional cloud providers with your own key, stored in the Windows Credential Manager; one warning before the first cloud message, never a silent switch
 - **Browser access** like Ollama's local server (off by default, protected by a token)
 - MCP tool servers, off until you enable them
-- **AI browser** (off by default): when you ask for it ("open the browser", a screenshot, clicking, logging in), the AI opens pages in the background with your Edge or Chrome and an empty profile; it reads, clicks, types, scrolls and takes screenshots that show right in the chat (click for full size); other questions use web search; pages on this PC or your network are never opened by it
 - An app menu (File, Edit, View, Go, Help) with full screen, zoom and keyboard shortcuts; / commands such as /goal, /compact, /think, /copy
 - **Helper model** (off by default): a small second model that does lookups for the main one
 - A context slider (4k to 128k) with the memory each size needs; 10k to 20k by default, chosen for your PC

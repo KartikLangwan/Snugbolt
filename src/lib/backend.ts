@@ -12,7 +12,7 @@ import type { Attachment } from "./attachments";
 import type { CloudProvider, ProviderInfo } from "./cloud";
 import type { McpConfig, McpServerInfo } from "./mcp";
 import type {
-  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, SelfTestEvent, StreamEvent, SystemUsage, ThermalStatus, BrowserState, TermEvent,
+  Bench, ChatSendArgs, DiffLine, DownloadEvent, EngineStatus, Entry, GitStatus, Hardware, HfFile, HfModel, InstallEvent, LocalModel, RecommendResult, SearchHit, SelfTestEvent, StreamEvent, SystemUsage, ThermalStatus, TermEvent,
 } from "./types";
 
 /** `project`: the folder a Code session works in ("" for chats and for sessions from before projects). */
@@ -135,7 +135,10 @@ export const backend = {
   revealModel: (path: string): Promise<void> => (live ? invoke("reveal_model", { path }) : Promise.resolve()),
 
   listModels: (): Promise<LocalModel[]> => (live ? invoke("list_models") : mock.listModels()),
-  importModel: (path: string): Promise<void> => (live ? invoke("import_model", { path }) : mock.importModel(path)),
+  /** Add a model file; `mmproj` is its image file (vision projector). Returns whether the model can see pictures now. */
+  importModel: (path: string, mmproj?: string): Promise<boolean> => (live ? invoke("import_model", { path, mmproj: mmproj ?? null }) : mock.importModel(path, mmproj)),
+  /** Give an imported model its image file (null takes it away). Returns whether it can see pictures now. */
+  setModelMmproj: (path: string, mmproj: string | null): Promise<boolean> => (live ? invoke("set_model_mmproj", { path, mmproj }) : mock.setModelMmproj(path, mmproj)),
   deleteModel: (path: string): Promise<void> => (live ? invoke("delete_model", { path }) : mock.deleteModel(path)),
   hfSearch: (query: string): Promise<HfModel[]> => (live ? invoke("hf_search", { query }) : mock.hfSearch(query)),
   hfFiles: (repo: string): Promise<HfFile[]> => (live ? invoke("hf_files", { repo }) : mock.hfFiles(repo)),
@@ -163,7 +166,7 @@ export const backend = {
   cancelChat: (): Promise<void> => (live ? invoke("cancel_chat") : mock.cancelChat()),
   chatSend(a: ChatSendArgs, on: (e: StreamEvent) => void): Promise<void> {
     if (!live) return mock.chatSend(a, on);
-    return invoke("chat_send", { opts: { chatId: a.chatId, mode: a.mode, text: a.text, posture: a.posture, date: a.date, temperature: a.temperature, web: a.web, searchEngine: a.searchEngine, regenerate: !!a.regenerate, editFrom: a.editFrom ?? null, maxSteps: a.maxSteps, cmdTimeoutSecs: a.cmdTimeoutSecs, projectInstructions: !!a.projectInstructions, think: a.think ?? "auto", interpreter: a.interpreter !== false, browser: !!a.browser, helperModel: a.helperModel ?? null, browserWindow: !!a.browserWindow, maxRetries: a.maxRetries ?? 3, customInstructions: a.customInstructions ?? "", cloud: a.cloud ?? null, compactModel: a.compactModel || null }, onEvent: chan(on) });
+    return invoke("chat_send", { opts: { chatId: a.chatId, mode: a.mode, text: a.text, posture: a.posture, date: a.date, temperature: a.temperature, web: a.web, searchEngine: a.searchEngine, regenerate: !!a.regenerate, editFrom: a.editFrom ?? null, maxSteps: a.maxSteps, cmdTimeoutSecs: a.cmdTimeoutSecs, projectInstructions: !!a.projectInstructions, think: a.think ?? "auto", interpreter: a.interpreter !== false, helperModel: a.helperModel ?? null, maxRetries: a.maxRetries ?? 3, customInstructions: a.customInstructions ?? "", cloud: a.cloud ?? null, compactModel: a.compactModel || null }, onEvent: chan(on) });
   },
 
   termRun: (root: string, command: string, timeoutSecs: number, on: (e: TermEvent) => void): Promise<void> =>
@@ -193,7 +196,6 @@ export const backend = {
   quitApp: (): Promise<void> => (inTauri ? invoke("quit_app") : Promise.resolve()),
   thermalStatus: (): Promise<ThermalStatus> => (live ? invoke("thermal_status") : Promise.resolve(mockThermal())),
   setThermal: (on: boolean, gpuOn: boolean, cpuOn: boolean, gpuLimit: number, cpuLimit: number): Promise<void> => (live ? invoke("set_thermal", { on, gpuOn, cpuOn, gpuLimit, cpuLimit }) : Promise.resolve()),
-  browserState: (): Promise<BrowserState> => (live ? invoke("browser_state") : mock.browserState()),
   /** View > Full screen. The browser preview uses the page's own full screen. */
   toggleFullscreen: async (): Promise<boolean> => {
     if (live) return invoke("toggle_fullscreen");
@@ -202,7 +204,6 @@ export const backend = {
   },
   /** /compact: summarise the older part of a chat now. Returns how many stored messages the summary covers. */
   compactChat: (chatId: number, mode: string, compactModel?: string): Promise<[number, string]> => (live ? invoke("compact_chat", { chatId, mode, compactModel: compactModel || null }) : mock.compactChat(chatId)),
-  browserClearData: (): Promise<void> => (live ? invoke("browser_clear_data") : Promise.resolve()),
   launchedAtLogin: (): Promise<boolean> => (inTauri ? invoke("launched_at_login") : Promise.resolve(false)),
   autostartSet: (on: boolean): Promise<void> => (inTauri ? invoke("autostart_set", { on }) : Promise.resolve()),
   checkUpdate: (): Promise<UpdateInfo | null> => (live ? invoke("check_update") : mock.checkUpdate()),
@@ -268,6 +269,12 @@ export const backend = {
     if (!inTauri) return mock.pickFolder();
     const { open } = await import("@tauri-apps/plugin-dialog");
     const r = await open({ directory: true, multiple: false });
+    return typeof r === "string" ? r : null;
+  },
+  async pickMmproj(): Promise<string | null> {
+    if (!inTauri) return (window as unknown as { __pickMmproj?: string }).__pickMmproj ?? null;
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const r = await open({ multiple: false, filters: [{ name: "Image file (mmproj)", extensions: ["gguf"] }] });
     return typeof r === "string" ? r : null;
   },
   async pickGguf(): Promise<string | null> {

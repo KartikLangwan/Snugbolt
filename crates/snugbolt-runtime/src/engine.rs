@@ -43,10 +43,20 @@ impl Default for EngineOpts {
     }
 }
 
+static MMPROJ_CHOSEN: std::sync::Mutex<std::collections::BTreeMap<PathBuf, PathBuf>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// The projectors the user picked by hand for imported models (model file -> projector file). Set at start-up and on import.
+pub fn set_chosen_mmproj(map: std::collections::BTreeMap<PathBuf, PathBuf>) { if let Ok(mut m) = MMPROJ_CHOSEN.lock() { *m = map; } }
+
+/// Does this file name look like a vision projector (not a model)?
+pub fn is_mmproj_name(path: &Path) -> bool { path.file_name().map(|n| n.to_string_lossy().to_lowercase().contains("mmproj")).unwrap_or(false) }
+
 /// The vision projector a model needs to see pictures. Snugbolt saves it as `<name>.mmproj.gguf`. Files from other places are
 /// found too: `mmproj-<name>.gguf`, `<name>-mmproj*.gguf`, `<name>.mmproj-*.gguf`, or the only projector in a folder that holds
 /// only this one model.
 pub fn mmproj_for(model: &Path) -> Option<PathBuf> {
+    // A projector the user chose for an imported model wins over any guess from file names.
+    if let Some(p) = MMPROJ_CHOSEN.lock().ok().and_then(|m| m.get(model).cloned()) { if p.is_file() { return Some(p); } }
     let stem = model.file_stem()?.to_string_lossy().into_owned();
     let dir = model.parent()?;
     let own = model.with_file_name(format!("{stem}.mmproj.gguf"));
@@ -306,6 +316,19 @@ fn free_port() -> std::io::Result<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_projector_chosen_by_hand_wins_and_is_found_for_any_file_name() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, v) = (d.path().join("some-vl-model.gguf"), d.path().join("vision-addon-f16.gguf"));
+        std::fs::write(&m, b"x").unwrap(); std::fs::write(&v, b"x").unwrap();
+        assert!(mmproj_for(&m).is_none(), "no naming match, no guess");
+        set_chosen_mmproj([(m.clone(), v.clone())].into());
+        assert_eq!(mmproj_for(&m), Some(v));
+        set_chosen_mmproj(Default::default());
+        assert!(mmproj_for(&m).is_none());
+        assert!(is_mmproj_name(Path::new("/x/mmproj-F16.gguf")) && !is_mmproj_name(Path::new("/x/model.gguf")));
+    }
 
     #[test]
     fn the_real_context_window_is_read_from_props() {

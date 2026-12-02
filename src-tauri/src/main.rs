@@ -56,7 +56,6 @@ fn delete_chat(st: tauri::State<AppState>, id: i64) -> Res<()> {
         } else if m.role == "tool" {
             if let Ok(card) = serde_json::from_str::<snugbolt_core::agent::ToolCard>(&m.content) {
                 if card.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { let _ = std::fs::remove_file(st.undo_dir().join(format!("{}.json", card.id))); }
-                if let Some(name) = card.image.as_deref().filter(|n| safe_image_name(n)) { let _ = std::fs::remove_file(st.images_dir().join(name)); }
             }
         }
     }
@@ -218,13 +217,42 @@ fn list_models(st: tauri::State<AppState>) -> Vec<LocalModel> {
     out
 }
 
+/// Add a model the user already has. `mmproj` is its vision projector (the "image file") when the user chose one; a projector
+/// named after the model, or alone next to it, is found by itself. Returns whether the model can see pictures now.
 #[tauri::command(async)]
-fn import_model(st: tauri::State<AppState>, path: String) -> Res<()> {
+fn import_model(st: tauri::State<AppState>, path: String, mmproj: Option<String>) -> Res<bool> {
     let p = PathBuf::from(&path);
     if !p.is_file() || !p.extension().map(|x| x.eq_ignore_ascii_case("gguf")).unwrap_or(false) { return Err("Choose a .gguf model file.".into()); }
+    if snugbolt_runtime::engine::is_mmproj_name(&p) { return Err("That file is an image add-on (mmproj), not a model. Import the model first, then add this file as its image file.".into()); }
     let mut v = st.external_models();
-    if !v.contains(&path) { v.push(path); }
-    st.save_external_models(&v)
+    if !v.contains(&path) { v.push(path.clone()); }
+    st.save_external_models(&v)?;
+    if let Some(mm) = mmproj { set_model_mmproj_inner(&st, &p, Some(mm))?; }
+    Ok(snugbolt_runtime::engine::mmproj_for(&p).is_some())
+}
+
+fn set_model_mmproj_inner(st: &AppState, model: &std::path::Path, mmproj: Option<String>) -> Res<()> {
+    let mut map = st.mmproj_choices();
+    match mmproj {
+        Some(mm) => {
+            let mp = PathBuf::from(&mm);
+            if !mp.is_file() || !mp.extension().map(|x| x.eq_ignore_ascii_case("gguf")).unwrap_or(false) { return Err("Choose the image file (a .gguf file, usually named mmproj-...).".into()); }
+            if mp == model { return Err("That is the model itself. Choose its image file (mmproj-...gguf).".into()); }
+            map.insert(model.to_path_buf(), mp);
+        }
+        None => { map.remove(model); }
+    }
+    st.save_mmproj_choices(&map)
+}
+
+/// Give an imported model its image file (or, with `None`, take the chosen one away). Returns whether it can see pictures now.
+/// If this model is loaded, the engine must be restarted to use it: the caller reloads it.
+#[tauri::command(async)]
+fn set_model_mmproj(st: tauri::State<AppState>, path: String, mmproj: Option<String>) -> Res<bool> {
+    let p = PathBuf::from(&path);
+    if !st.external_models().contains(&path) && p.parent() != Some(st.models_dir().as_path()) { return Err("That model is not in the list.".into()); }
+    set_model_mmproj_inner(&st, &p, mmproj)?;
+    Ok(snugbolt_runtime::engine::mmproj_for(&p).is_some())
 }
 
 #[tauri::command(async)]
@@ -233,6 +261,7 @@ fn delete_model(st: tauri::State<AppState>, path: String) -> Res<()> {
     let mut ext = st.external_models();
     if ext.contains(&path) {
         ext.retain(|x| x != &path);
+        let mut map = st.mmproj_choices(); if map.remove(&p).is_some() { let _ = st.save_mmproj_choices(&map); }
         return st.save_external_models(&ext); // imported files are only un-listed, never deleted
     }
     if p.parent() != Some(st.models_dir().as_path()) { return Err("That file is not in the Snugbolt models folder.".into()); }
@@ -679,15 +708,9 @@ struct SendOpts {
     think: Option<String>,
     #[serde(default = "yes")]
     interpreter: bool,
-    /// The AI browser (Settings > Connections): its tools are offered to the model.
-    #[serde(default)]
-    browser: bool,
     /// Helper model (sub-agent): the model file it runs on. None = the helper is off.
     #[serde(default)]
     helper_model: Option<String>,
-    /// Show the browser in its own window instead of only in the side panel.
-    #[serde(default)]
-    browser_window: bool,
     /// Automatic re-prompts / retries per answer (None = 3, 0 = off).
     #[serde(default)]
     max_retries: Option<u32>,
@@ -838,12 +861,6 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     let history = st.store.lock().unwrap().messages(opts.chat_id).map_err(err)?;
     let (summary, history) = history_view(&history);
     let rows: Vec<(String, String)> = history.iter().map(|h| (h.role.clone(), h.content.clone())).collect();
-    // The last answer used the browser: a follow-up ("now click Login") may need it again.
-    let browser_recent = {
-        let last_user = rows.iter().rposition(|r| r.0 == "user").unwrap_or(0);
-        let prev_user = rows[..last_user].iter().rposition(|r| r.0 == "user").unwrap_or(0);
-        rows[prev_user..last_user].iter().any(|r| r.0 == "tool" && r.1.contains("\"name\":\"browser_"))
-    };
     let mut msgs: Vec<ChatMsg> = snugbolt_core::agent::history_from_stored(&rows, m == Mode::Code);
     if let Some(sum) = &summary {
         // Chat templates want user and assistant turns to alternate: the summary goes in front of the first user message.
@@ -880,13 +897,10 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
         m.content = format!("{note}{text}").trim().to_string();
     }
     if !opts.no_external && st.mcp_configs().iter().any(|c| c.enabled) { st.mcp_sync(); }
-    // A picture in the new message is answered from the picture: no web search or browser for that message (small vision
+    // A picture in the new message is answered from the picture: no web search for that message (small vision
     // models otherwise go looking for "the picture" online instead of looking at it).
     let pic = image_cost > 0;
-    // The AI browser only when this message asks for it (a screenshot, clicking, logging in...) or the chat is in the middle of
-    // browser work; everything else is answered with web_search / fetch_page. Saves prompt and keeps small models on track.
-    let browser_now = opts.browser && !pic && (snugbolt_core::tools::wants_browser(&opts.text) || browser_recent);
-    let flags = ToolFlags { web: opts.web && !pic, interpreter: opts.interpreter, browser: browser_now, helper: opts.helper_model.is_some(), recoveries: opts.max_retries.unwrap_or(3) as usize, ctx_tokens: ctx };
+    let flags = ToolFlags { web: opts.web && !pic, interpreter: opts.interpreter, helper: opts.helper_model.is_some(), recoveries: opts.max_retries.unwrap_or(3) as usize, ctx_tokens: ctx };
     // The real model name goes into the prompt, so "which model are you?" gets a true answer.
     let model_name = match &opts.cloud {
         Some(sel) => sel.model.clone(),
@@ -920,11 +934,8 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     if !is_cloud { client.thinking = match opts.think.as_deref() { Some("on") => Some(true), Some("off") => Some(false), _ => None }; }
     let mut host = host::TauriHost::new(app.clone(), opts.chat_id, on_event.clone(), ws.roots().first().cloned(), opts.web, opts.search_engine.clone(), std::time::Duration::from_secs(opts.cmd_timeout_secs.unwrap_or(120).clamp(5, 1800)));
     host.origin = origin;
-    host.browser_on = opts.browser;
     host.mcp_on = !opts.no_external;
     host.helper_model = opts.helper_model.as_ref().map(PathBuf::from).filter(|p| p.is_file() && (p.parent() == Some(st.models_dir().as_path()) || st.external_models().iter().any(|e| std::path::Path::new(e) == p.as_path())));
-    host.vision = engine_sees;
-    st.browser_show.store(opts.browser_window, Ordering::Relaxed);
 
     let t0 = std::time::Instant::now();
     let result = run_agent_with(&mut client, &mut host, &ws, m, posture, if m == Mode::Code { opts.max_steps.unwrap_or(m.max_steps()).clamp(2, 100) } else { m.max_steps() }, flags, &mut convo);
@@ -1008,8 +1019,6 @@ fn orphan_pictures(st: &AppState) -> Vec<PathBuf> {
         let chats = store.list_chats().unwrap_or_default();
         chats.iter().flat_map(|c| store.messages(c.id).unwrap_or_default()).flat_map(|m| match m.role.as_str() {
             "user" => snugbolt_core::agent::split_image_markers(&m.content).1,
-            // Browser screenshots shown on tool cards.
-            "tool" => serde_json::from_str::<snugbolt_core::agent::ToolCard>(&m.content).ok().and_then(|c| c.image).into_iter().collect(),
             _ => Vec::new(),
         }).collect()
     };
@@ -1206,32 +1215,6 @@ fn autostart_set(on: bool) -> Res<()> {
     #[cfg(not(windows))]
     let _ = on;
     Ok(())
-}
-
-// ---------- AI browser (side panel) ----------
-#[derive(Serialize)]
-struct BrowserState { available: bool, running: bool, url: String, title: String, tabs: Vec<snugbolt_runtime::browser::TabInfo>, action: Option<snugbolt_runtime::browser::BrowserAction> }
-
-#[tauri::command(async)]
-fn browser_state(st: tauri::State<AppState>) -> BrowserState {
-    let available = snugbolt_runtime::browser::find_executable().is_some();
-    let mut g = st.browser.lock().unwrap();
-    let live = g.as_mut().map(|b| b.is_running()).unwrap_or(false);
-    match g.as_mut() {
-        Some(b) if live => { let tabs = b.tabs().unwrap_or_default(); let i = b.info().ok(); BrowserState { available, running: true, url: i.as_ref().map(|i| i.url.clone()).unwrap_or_default(), title: i.map(|i| i.title).unwrap_or_default(), tabs, action: b.last_action() } }
-        _ => BrowserState { available, running: false, url: String::new(), title: String::new(), tabs: Vec::new(), action: None },
-    }
-}
-
-
-
-
-
-/// Forget everything the AI browser stored (cookies, cache, history).
-#[tauri::command(async)]
-fn browser_clear_data(st: tauri::State<AppState>) -> Res<()> {
-    if let Some(mut b) = st.browser.lock().unwrap().take() { b.stop(); }
-    snugbolt_runtime::browser::Browser::clear_profile(&st.browser_profile()).map_err(err)
 }
 
 /// Temperature guard settings (from Settings > Hardware): on/off and the limits in degrees.
@@ -1452,8 +1435,7 @@ fn main() {
                     let st = handle.state::<AppState>();
                     let running = st.engine.lock().unwrap().as_mut().map(|e| e.is_running()).unwrap_or(false);
                     if running { st.thermal_step(); } else if st.throttle.swap(0, Ordering::Relaxed) > 0 || st.thermal.lock().unwrap().hot.is_some() { *st.thermal.lock().unwrap() = Default::default(); }
-                    st.close_idle_browser(std::time::Duration::from_secs(5 * 60));
-                });
+                                });
             }
             // System tray: closing the window hides it here; click the icon (or Open) to bring it back.
             {
@@ -1502,9 +1484,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             app_info, list_chats, create_chat, rename_chat, delete_chat, pin_chat, search_chats, list_messages, clear_all_data, system_prompt, model_fit,
             hardware_info, system_status, open_path, open_models_folder, engine_status, engine_install, cancel_install, engine_uninstall, reveal_model,
-            recommend_models, benchmark_model, self_test, list_models, import_model, delete_model, hf_search, hf_files, hf_token_status, hf_token_set, hf_token_clear, download_model, cancel_download, load_model, cancel_load, unload_model,
+            recommend_models, benchmark_model, self_test, list_models, import_model, set_model_mmproj, delete_model, hf_search, hf_files, hf_token_status, hf_token_set, hf_token_clear, download_model, cancel_download, load_model, cancel_load, unload_model,
             list_workspaces, add_workspace, remove_workspace, workspace_dir,
-            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, cloud_list, cloud_save, cloud_set_key, cloud_clear_key, cloud_fetch_models, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, web_start, web_stop, web_status, storage_info, clear_cache, export_chats, import_chats, settings_read, settings_write, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update, update_install, autostart_set, set_close_to_tray, set_tray_status, set_thermal, thermal_status, browser_state, compact_chat, browser_clear_data, quit_app, toggle_fullscreen, launched_at_login
+            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, cloud_list, cloud_save, cloud_set_key, cloud_clear_key, cloud_fetch_models, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, web_start, web_stop, web_status, storage_info, clear_cache, export_chats, import_chats, settings_read, settings_write, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update, update_install, autostart_set, set_close_to_tray, set_tray_status, set_thermal, thermal_status, compact_chat, quit_app, toggle_fullscreen, launched_at_login
         ])
         .run(tauri::generate_context!())
         .expect("error while running Snugbolt");
