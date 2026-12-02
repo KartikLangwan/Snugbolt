@@ -161,3 +161,10 @@ Low / High on speed and answers is unmeasured.
 ## Prompt size of the tool lists (measured 2 Dec 2026)
 Tool schemas sent to the model: Chat 193 tokens, Code 619 tokens, Chat with the AI browser offered 688 tokens (the browser tools are sent only for a
 message that asks for the browser, a screenshot, clicking or logging in).
+
+## Context saving inside a run (2 Dec 2026)
+Between turns the history was already lean (earlier tool results are dropped or become one line). Inside a long run, big results the model has
+already used (page text, long command output) are now cut to about 500 characters once the messages use more than half of the window, except the
+two newest, and the model is told it can run the tool again (`compact::clear_stale_results`; the older rule that shortens results at 80% stays).
+Unit-tested: five 3,000-character pages go from 3,791 to 1,967 estimated tokens. **Not measured on a real model**: the real tasks in this file are
+too short to reach half of the window, so the effect on answer quality in very long runs is unmeasured.

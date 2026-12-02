@@ -137,11 +137,39 @@ pub fn shrink_tool_results(msgs: &mut [ChatMsg], limit_tokens: usize) -> usize {
     n
 }
 
+/// Earlier than `shrink_tool_results`, like Claude's context editing: once the messages use more than half of the window, big
+/// results the model has already used (page text, long command output) are cut to a few lines, except the two newest. The model
+/// can run the tool again if it needs the detail. Returns how many were cut.
+pub fn clear_stale_results(msgs: &mut [ChatMsg], window_tokens: usize) -> usize {
+    if window_tokens == 0 || tokens(msgs) <= window_tokens / 2 { return 0; }
+    let idx: Vec<usize> = msgs.iter().enumerate().filter(|(_, m)| m.role == "tool" && m.content.chars().count() > 1500).map(|(i, _)| i).collect();
+    let mut n = 0;
+    for &i in idx.iter().rev().skip(2).rev() {
+        let short: String = msgs[i].content.chars().take(500).collect();
+        msgs[i].content = format!("{short}\n...[older result cut to save room: run the tool again if you need the rest]");
+        n += 1;
+    }
+    n
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn m(role: &str, t: &str) -> ChatMsg { ChatMsg::new(role, t) }
+
+    #[test]
+    fn old_big_results_are_cut_once_half_the_window_is_used_and_the_newest_two_stay_whole() {
+        let mut msgs = vec![m("system", "s"), m("user", "find it")];
+        for i in 0..5 { msgs.push(m("tool", &format!("page {i} {}", "word ".repeat(600)))); }
+        assert_eq!(clear_stale_results(&mut msgs, 100_000), 0, "plenty of room: nothing is touched");
+        let before = tokens(&msgs);
+        assert_eq!(clear_stale_results(&mut msgs, before * 2 - 10), 3, "over half: the three oldest big ones are cut");
+        assert!(msgs[2].content.contains("older result cut") && msgs[2].content.starts_with("page 0"));
+        assert!(!msgs[5].content.contains("cut to save") && !msgs[6].content.contains("cut to save"), "the newest two stay whole");
+        assert!(tokens(&msgs) < before * 6 / 10, "{} -> {}", before, tokens(&msgs));
+        assert_eq!(clear_stale_results(&mut msgs, before * 2 - 10), 0, "small results are left alone");
+    }
 
     #[test]
     fn compaction_starts_near_the_end_of_any_window() {

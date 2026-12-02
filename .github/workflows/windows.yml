@@ -62,6 +62,7 @@ jobs:
             - **Snugbolt Lite, Mid and High**: three models under Snugbolt's own names on the first screen (Lite: Ministral 3 3B, Mid: Qwen3.5 9B, High: gpt-oss 20B). Each was checked on real multi-step tasks and gets its own short start-up line; the app says which open model it is based on. The prompt and settings are tuned, the model itself is not changed. The best tier for your PC is marked.
             - **Reasoning effort**: for models that have it (like gpt-oss) the + menu shows Auto / Low / Medium / High. Other models run as before.
             - **Vision models can be imported**: after you import a model file, Snugbolt asks for its image file (`mmproj-...gguf`); you can also add or change it later with the picture button on the model's row.
+            - **Less context in long runs**: big page results the model has already used are cut once half of the window is full (it can run the tool again).
             - **AI browser**: works in the background as in 1.4.3; its screenshots show small in the chat ("Looking at the page") and open full size on a click.
 
             **Before, in 1.4.3:**

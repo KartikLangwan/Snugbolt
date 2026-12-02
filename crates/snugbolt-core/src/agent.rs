@@ -429,7 +429,7 @@ pub fn run_agent_with(llm: &mut dyn Llm, host: &mut dyn Host, ws: &Workspace, mo
             msgs.push(ChatMsg::new("user", &format!("{why} No more tools now. Answer with what you have: what you found or did, what is still open, and that the user can type \"continue\" to go on.")));
         }
         // Near the end of the context window: shorten old tool results so the run can go on.
-        if flags.ctx_tokens > 0 { crate::compact::shrink_tool_results(msgs, flags.ctx_tokens * 80 / 100); }
+        if flags.ctx_tokens > 0 { crate::compact::clear_stale_results(msgs, flags.ctx_tokens); crate::compact::shrink_tool_results(msgs, flags.ctx_tokens * 80 / 100); }
         let result = {
             let mut on_delta = |d: Delta| match d {
                 Delta::Text(t) => host.emit(&StreamEvent::Token { text: t.to_string() }),
