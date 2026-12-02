@@ -15,6 +15,8 @@ pub struct ChatClient {
     pub cancel: Arc<AtomicBool>,
     /// `Some(false)` asks reasoning models not to think; `Some(true)` asks them to; `None` = model default.
     pub thinking: Option<bool>,
+    /// "low" | "medium" | "high" for models whose template has a reasoning-effort setting (local engine only).
+    pub effort: Option<String>,
     /// Path appended to `base_url`. The local engine serves `/v1/...`; cloud base URLs already end in the version.
     pub path: String,
     /// Shown in network activity for cloud requests.
@@ -27,12 +29,12 @@ pub struct ChatClient {
 
 impl ChatClient {
     pub fn local(base_url: String, cancel: Arc<AtomicBool>) -> Self {
-        Self { base_url, api_key: Some(crate::engine::engine_key().to_string()), model: "local".into(), temperature: 0.7, cancel, thinking: None, path: "/v1/chat/completions".into(), purpose: None, max_tokens: None, throttle: None }
+        Self { base_url, api_key: Some(crate::engine::engine_key().to_string()), model: "local".into(), temperature: 0.7, cancel, thinking: None, effort: None, path: "/v1/chat/completions".into(), purpose: None, max_tokens: None, throttle: None }
     }
 
     /// A cloud (or other remote) OpenAI-compatible endpoint with the user's own key.
     pub fn cloud(base_url: &str, key: String, model: String, cancel: Arc<AtomicBool>) -> Self {
-        Self { base_url: base_url.trim_end_matches('/').to_string(), api_key: Some(key), model, temperature: 0.7, cancel, thinking: None, path: "/chat/completions".into(), purpose: Some(if crate::cloud::is_lan(base_url) { "Network chat".into() } else { "Cloud chat".into() }), max_tokens: None, throttle: None }
+        Self { base_url: base_url.trim_end_matches('/').to_string(), api_key: Some(key), model, temperature: 0.7, cancel, thinking: None, effort: None, path: "/chat/completions".into(), purpose: Some(if crate::cloud::is_lan(base_url) { "Network chat".into() } else { "Cloud chat".into() }), max_tokens: None, throttle: None }
     }
 }
 
@@ -124,9 +126,12 @@ impl Llm for ChatClient {
             body["max_tokens"] = json!(n);
         }
         // `purpose` is set only for servers that are not this app's own engine.
-        if let (Some(on), None) = (self.thinking, &self.purpose) {
-            // Chat templates of reasoning models (Qwen3 and others) read this switch; others ignore it.
-            body["chat_template_kwargs"] = json!({ "enable_thinking": on });
+        if self.purpose.is_none() && (self.thinking.is_some() || self.effort.is_some()) {
+            // Chat templates of reasoning models (Qwen3, gpt-oss and others) read these switches; others ignore them.
+            let mut kw = serde_json::Map::new();
+            if let Some(on) = self.thinking { kw.insert("enable_thinking".into(), json!(on)); }
+            if let Some(e) = self.effort.as_deref().filter(|e| matches!(*e, "low" | "medium" | "high")) { kw.insert("reasoning_effort".into(), json!(e)); }
+            body["chat_template_kwargs"] = Value::Object(kw);
         }
         // The local engine must never be reached through a proxy; cloud providers may be.
         let agent = if crate::cloud::is_lan(&self.base_url) { crate::http_local() } else { crate::http() };
@@ -414,6 +419,27 @@ mod tests {
         let r = c.complete(&[ChatMsg::new("user", "hi")], None, &mut |_| {}).unwrap();
         assert!(r.content.is_empty());
         assert!(t0.elapsed() < std::time::Duration::from_secs(2), "stop took {:?}", t0.elapsed());
+    }
+
+    #[test]
+    fn local_effort_reaches_the_template_and_a_cloud_provider_never_gets_it() {
+        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n".to_string();
+        let (url, h) = serve_once("200 OK", "text/event-stream", sse.clone());
+        let mut c = ChatClient::local(url.trim_end_matches("/v1").to_string(), Arc::new(AtomicBool::new(false)));
+        c.effort = Some("high".into());
+        let _ = c.complete(&[ChatMsg::new("user", "hi")], None, &mut |_| {});
+        let req = h.join().unwrap();
+        assert!(req.contains("\"reasoning_effort\":\"high\"") && !req.contains("enable_thinking"), "{req}");
+        let (url, h) = serve_once("200 OK", "text/event-stream", sse.clone());
+        let mut c = ChatClient::local(url.trim_end_matches("/v1").to_string(), Arc::new(AtomicBool::new(false)));
+        c.effort = Some("loud".into());
+        let _ = c.complete(&[ChatMsg::new("user", "hi")], None, &mut |_| {});
+        assert!(!h.join().unwrap().contains("reasoning_effort"), "only low, medium or high are sent");
+        let (url, h) = serve_once("200 OK", "text/event-stream", sse);
+        let mut c = ChatClient::cloud(&url, "k".into(), "m".into(), Arc::new(AtomicBool::new(false)));
+        c.effort = Some("high".into());
+        let _ = c.complete(&[ChatMsg::new("user", "hi")], None, &mut |_| {});
+        assert!(!h.join().unwrap().contains("reasoning_effort"));
     }
 
     #[test]

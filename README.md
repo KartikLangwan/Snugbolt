@@ -69,6 +69,7 @@ may ask you to confirm the first time.
 - Optional cloud providers with your own key, stored in the Windows Credential Manager; one warning before the first cloud message, never a silent switch
 - **Browser access** like Ollama's local server (off by default, protected by a token)
 - MCP tool servers, off until you enable them
+- **AI browser** (off by default): when you ask for it ("open the browser", a screenshot, clicking, logging in), the AI opens pages in the background with your Edge or Chrome and an empty profile; it reads, clicks, types, scrolls and takes screenshots that show right in the chat (click for full size); other questions use web search; pages on this PC or your network are never opened by it
 - An app menu (File, Edit, View, Go, Help) with full screen, zoom and keyboard shortcuts; / commands such as /goal, /compact, /think, /copy
 - **Helper model** (off by default): a small second model that does lookups for the main one
 - A context slider (4k to 128k) with the memory each size needs; 10k to 20k by default, chosen for your PC

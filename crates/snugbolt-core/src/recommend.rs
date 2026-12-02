@@ -81,7 +81,7 @@ pub const CANDIDATES: &[Candidate] = &[
     c("unsloth/Qwen3.5-4B-GGUF", "Qwen3.5 4B", Role::General, 56, "Balanced everyday model: thinks, steady with tools in real tasks, sees pictures", 4.0, 4.0, false).checked("6/6").agent("3/3"),
     c("ibm-granite/granite-4.2-8b-GGUF", "Granite 4.2 8B", Role::Quality, 62, "IBM's mid-size model: steady with tools and long documents (slower: dense)", 8.0, 8.0, false).checked("6/6"),
     c("mistralai/Ministral-3-8B-Instruct-2512-GGUF", "Ministral 3 8B", Role::Quality, 66, "Mistral's 8B: strong tool use and writing, sees pictures", 8.0, 8.0, false).checked("6/6"),
-    c("unsloth/Qwen3.5-9B-GGUF", "Qwen3.5 9B", Role::Quality, 70, "Strong all-rounder with reasoning and pictures", 9.0, 9.0, false).checked("6/6"),
+    c("unsloth/Qwen3.5-9B-GGUF", "Qwen3.5 9B", Role::Quality, 70, "Strong all-rounder with reasoning and pictures", 9.0, 9.0, false).checked("6/6").agent("3/3"),
     c("ggml-org/gpt-oss-20b-GGUF", "gpt-oss 20B (MoE)", Role::Quality, 75, "Best reasoning for a 16 GB PC: only 3.6B of 21B active, so it runs about as fast as a 3B; excellent with tools", 21.0, 3.6, true).checked("6/6").agent("3/3"),
     c("unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF", "Qwen3 30B-A3B (MoE)", Role::Quality, 85, "Large-model answers with only 3B active: fast and excellent with tools; about 19 GB, needs 24 GB memory", 30.5, 3.3, true),
     h("unsloth/Nemotron-3-Nano-30B-A3B-GGUF", "Nemotron 3 Nano 30B-A3B (MoE)", Role::Quality, 90, "NVIDIA's hybrid Mamba MoE: strong agent model, only 3B active; needs about 32 GB memory", 31.6, 3.2, true),

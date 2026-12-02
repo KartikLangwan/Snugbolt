@@ -4,6 +4,7 @@
 pub mod mcp;
 pub mod docs;
 pub mod applog;
+pub mod browser;
 pub mod cloud;
 pub mod secrets;
 pub mod engine;

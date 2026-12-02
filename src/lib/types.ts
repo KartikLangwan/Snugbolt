@@ -5,7 +5,7 @@ export type Posture = "plan" | "ask" | "accept_edits" | "full";
 
 export interface Hardware { cpu_name: string; cpu_threads: number; ram_mb: number; gpu_name: string | null; vram_mb: number }
 export interface EngineStatus { installed: boolean; version: string | null; running: boolean; model: string | null; loading: boolean; load_ms: number; ctx?: number; /** An install is running right now (survives the page reloading). */ installing?: boolean; /** An install was made earlier but llama-server is gone (antivirus, manual delete). */ broken?: boolean }
-export interface LocalModel { id: string; path: string; size_bytes: number; external: boolean; vision?: boolean; /** One of Snugbolt's own tiers (Lite, Mid, High). */ tier?: "lite" | "mid" | "high" | null; /** Chat template knows tools (from the file header). */ tools?: boolean | null }
+export interface LocalModel { id: string; path: string; size_bytes: number; external: boolean; vision?: boolean; /** The chat template has a reasoning-effort setting. */ effort?: boolean; /** One of Snugbolt's own tiers (Lite, Mid, High). */ tier?: "lite" | "mid" | "high" | null; /** Chat template knows tools (from the file header). */ tools?: boolean | null }
 export interface HfModel { id: string; downloads: number; likes: number; updated: string }
 export interface HfFile { name: string; size_bytes: number }
 export interface DownloadEvent { id: string; done: number; total: number; state: "running" | "done" | "error" | "cancelled"; error?: string | null; /** Bytes per second over the last seconds (added by the app, not by Rust). */ rate?: number }
@@ -26,6 +26,8 @@ export interface ToolCard {
   summary?: string | null;
   output?: string | null;
   diff?: DiffLine[] | null;
+  /** A browser screenshot for the user: a stored chat picture's file name. */
+  image?: string | null;
 }
 
 export type StreamEvent =
@@ -67,13 +69,19 @@ export interface ChatSendArgs {
   cmdTimeoutSecs?: number;
   projectInstructions?: boolean;
   think?: "auto" | "on" | "off";
+  /** Reasoning effort, only for a model whose template has the setting ("auto" = its own default). */
+  effort?: "auto" | "low" | "medium" | "high";
   interpreter?: boolean;
   /** Automatic re-prompts / retries per answer (default 3, 0 = off). */
   maxRetries?: number;
   /** A small model that writes compaction summaries ("" = the main model). */
   compactModel?: string;
+  /** The AI browser is on (Settings > Connections). */
+  browser?: boolean;
   /** Path of the helper model file; undefined = the helper is off. */
   helperModel?: string;
+  /** Show the AI browser in its own window too. */
+  browserWindow?: boolean;
   customInstructions?: string;
   /** Send this answer to a cloud provider (only when the user picked a cloud model). */
   cloud?: { provider: string; model: string };
@@ -96,6 +104,10 @@ export type SelfTestEvent = { type: "progress"; done: number; total: number } | 
 
 export interface SystemUsage { ram_free_mb: number; ram_total_mb: number; vram_free_mb: number | null }
 
+export interface BrowserTab { id: string; title: string; url: string; active: boolean }
+/** What the AI just did in the browser (page pixels for clicks and typing). */
+export interface BrowserAction { kind: "open" | "click" | "type" | "scroll" | "key"; label: string; x: number | null; y: number | null; at: number }
+export interface BrowserState { available: boolean; running: boolean; url: string; title: string; tabs?: BrowserTab[]; action?: BrowserAction | null }
 export interface PageInfo { url: string; title: string }
 
 export interface ThermalStatus { gpu_c: number | null; cpu_c: number | null; hot: "gpu" | "cpu" | null; delay_ms: number; gpu_limit: number; cpu_limit: number; guard: boolean }

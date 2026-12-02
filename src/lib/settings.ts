@@ -37,6 +37,8 @@ export interface Settings {
   maxSteps: number;
   maxRetries: number;
   closeToTray: boolean;
+  /** The AI browser (side panel, tools for the model). Off by default. */
+  aiBrowser: boolean;
   /** Temperature guard: slows the model down when the graphics card or processor gets too hot. */
   /** Store the context cache in 8 bits (about half the memory, tiny quality cost). */
   kvQuant: boolean;
@@ -48,6 +50,7 @@ export interface Settings {
   /** The helper model (sub-agent): which installed model file, and whether it is switched on for chats. */
   helperModel: string;
   helperOn: boolean;
+  browserWindow: boolean;
   /** The start-up context size was chosen for this PC once; after that it is the user's. */
   contextSet: boolean;
   projectInstructions: boolean;
@@ -55,6 +58,8 @@ export interface Settings {
   /** Code mode: the project new sessions start in (one of the added folders). */
   activeProject: string;
   thinking: string;
+  /** Reasoning effort for models that have the setting: auto | low | medium | high. */
+  effort: string;
   customInstructions: string;
   welcomeDone: boolean;
   updateCheck: boolean;
@@ -112,6 +117,7 @@ export const DEFAULTS: Settings = {
   maxSteps: 40,
   maxRetries: 5,
   closeToTray: false,
+  aiBrowser: false,
   kvQuant: false,
   thermalGuard: true,
   thermalGpu: true,
@@ -120,11 +126,13 @@ export const DEFAULTS: Settings = {
   cpuLimit: 90,
   helperModel: "",
   helperOn: false,
+  browserWindow: false,
   contextSet: false,
   projectInstructions: true,
   interpreter: true,
   activeProject: "",
   thinking: "auto",
+  effort: "auto",
   customInstructions: "",
   welcomeDone: false,
   updateCheck: true,

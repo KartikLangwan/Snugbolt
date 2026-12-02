@@ -15,6 +15,7 @@ sysinfo = { version = "0.32", default-features = false, features = ["system", "c
 boa_engine = "0.20"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 pdf-extract = "0.12"
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
 # Checks downloaded engine and update files against the SHA-256 GitHub publishes (already in the tree through Tauri).
 sha2 = "0.10"
 # OS random numbers for the engine's local access key.

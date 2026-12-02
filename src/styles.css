@@ -795,6 +795,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 .md.live > .md-part:last-child > :last-child::after { content: ""; display: inline-block; width: 8px; height: 16px; margin-left: 3px; vertical-align: -2px; border-radius: 2px; background: var(--bolt); animation: blink 1s steps(2) infinite; }
 .md.live > .md-part::after { content: none; display: none; }
 .md.live > :last-child::after, .md.live > .md-part:last-child > :last-child::after { animation: none; opacity: .7; } /* a steady cursor: a blinking one restarts its animation on every redraw */
+/* AI browser panel: tab strip, address pill, page picture. */
 /* A chat that is answering (sidebar): three dots that rise in turn, a few steps a second. */
 .busy-dots { display: inline-flex; align-items: center; gap: 2px; height: 12px; flex: none; }
 .busy-dots i { width: 4px; height: 4px; border-radius: 50%; background: var(--blue); animation: busy-dot 1.1s steps(6) infinite; }
@@ -842,5 +843,17 @@ body.resizing { cursor: col-resize; user-select: none; }
 .summary-card .sc-head > svg:first-child { color: var(--blue); } .summary-card .sc-head > svg:last-child { margin-left: auto; color: var(--muted); }
 .summary-card .sc-head .muted { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .summary-card .sc-body { white-space: pre-wrap; padding: 0 14px 12px 34px; font-size: 13px; color: var(--muted); }
+/* The AI at work in the browser panel: an activity line and a cursor that glides to where it clicks or types. */
 
+/* Browser screenshots on tool cards, and full-size view */
+.tc-shot { display: block; margin: 0 10px 10px; padding: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--panel-2); cursor: zoom-in; max-width: min(520px, calc(100% - 20px)); }
+.tc-shot img { display: block; width: 100%; height: auto; max-height: 340px; object-fit: cover; object-position: top; }
+.tc-shot.loading { height: 160px; cursor: default; }
+.tc-shot-missing { margin: 0 10px 10px; font-size: 12.5px; }
+.lightbox { position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, 0.78); display: grid; place-items: center; padding: 24px; cursor: zoom-out; }
+.lightbox img { max-width: 100%; max-height: 100%; border-radius: 8px; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5); }
+.lightbox-x { position: absolute; top: 14px; right: 14px; width: 36px; height: 36px; border-radius: 50%; border: 0; background: rgba(255, 255, 255, 0.14); color: #fff; display: grid; place-items: center; cursor: pointer; }
+.lightbox-x:hover { background: rgba(255, 255, 255, 0.26); }
 .md .link-host { color: var(--muted); font-size: 0.86em; }
+.tc-shot.small { max-width: 240px; }
+.tc-shot.small img { max-height: 150px; }

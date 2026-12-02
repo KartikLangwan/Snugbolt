@@ -6,7 +6,7 @@ and "Recommended" goes to the strongest tier that runs well here). The rest of t
 | Tier | Based on | Kind | Why it was chosen (measured in this repo, see the tables below) |
 |---|---|---|---|
 | Snugbolt Lite | Ministral 3 3B (Mistral AI) | dense, under 5B | 6/6 tools, 3/3 real multi-step tasks, 3/3 own-app questions, 9.9 words/s on the CPU; faster than the other 3/3 small models. Granite 4.0 H-Tiny is faster (18.7) but was unreliable with tools; Qwen3.5 2B failed 0/3 "own app" questions |
-| Snugbolt Mid | Qwen3.5 9B (Alibaba Qwen) | dense, under 10B | 6/6 tools; reasoning and pictures; the multi-step result is in the section below |
+| Snugbolt Mid | Qwen3.5 9B (Alibaba Qwen) | dense, under 10B | 6/6 tools; reasoning and pictures; **3/3 real multi-step tasks and 3/3 own-app questions, run on 2 Dec 2026 with the Mid style line** (383 s for the three tasks on the 4-core CPU, speed not measured separately; earlier 4.9 words/s) |
 | Snugbolt High | gpt-oss 20B (OpenAI, open weights) | MoE, 3.6B of 21B active | 6/6 tools, 3/3 real tasks, 3/3 own-app questions, 10.9 words/s on the CPU; the best reasoning that fits a 16 GB PC |
 
 **What "tuned" means.** The weights are not changed (no fine-tune). For each tier the app adds one line to the start-up prompt
@@ -150,3 +150,14 @@ Default choice: the most capable model that fits the GPU; on CPU it must also be
   keep dense layers on the GPU and push expert weights to the CPU for MoE models; this should be confirmed on a Windows GPU PC.
 - GPU speed of every model. Their numbers are estimates from the formula above.
 - The vision projector of Ministral 3 and Qwen3.6 (only SmolVLM and Qwen3.5 4B were run).
+
+## Reasoning effort (2 Dec 2026)
+The app reads the model file's chat template. If it has a `reasoning_effort` setting (gpt-oss has one), the + menu shows Auto / Low / Medium /
+High and the choice is sent with each message (`chat_template_kwargs.reasoning_effort`, local engine only; never to a cloud provider). Models
+without the setting (Qwen, Ministral, Granite...) run exactly as before and show no choice. Covered by unit tests (template detection, request body)
+and the mock-backend e2e test. **Not measured on a real gpt-oss 20B** (12 GB download did not fit the test machine), so the real effect of
+Low / High on speed and answers is unmeasured.
+
+## Prompt size of the tool lists (measured 2 Dec 2026)
+Tool schemas sent to the model: Chat 193 tokens, Code 619 tokens, Chat with the AI browser offered 688 tokens (the browser tools are sent only for a
+message that asks for the browser, a screenshot, clicking or logging in).

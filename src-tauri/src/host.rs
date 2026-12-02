@@ -50,6 +50,11 @@ pub struct AppState {
     pub web: Mutex<Option<crate::web::WebServer>>,
     /// The window's close button hides the app to the tray (true) or minimises it to the taskbar (false, the default).
     pub close_to_tray: AtomicBool,
+    /// The AI browser (started on first use) and whether it shows its own window.
+    pub browser: Mutex<Option<snugbolt_runtime::browser::Browser>>,
+    pub browser_show: AtomicBool,
+    /// When the AI browser was last used: it is closed after a few idle minutes (it holds a few hundred MB of memory).
+    pub browser_used: Mutex<std::time::Instant>,
     /// The helper model (sub-agent): a small second engine, started on first use when memory allows.
     pub helper: Mutex<Option<Engine>>,
     /// Temperature guard: pause (ms) per received token, the guard\'s settings and the last reading.
@@ -83,7 +88,7 @@ impl AppState {
             store: Mutex::new(store), data_dir, portable, hardware: Mutex::new(None), engine: Mutex::new(None), opts: Mutex::new(EngineOpts::default()),
             loading: AtomicBool::new(false), busy: AtomicBool::new(false), installing: AtomicBool::new(false), cancel: Arc::new(AtomicBool::new(false)), install_cancel: AtomicBool::new(false), load_cancel: AtomicBool::new(false),
             approvals: Mutex::new(HashMap::new()), downloads: Mutex::new(HashMap::new()), search_cache: Mutex::new(QueryCache::default()), term_busy: AtomicBool::new(false), term_cancel: AtomicBool::new(false), term_cwd: Mutex::new(HashMap::new()),
-            secrets: Arc::new(Keychain), mcp: Mutex::new(HashMap::new()), mcp_errors: Mutex::new(HashMap::new()), mcp_cache: Mutex::new(None), mcp_failed_at: Mutex::new(HashMap::new()), web: Mutex::new(None), close_to_tray: AtomicBool::new(false),  helper: Mutex::new(None),
+            secrets: Arc::new(Keychain), mcp: Mutex::new(HashMap::new()), mcp_errors: Mutex::new(HashMap::new()), mcp_cache: Mutex::new(None), mcp_failed_at: Mutex::new(HashMap::new()), web: Mutex::new(None), close_to_tray: AtomicBool::new(false), browser: Mutex::new(None), browser_show: AtomicBool::new(false), browser_used: Mutex::new(std::time::Instant::now()), helper: Mutex::new(None),
             throttle: Arc::new(std::sync::atomic::AtomicU32::new(0)), thermal_on: AtomicBool::new(true), thermal_gpu: AtomicBool::new(true), thermal_cpu: AtomicBool::new(true), gpu_limit: std::sync::atomic::AtomicU32::new(snugbolt_runtime::thermal::DEFAULT_GPU_LIMIT), cpu_limit: std::sync::atomic::AtomicU32::new(snugbolt_runtime::thermal::DEFAULT_CPU_LIMIT), thermal: Mutex::new(ThermalStatus::default()),
         }
     }
@@ -172,6 +177,19 @@ impl AppState {
         let r = cl.lock().unwrap().call(&tool, args, Duration::from_secs(120));
         r
     }
+    pub fn browser_profile(&self) -> PathBuf { self.data_dir.join("browser-profile") }
+    /// Run something with the AI browser, starting it first if it is not running (Edge or Chrome, empty profile).
+    pub fn with_browser<R>(&self, f: impl FnOnce(&mut snugbolt_runtime::browser::Browser) -> Result<R, String>) -> Result<R, String> {
+        use snugbolt_runtime::browser::{find_executable, Browser};
+        let mut g = self.browser.lock().unwrap();
+        *self.browser_used.lock().unwrap() = std::time::Instant::now();
+        if g.as_mut().map(|b| !b.is_running()).unwrap_or(true) {
+            let exe = find_executable().ok_or("No Microsoft Edge or Google Chrome was found on this PC. Install one of them to use the AI browser.")?;
+            *g = None;
+            *g = Some(Browser::start(&exe, &self.browser_profile(), !self.browser_show.load(Ordering::Relaxed))?);
+        }
+        f(g.as_mut().expect("started above"))
+    }
     /// Write a conversation summary (compaction). `base` is the main engine; with `compact_model` a small model is started
     /// just for this and stopped right after, so the main model's memory and speed are not touched.
     pub fn summarize(&self, base: &str, compact_model: Option<&str>, transcript: &str) -> Result<String, String> {
@@ -223,10 +241,19 @@ impl AppState {
         self.throttle.store(delay, Ordering::Relaxed);
         *self.thermal.lock().unwrap() = ThermalStatus { gpu_c: t.gpu_c, cpu_c: t.cpu_c, hot, delay_ms: delay, gpu_limit: gl, cpu_limit: cl, guard };
     }
-    /// Stop everything this app started: the engine, the helper engine (no processes are left behind).
+    /// Close the AI browser when nothing used it for `idle` (it starts again by itself on the next browser step).
+    /// `try_lock`: a browser step in progress holds the lock, and is never interrupted.
+    pub fn close_idle_browser(&self, idle: Duration) {
+        if self.busy.load(Ordering::SeqCst) || self.browser_used.lock().unwrap().elapsed() < idle { return; }
+        if let Ok(mut g) = self.browser.try_lock() {
+            if let Some(mut b) = g.take() { b.stop(); snugbolt_runtime::applog::info("AI browser closed after being idle"); }
+        }
+    }
+    /// Stop everything this app started: the engine, the helper engine and the AI browser (no processes are left behind).
     pub fn stop_all(&self) {
         if let Some(mut e) = self.engine.lock().unwrap().take() { e.stop(); }
         if let Some(mut h) = self.helper.lock().unwrap().take() { h.stop(); }
+        if let Some(mut b) = self.browser.lock().unwrap().take() { b.stop(); }
     }
     pub fn models_dir(&self) -> PathBuf { self.data_dir.join("models") }
     pub fn images_dir(&self) -> PathBuf { self.data_dir.join("images") }
@@ -300,8 +327,14 @@ pub struct TauriHost {
     seg: String,
     think_seg: String,
     card_msgs: HashMap<String, i64>,
+    /// The AI browser is on for this request, and the model can see pictures (so screenshots are sent as pictures).
+    pub browser_on: bool,
+    pub vision: bool,
     /// The model file the helper (sub-agent) runs on, when the helper is on.
     pub helper_model: Option<PathBuf>,
+    pending_image: Option<String>,
+    /// A screenshot stored for the user, put on the tool card of the step that took it.
+    card_image: Option<String>,
     /// MCP servers may be used for this request (off for messages from browser access).
     pub mcp_on: bool,
 }
@@ -336,7 +369,7 @@ impl TauriHost {
     }
 
     pub fn new(app: AppHandle, chat_id: i64, channel: Channel<StreamEvent>, root: Option<PathBuf>, web: bool, engine: String, cmd_timeout: Duration) -> Self {
-        Self { app, chat_id, channel, root, web, engine, cmd_timeout, origin: "local".into(), seg: String::new(), think_seg: String::new(), card_msgs: HashMap::new(), helper_model: None, mcp_on: true }
+        Self { app, chat_id, channel, root, web, engine, cmd_timeout, origin: "local".into(), seg: String::new(), think_seg: String::new(), card_msgs: HashMap::new(), browser_on: false, vision: false, helper_model: None, pending_image: None, card_image: None, mcp_on: true }
     }
     fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) }
 
@@ -455,6 +488,57 @@ impl Host for TauriHost {
         web::fetch_page_text(url, 6000)
     }
 
+    fn browser(&mut self, action: &str, args: &[String]) -> Result<String, String> {
+        if !self.browser_on { return Err("The AI browser is turned off in Settings > Connections.".into()); }
+        self.card_image = None; // a picture belongs only to the step that took it
+        let st = self.app.state::<AppState>();
+        let r = match action {
+            "browser_open" => st.with_browser(|b| { b.navigate(&args[0])?; b.read() }),
+            "browser_read" => st.with_browser(|b| b.read()),
+            "browser_tab" => st.with_browser(|b| {
+                let a = args[0].trim();
+                let (verb, rest) = a.split_once(char::is_whitespace).map(|(v, r)| (v.to_lowercase(), r.trim().to_string())).unwrap_or((a.to_lowercase(), String::new()));
+                let n = || rest.trim_start_matches('#').parse::<usize>().ok().filter(|n| *n >= 1).map(|n| n - 1).ok_or_else(|| "Give the tab number, for example 'switch 2' (see 'list').".to_string());
+                match verb.as_str() {
+                    "new" | "open" => { b.new_tab(Some(&rest).filter(|r| !r.is_empty()).map(|r| r.as_str()), false)?; Ok(format!("Opened a new tab.\n{}\n\n{}", b.tabs_text()?, if rest.is_empty() { String::new() } else { b.read()? })) }
+                    "switch" | "go" | "show" => { b.switch_tab(n()?)?; Ok(format!("Switched.\n{}\n\n{}", b.tabs_text()?, b.read()?)) }
+                    "close" => { b.close_tab(n()?)?; Ok(format!("Closed.\n{}", b.tabs_text()?)) }
+                    _ => Ok(format!("Open tabs:\n{}", b.tabs_text()?)),
+                }
+            }),
+            "browser_scroll" => st.with_browser(|b| b.scroll_page(&args[0])),
+            "browser_press" => st.with_browser(|b| { b.press(args[0].trim())?; let i = b.info()?; Ok(format!("Pressed {}. Now on: {} ({})", args[0].trim(), i.title, i.url)) }),
+            "browser_click" => st.with_browser(|b| { let r = b.click(&args[0])?; Ok(format!("{r}\n{}", b.read().unwrap_or_default())) }),
+            "browser_type" => st.with_browser(|b| { let r = b.type_text(&args[0], &args[1])?; Ok(format!("{r}\n{}", b.read().unwrap_or_default())) }),
+            "browser_screenshot" => {
+                // A screenshot of an empty tab helps nobody: say what to do instead.
+                let (blank, shot, text) = st.with_browser(|b| {
+                    let i = b.info()?;
+                    if i.url == "about:blank" || i.url.is_empty() { return Ok((true, String::new(), String::new())); }
+                    Ok((false, b.screenshot_settled()?, b.read()?))
+                })?;
+                if blank { return Err("No page is open in the browser yet. Call browser_open with the address first, then take the screenshot.".into()); }
+                // The user sees every screenshot in the chat (as in Claude), whatever model is answering.
+                match crate::store_picture(&st.images_dir(), &shot) { Ok(name) => self.card_image = Some(name), Err(e) => snugbolt_runtime::applog::log("WARN", &format!("screenshot not stored: {e}")) }
+                if self.vision {
+                    self.pending_image = Some(shot);
+                    Ok("The screenshot is shown to the user in the chat and follows as a picture in the next message. The page text is also here:\n".to_string() + &text.chars().take(1500).collect::<String>())
+                } else {
+                    Ok(format!("The screenshot is shown to the user in the chat. This model cannot see pictures, so here is the page as text:\n{text}"))
+                }
+            }
+            other => Err(format!("unknown browser action: {other}")),
+        };
+        // With no browser panel, the user follows the AI through a small picture of the page after each action it takes
+        // (shown on the step's card; never sent to the model). An explicit screenshot already carries its own picture.
+        if r.is_ok() && self.card_image.is_none() && matches!(action, "browser_open" | "browser_click" | "browser_type" | "browser_press" | "browser_scroll" | "browser_tab") {
+            if let Ok(shot) = st.with_browser(|b| { let i = b.info()?; if i.url == "about:blank" { Err(String::new()) } else { b.screenshot() } }) {
+                if let Ok(name) = crate::store_picture(&st.images_dir(), &shot) { self.card_image = Some(name); }
+            }
+        }
+        r
+    }
+
     fn helper(&mut self, task: &str) -> Result<String, String> {
         use snugbolt_core::{agent::{run_agent_with, ChatMsg}, permissions::Posture, tools::{Mode, ToolFlags}, workspace::Workspace};
         let model = self.helper_model.clone().ok_or("No helper model is chosen in Settings > AI & Models.")?;
@@ -471,10 +555,12 @@ impl Host for TauriHost {
             ChatMsg::new("system", "You are a helper for another AI. Do only the task you are given. Use your tools to read files if you need to (you cannot change anything). Reply with at most 8 short lines of facts, no preamble."),
             ChatMsg::new("user", task),
         ];
-        let flags = ToolFlags { web: false, interpreter: false, helper: false, recoveries: 1, ctx_tokens: 8192 };
+        let flags = ToolFlags { web: false, interpreter: false, browser: false, helper: false, recoveries: 1, ctx_tokens: 8192 };
         let out = run_agent_with(&mut client, &mut mini, &ws, mode, Posture::Plan, 6, flags, &mut msgs)?;
         let text: String = out.final_text.trim().chars().take(1500).collect();
         Ok(if text.is_empty() { "(the helper had nothing to report)".into() } else { format!("Helper report (from a small model, check anything important):\n{text}") })
     }
 
+    fn take_browser_image(&mut self) -> Option<String> { self.pending_image.take() }
+    fn take_card_image(&mut self) -> Option<String> { self.card_image.take() }
 }

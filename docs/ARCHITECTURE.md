@@ -31,6 +31,28 @@ force a plain answer. Tool schemas are sent only for the active mode and enabled
 - **Pictures**: stored as small JPEG files, referenced by `[[image: name]]` markers in the message; sent as image parts when
   the loaded model has a projector (`<model>.mmproj.gguf` next to it, passed as `--mmproj`).
 
+## The AI browser (runtime/browser.rs)
+The model can drive a real browser in the background (there is no browser panel since 1.4.3: its screenshots show in the chat,
+and Settings can show it in its own window). It is offered to the model only for a message that asks for it (browser, screenshot,
+click, log in, form, tab, "khol"...) or right after a browser step; it closes itself after 5 idle minutes. It is the PC's own Edge or Chrome, started by Snugbolt with
+`--remote-debugging-port` on 127.0.0.1 and **its own empty profile folder** (no cookies or logins of the user), controlled over
+the DevTools protocol with one small websocket dependency (`tungstenite`). It is **off by default** (Settings > Connections).
+Tools (`browser_open/read/click/type/screenshot`) are sent to the model only while it is on. Safety: only http(s); addresses on
+this PC or the home network (loopback, private, link-local, `.local`, numeric forms, and public names that resolve to them)
+are refused for the AI, also after redirects and clicks; page text is trimmed and marked as untrusted data; clicking and typing are asked first (never in Plan mode,
+free in Full access); in Code mode opening a page, a new tab with an address and a web search ask first because project
+files could be smuggled out in a URL or query. Opening waits for the new page (the old one is tagged, so its "complete" state
+is not mistaken for the new page's). `browser_screenshot` waits until the page has settled (intros and fade-ins, at most ~4 s
+after load), refuses an empty tab with a hint to call `browser_open` first, and stores the picture as a chat picture: it is shown
+on the tool card in the chat (click for full size) for every model, and sent to the model only if it can see pictures.
+`tests/live_browser.rs` drives a real Chromium against a local page (open, read, click by words, type + Enter, screenshot).
+
+Tabs: each tab has its own DevTools connection (`/json/new`, `/json/activate`, `/json/close`); tabs a page opens by itself are
+picked up from `/json/list`. The panel sets the page size to about 1.4 times its own width (`Emulation.setDeviceMetricsOverride`)
+so the picture is readable, and passes the user's clicks, wheel and keys to the page (`Input.dispatchMouseEvent`, `insertText`).
+Before starting, leftover browser processes that use the app's private profile (from a crashed run) are ended; the user's own
+browser is never touched.
+
 ## Compacting (core/compact.rs)
 Before each message the app measures the stored history against the room in the window (window minus system prompt and a
 reserve for the answer). At 90 percent the whole chat (every user message in full, replies and tool results shortened) goes

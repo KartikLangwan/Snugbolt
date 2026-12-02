@@ -191,7 +191,37 @@ await step("helper", async () => {
   ok(Number(ps) >= 2, "a second engine runs for the helper (" + ps + " llama-server processes)");
   ok((await lastAi()).length > 0, "and answered: " + (await lastAi()).slice(0, 100));
 });
+const browserOn = async () => {
+  await (await $(".composer .icon-btn[aria-haspopup='menu']")).click(); await b.pause(300);
+  if ((await b.execute(() => document.querySelector("[data-testid=menu-browser]")?.getAttribute("aria-checked"))) !== "true") await (await $("[data-testid=menu-browser]")).click();
+  await b.keys("Escape");
+};
 const cards = () => b.execute(() => [...document.querySelectorAll(".toolcard")].map((c) => c.querySelector(".tc-sum")?.textContent ?? ""));
+await step("browser-screenshot", async () => {
+  // Needs tauri-driver with SNUGBOLT_BROWSER (a Chrome/Chromium), SNUGBOLT_BROWSER_ALLOW_LOCAL=1 and the test shop on 127.0.0.1:8765.
+  // The AI browser works in the background (no panel); its screenshot shows in the chat.
+  await (await $("//div[contains(@class,'modeswitch')]//button[contains(.,'Chat')]")).click(); await newChat();
+  await pickModel("4B"); await browserOn();
+  await send("browser kholo aur http://127.0.0.1:8765/prices.html ka screenshot lo. Orion kettle kitne ka hai?");
+  await idle(900000);
+  ok(await b.execute(() => (document.querySelector("[data-testid=tool-screenshot] img")?.getAttribute("src") ?? "").startsWith("data:image/")), "the screenshot the real model took shows in the chat: " + (await cards()).join(" | "));
+  ok(await b.execute(() => !document.querySelector(".rightpanel")), "no side panel opened for the browser");
+  ok((await lastAi()).includes("47"), "and it answered from the page: " + (await lastAi()).slice(0, 80));
+});
+await step("browser-click", async () => {
+  await newChat(); await browserOn();
+  await send("Use the browser: open http://127.0.0.1:8765/ and click the link See prices. Then tell me what the Orion kettle costs.");
+  for (let i = 0; i < 400; i++) {
+    const st = await b.execute(() => ({ busy: !!document.querySelector(".composer .send.stop"), approve: !!document.querySelector(".tc-actions .btn-primary") }));
+    if (st.approve) await b.execute(() => document.querySelector(".tc-actions .btn-primary")?.click()); // clicking is asked first
+    if (!st.busy && i > 3) break;
+    await b.pause(1500);
+  }
+  await idle(600000);
+  const c = await cards();
+  ok(c.some((x) => x.startsWith("Click")), "the real model clicked on the page: " + c.join(" | "));
+  ok((await lastAi()).includes("47"), "and answered from the page it reached: " + (await lastAi()).slice(0, 80));
+});
 await step("no-search-for-audit", async () => {
   // The owner's report: the model searched the web for "audit my app". A request about the user's own app needs no tool.
   await newChat();
