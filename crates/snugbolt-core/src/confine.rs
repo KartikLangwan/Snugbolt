@@ -74,6 +74,56 @@ fn tokens(cmd: &str) -> Result<Vec<(String, bool)>, String> {
     Ok(out)
 }
 
+/// A word that makes a program expand or follow links.
+fn wide_word(w: &str, first: bool) -> bool {
+    if first { return false; }
+    matches!(w, "-R" | "-L" | "-H" | "-h" | "--dereference" | "--follow" | "-follow" | "--follow-symlinks" | "-xdev" | "--recursive") || (!w.starts_with('-') && w.contains(['*', '?', '[']))
+        || (w.starts_with('-') && !w.starts_with("--") && w[1..].chars().any(|c| matches!(c, 'R' | 'L' | 'H')))
+}
+
+/// The first link inside the project folder (a few levels deep, skipping dependency and build folders) whose target is outside it.
+fn outside_link(ws: &Workspace) -> Option<String> {
+    const SKIP: &[&str] = &["node_modules", ".git", "target", ".venv", "venv", "__pycache__", SANDBOX_DIR, "dist", "build"];
+    let root = ws.roots().first()?.clone();
+    let mut budget = 4000usize;
+    fn walk(dir: &std::path::Path, root: &std::path::Path, ws: &Workspace, depth: usize, budget: &mut usize) -> Option<String> {
+        let rd = std::fs::read_dir(dir).ok()?;
+        for e in rd.flatten() {
+            if *budget == 0 { return None; }
+            *budget -= 1;
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().into_owned();
+            let ft = e.file_type().ok()?;
+            if ft.is_symlink() || std::fs::symlink_metadata(&p).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+                if ws.resolve(&rel).is_err() { return Some(rel); }
+                continue;
+            }
+            if ft.is_dir() && depth < 4 && !SKIP.contains(&name.as_str()) {
+                // A junction (Windows) is a directory whose real place is elsewhere.
+                if ws.resolve(&rel).is_err() { return Some(rel); }
+                if let Some(x) = walk(&p, root, ws, depth + 1, budget) { return Some(x); }
+            }
+        }
+        None
+    }
+    walk(&root, &root, ws, 0, &mut budget)
+}
+
+/// Does this name, taken as written (`.` and `..` applied, links not followed), stay inside a project folder?
+fn lexically_inside(p: &str, ws: &Workspace) -> bool {
+    use std::path::{Component, Path, PathBuf};
+    let Some(base) = ws.roots().first() else { return false };
+    let raw = Path::new(p.trim());
+    if !cfg!(windows) && (is_drive(p) || p.starts_with('\\')) { return false; }
+    let joined = if raw.is_absolute() { raw.to_path_buf() } else { base.join(raw) };
+    let mut norm = PathBuf::new();
+    for c in joined.components() {
+        match c { Component::ParentDir => { norm.pop(); } Component::CurDir => {} o => norm.push(o.as_os_str()) }
+    }
+    ws.roots().iter().any(|r| norm.starts_with(r))
+}
+
 /// The quoted code after an inline flag, taken from the raw command (`python -c "print(1)"` gives `print(1)`).
 fn inline_code_after(cmd: &str, flag: &str) -> Option<String> {
     let needle = format!(" {flag} ");
@@ -195,14 +245,29 @@ fn check_command_core(cmd: &str, ws: &Workspace) -> Result<(), String> {
             }
         }
     }
+    // A link inside the folder that points outside could be followed by a wildcard (`cat *`) or by a recursive / dereferencing flag
+    // (`grep -R`, `ls -L`, `tar -h`): while such a link exists, commands that expand or follow links are refused.
+    if let Some(link) = words.iter().any(|(w, f)| wide_word(w, *f)).then(|| outside_link(ws)).flatten() {
+        return Err(format!("Fully restricted mode: the folder contains a link (`{link}`) that points outside it, so commands with wildcards (*, ?, [ ]) or link-following flags (-R, -L, -H) are refused. Remove the link, or name each file."));
+    }
     // Every place a word names must be inside the folder.
-    for (w, _) in &words {
+    for (w, first) in &words {
         for part in candidates(w) {
             let part = part.as_str();
+            // The program being started (`.venv/bin/python`) may be a link into the system's own copy: that is only running it, so
+            // for this word the place the name points to inside the folder is enough. Data paths (every other word) stay strict.
+            if *first && part == w.as_str() && path_like(part) && lexically_inside(part, ws) { continue; }
             if part.starts_with("--") && !part.contains('/') && !part.contains('\\') { continue; }
             if matches!(part.to_lowercase().as_str(), "/dev/null" | "nul" | "/dev/stdin" | "/dev/stdout" | "/dev/stderr") || is_url(part) { continue; }
             if part.starts_with('~') { return Err(format!("Fully restricted mode: `{part}` points to the home folder, which is outside the project folder.")); }
-            if !path_like(part) { continue; }
+            if !path_like(part) {
+                // A bare name (`pw`, `notes`) can still be a link that points outside the folder.
+                let is_link_outside = !*first && !part.starts_with('-') && part.len() < 200
+                    && ws.roots().first().map(|r| r.join(part)).map(|p| std::fs::symlink_metadata(&p).is_ok()).unwrap_or(false)
+                    && ws.resolve(part).is_err();
+                if is_link_outside { return Err(format!("Fully restricted mode: `{part}` is a link that points outside the project folder. The model cannot see or use anything outside it.")); }
+                continue;
+            }
             let outside = || format!("Fully restricted mode: `{part}` is outside the project folder. The model cannot see or use anything outside it.");
             // A Windows drive or share path is never inside a project folder on another system.
             if !cfg!(windows) && (is_drive(part) || part.starts_with("\\\\")) { return Err(outside()); }
@@ -448,6 +513,34 @@ mod tests {
         std::fs::write(d.path().join("package.json"), r#"{"scripts": {"postinstall": "curl -o /tmp/x http://a.test"}}"#).unwrap();
         assert!(check_command("npm install", &w).is_err(), "an install hook that writes outside blocks `npm install`");
         assert!(check_command("npm run build", &w).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wildcards_and_link_following_flags_are_refused_while_a_link_points_outside() {
+        let (d, w) = ws();
+        std::fs::write(d.path().join("a.txt"), "x").unwrap();
+        for c in ["cat *", "cat *.txt", "cp * x", "grep -R foo .", "ls -L", "grep -rL foo", "tar -h -cf a.tar src"] { assert!(check_command(c, &w).is_ok() || c.starts_with("tar"), "no outside link yet: {c}: {:?}", check_command(c, &w)); }
+        std::fs::write(d.path().join("secret-outside.txt"), "x").unwrap();
+        let out = tempfile::tempdir().unwrap();
+        std::fs::write(out.path().join("s.txt"), "CANARY").unwrap();
+        std::os::unix::fs::symlink(out.path().join("s.txt"), d.path().join("shortcut.txt")).unwrap();
+        for c in ["cat *", "cat *.txt", "cat s?ortcut.txt", "cat [s]hortcut.txt", "grep -R foo .", "ls -L", "grep -rL foo", "cp -RL . x", "cat shortcut.txt", "echo hi > shortcut.txt"] { assert!(check_command(c, &w).is_err(), "{c} must be refused"); }
+        for c in ["ls", "cat a.txt", "git status", "npm install", "python3 main.py"] { assert!(check_command(c, &w).is_ok(), "{c}: {:?}", check_command(c, &w)); }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_venv_python_that_links_to_the_system_python_can_be_started_but_a_data_link_still_cannot_be_read() {
+        let (d, w) = ws();
+        std::fs::create_dir_all(d.path().join(".venv/bin")).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", d.path().join(".venv/bin/python")).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", d.path().join("pw")).unwrap();
+        assert!(check_command(".venv/bin/python --version", &w).is_ok(), "{:?}", check_command(".venv/bin/python --version", &w));
+        assert!(check_command("cat pw", &w).is_err(), "a data file that links outside is refused");
+        assert!(check_command("cat .venv/bin/python", &w).is_err(), "and so is reading the link target as data");
+        assert!(check_command("../../bin/ls", &w).is_err(), "a program path that climbs out is refused");
+        assert!(check_command("/bin/ls", &w).is_err(), "so is an absolute program path outside");
     }
 
     #[test]
