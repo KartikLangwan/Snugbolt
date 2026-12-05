@@ -48,8 +48,8 @@ pub struct AppState {
     /// When a server last failed to start: it is not tried again on every message, only after a pause.
     pub mcp_failed_at: Mutex<HashMap<String, std::time::Instant>>,
     pub web: Mutex<Option<crate::web::WebServer>>,
-    /// The window's close button hides the app to the tray (true) or minimises it to the taskbar (false, the default).
-    pub close_to_tray: AtomicBool,
+    /// What the window's close button does: 0 quit the app (the default), 1 hide to the tray, 2 minimise to the taskbar.
+    pub close_action: std::sync::atomic::AtomicU8,
     /// The AI browser (started on first use) and whether it shows its own window.
     pub browser: Mutex<Option<snugbolt_runtime::browser::Browser>>,
     pub browser_show: AtomicBool,
@@ -88,7 +88,7 @@ impl AppState {
             store: Mutex::new(store), data_dir, portable, hardware: Mutex::new(None), engine: Mutex::new(None), opts: Mutex::new(EngineOpts::default()),
             loading: AtomicBool::new(false), busy: AtomicBool::new(false), installing: AtomicBool::new(false), cancel: Arc::new(AtomicBool::new(false)), install_cancel: AtomicBool::new(false), load_cancel: AtomicBool::new(false),
             approvals: Mutex::new(HashMap::new()), downloads: Mutex::new(HashMap::new()), search_cache: Mutex::new(QueryCache::default()), term_busy: AtomicBool::new(false), term_cancel: AtomicBool::new(false), term_cwd: Mutex::new(HashMap::new()),
-            secrets: Arc::new(Keychain), mcp: Mutex::new(HashMap::new()), mcp_errors: Mutex::new(HashMap::new()), mcp_cache: Mutex::new(None), mcp_failed_at: Mutex::new(HashMap::new()), web: Mutex::new(None), close_to_tray: AtomicBool::new(false), browser: Mutex::new(None), browser_show: AtomicBool::new(false), browser_used: Mutex::new(std::time::Instant::now()), helper: Mutex::new(None),
+            secrets: Arc::new(Keychain), mcp: Mutex::new(HashMap::new()), mcp_errors: Mutex::new(HashMap::new()), mcp_cache: Mutex::new(None), mcp_failed_at: Mutex::new(HashMap::new()), web: Mutex::new(None), close_action: std::sync::atomic::AtomicU8::new(0), browser: Mutex::new(None), browser_show: AtomicBool::new(false), browser_used: Mutex::new(std::time::Instant::now()), helper: Mutex::new(None),
             throttle: Arc::new(std::sync::atomic::AtomicU32::new(0)), thermal_on: AtomicBool::new(true), thermal_gpu: AtomicBool::new(true), thermal_cpu: AtomicBool::new(true), gpu_limit: std::sync::atomic::AtomicU32::new(snugbolt_runtime::thermal::DEFAULT_GPU_LIMIT), cpu_limit: std::sync::atomic::AtomicU32::new(snugbolt_runtime::thermal::DEFAULT_CPU_LIMIT), thermal: Mutex::new(ThermalStatus::default()),
         }
     }

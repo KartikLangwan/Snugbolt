@@ -191,7 +191,8 @@ export const backend = {
   netLog: (): Promise<NetEvent[]> => (live ? invoke("net_log") : mock.netLog()),
   clearNetLog: (): Promise<void> => (live ? invoke("clear_net_log") : mock.clearNetLog()),
   updateInstall: (url: string, size: number, on: (e: InstallEvent) => void): Promise<void> => invoke("update_install", { url, size, onEvent: chan(on) }),
-  setCloseToTray: (on: boolean): Promise<void> => (inTauri ? invoke("set_close_to_tray", { on }) : Promise.resolve()),
+  /** What the window's close button does: "quit" | "tray" | "minimize". */
+  setCloseAction: (action: string): Promise<void> => (inTauri ? invoke("set_close_action", { action }) : Promise.resolve()),
   setTrayStatus: (text: string): Promise<void> => (inTauri ? invoke("set_tray_status", { text }) : Promise.resolve()),
   quitApp: (): Promise<void> => (inTauri ? invoke("quit_app") : Promise.resolve()),
   thermalStatus: (): Promise<ThermalStatus> => (live ? invoke("thermal_status") : Promise.resolve(mockThermal())),

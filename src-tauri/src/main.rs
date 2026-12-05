@@ -1292,7 +1292,7 @@ fn thermal_status(st: tauri::State<AppState>) -> host::ThermalStatus { st.therma
 
 /// Close button behaviour: minimise to the taskbar (default: Windows then shows its normal hover preview) or hide to the tray.
 #[tauri::command]
-fn set_close_to_tray(st: tauri::State<AppState>, on: bool) { st.close_to_tray.store(on, Ordering::Relaxed); }
+fn set_close_action(st: tauri::State<AppState>, action: String) { st.close_action.store(match action.as_str() { "tray" => 1, "minimize" => 2, _ => 0 }, Ordering::Relaxed); }
 
 /// The text shown when the pointer rests on the tray icon (engine and model status), set by the page.
 #[tauri::command]
@@ -1525,13 +1525,22 @@ fn main() {
             Ok(())
         })
         .on_window_event(|w, ev| {
-            // The close button hides to the tray; Quit in the tray menu really exits.
+            // The close button does what Settings says: quit (default), hide to the tray, or minimise. Quit in the tray menu and Ctrl+Q always exit.
             if let tauri::WindowEvent::CloseRequested { api, .. } = ev {
                 if w.label() == "main" {
-                    api.prevent_close();
-                    // Default: minimise (the taskbar icon stays and Windows shows its hover preview). Optional: hide to the tray.
-                    let to_tray = w.try_state::<AppState>().map(|st| st.close_to_tray.load(Ordering::Relaxed)).unwrap_or(false);
-                    if to_tray { let _ = w.hide(); } else { let _ = w.minimize(); }
+                    let st = w.try_state::<AppState>();
+                    let action = st.as_ref().map(|st| st.close_action.load(Ordering::Relaxed)).unwrap_or(0);
+                    match action {
+                        1 => { api.prevent_close(); let _ = w.hide(); }
+                        2 => { api.prevent_close(); let _ = w.minimize(); }
+                        _ => {
+                            // Quit. If an answer, an install or a download is running, the page asks first (it calls quit_app on "yes").
+                            let working = st.as_ref().map(|st| st.busy.load(Ordering::SeqCst) || st.installing.load(Ordering::SeqCst) || !st.downloads.lock().unwrap().is_empty()).unwrap_or(false);
+                            api.prevent_close();
+                            if working { use tauri::Emitter; let _ = w.emit("snugbolt:confirm-quit", ()); }
+                            else { if let Some(st) = st { st.stop_all(); } w.app_handle().exit(0); }
+                        }
+                    }
                     return;
                 }
             }
@@ -1545,7 +1554,7 @@ fn main() {
             hardware_info, system_status, open_path, open_models_folder, engine_status, engine_install, cancel_install, engine_uninstall, reveal_model,
             recommend_models, benchmark_model, self_test, list_models, import_model, set_model_mmproj, delete_model, hf_search, hf_files, hf_token_status, hf_token_set, hf_token_clear, download_model, cancel_download, load_model, cancel_load, unload_model,
             list_workspaces, add_workspace, remove_workspace, workspace_dir,
-            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, cloud_list, cloud_save, cloud_set_key, cloud_clear_key, cloud_fetch_models, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, web_start, web_stop, web_status, storage_info, clear_cache, export_chats, import_chats, settings_read, settings_write, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update, update_install, autostart_set, set_close_to_tray, set_tray_status, set_thermal, thermal_status, browser_state, compact_chat, browser_clear_data, quit_app, toggle_fullscreen, launched_at_login
+            approve_tool, cancel_chat, chat_send, term_run, term_cancel, term_cwd, git_status, git_diff, workspace_files, undo_edit, cloud_list, cloud_save, cloud_set_key, cloud_clear_key, cloud_fetch_models, mcp_list, mcp_save, mcp_import, save_image, read_image, read_image_path, read_attachment, save_text, web_start, web_stop, web_status, storage_info, clear_cache, export_chats, import_chats, settings_read, settings_write, read_log, log_frontend, diagnostics, net_log, clear_net_log, check_update, update_install, autostart_set, set_close_action, set_tray_status, set_thermal, thermal_status, browser_state, compact_chat, browser_clear_data, quit_app, toggle_fullscreen, launched_at_login
         ])
         .run(tauri::generate_context!())
         .expect("error while running Snugbolt");

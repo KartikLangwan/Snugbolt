@@ -256,7 +256,7 @@ pub fn restrict_send_opts(mut opts: Value) -> Value {
 pub const DESKTOP_ONLY_SETTINGS: &[&str] = &[
     "posture", "cmdTimeout", "maxSteps", "aiBrowser", "browserWindow", "helperModel", "helperOn", "compactModel", "projectInstructions",
     "activeProject", "customInstructions", "personas", "activePersona", "memoryOn", "memory", "goals", "cloudWarn", "webAccess", "webPort",
-    "webLan", "startup", "tray", "closeToTray", "updateCheck", "thermalGuard", "thermalGpu", "thermalCpu", "gpuLimit", "cpuLimit", "hfToken",
+    "webLan", "startup", "tray", "closeToTray", "closeAction", "updateCheck", "thermalGuard", "thermalGpu", "thermalCpu", "gpuLimit", "cpuLimit", "hfToken",
     "autoload", "idleUnload", "threads", "flash", "kvQuant", "interpreter",
 ];
 

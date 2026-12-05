@@ -58,6 +58,15 @@ await p.click("[data-testid=effort-row] button:has-text('High')"); await p.keybo
 await p.fill("textarea", "hello"); await p.keyboard.press("Enter");
 await p.waitForSelector(".composer .send:not(.stop)", { timeout: 20000 });
 ok((await p.evaluate(() => window.__lastSend?.effort)) === "high", "the chosen effort is sent with the message");
+// The close button choice: quit (default), keep in the tray, or minimise.
+await p.keyboard.press("Escape");
+await p.keyboard.press("Control+4"); await p.waitForSelector(".settings-overlay"); await p.click(".nav-item:has-text('General')");
+const closeSel = p.locator(".setting:has-text('Close button (X)') select");
+ok((await closeSel.count()) === 1 && (await closeSel.inputValue()) === "quit", "the close button setting exists and quits by default");
+ok((await closeSel.locator("option").allInnerTexts()).join("|") === "Close the app|Keep it running in the system tray|Minimise to the taskbar", "with the three choices");
+await closeSel.selectOption("tray");
+ok((await closeSel.inputValue()) === "tray", "and a choice sticks");
+await closeSel.selectOption("quit"); await p.keyboard.press("Escape");
 // Importing a model, then adding its image file (mmproj) so it can see pictures.
 await p.keyboard.press("Escape");
 await p.evaluate(() => { window.__pickGguf = "/models/my-vl-model.gguf"; window.__pickMmproj = "/models/vision-addon.gguf"; });

@@ -16,7 +16,7 @@ import { projectName } from "./components/ProjectPicker";
 import { backend, inTauri, inWeb, type AppInfo, type Chat, type UpdateInfo } from "./lib/backend";
 import { openExternal } from "./lib/external";
 import { Icon } from "./lib/icons";
-import { getSettings, setSetting, useSettings } from "./lib/settings";
+import { closeActionOf, getSettings, setSetting, useSettings } from "./lib/settings";
 import { getEngineState, importModel as importModelFile, refresh as refreshStore, useEngineStore } from "./lib/engineStore";
 import { AppMenu, type MenuGroup } from "./components/AppMenu";
 import { TEXT_ZOOM } from "./lib/appearance";
@@ -174,8 +174,18 @@ export default function App() {
   useEffect(() => { if (inTauri) void backend.autostartSet(!!settings.startup).catch(() => {}); }, [settings.startup]);
   // Temperature guard settings go to the app (it reads the temperatures and paces the model).
   useEffect(() => { void backend.setThermal(!!settings.thermalGuard, !!settings.thermalGpu, !!settings.thermalCpu, Number(settings.gpuLimit) || 80, Number(settings.cpuLimit) || 90).catch(() => {}); }, [settings.thermalGuard, settings.thermalGpu, settings.thermalCpu, settings.gpuLimit, settings.cpuLimit]);
-  // Window close button: minimise to the taskbar (default) or hide to the tray.
-  useEffect(() => { void backend.setCloseToTray(!!settings.closeToTray).catch(() => {}); }, [settings.closeToTray]);
+  // Window close button: quit the app (default), hide to the system tray, or minimise to the taskbar. Someone who never chose keeps the old tray switch.
+  useEffect(() => { if (!getSettings().closeAction) setSetting("closeAction", closeActionOf(getSettings())); }, []);
+  useEffect(() => { void backend.setCloseAction(closeActionOf(settings)).catch(() => {}); }, [settings.closeAction, settings.closeToTray]);
+  // Quit with an answer or a download still running: the app asks first (the close button sends this).
+  useEffect(() => {
+    if (!inTauri) return;
+    let off: (() => void) | undefined;
+    void import("@tauri-apps/api/event").then(({ listen }) => listen("snugbolt:confirm-quit", async () => {
+      if (await confirmDialog(t("quit.confirm"), t("quit.ok"))) void backend.quitApp();
+    })).then((u) => { off = u; }).catch(() => {});
+    return () => off?.();
+  }, [t]);
   // The tray icon's hover text: what the engine is doing.
   useEffect(() => {
     const model = engine.model ? prettyModel(engine.model) : "";

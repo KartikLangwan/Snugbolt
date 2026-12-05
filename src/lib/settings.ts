@@ -36,7 +36,10 @@ export interface Settings {
   cmdTimeout: number;
   maxSteps: number;
   maxRetries: number;
+  /** Old switch (hide to the tray). Only read when `closeAction` has never been chosen. */
   closeToTray: boolean;
+  /** What the close button does: "quit" | "tray" | "minimize" ("" = not chosen yet: quit, or the tray if the old switch was on). */
+  closeAction: string;
   /** The AI browser (side panel, tools for the model). Off by default. */
   aiBrowser: boolean;
   /** Temperature guard: slows the model down when the graphics card or processor gets too hot. */
@@ -117,6 +120,7 @@ export const DEFAULTS: Settings = {
   maxSteps: 40,
   maxRetries: 5,
   closeToTray: false,
+  closeAction: "",
   aiBrowser: false,
   kvQuant: false,
   thermalGuard: true,
@@ -242,4 +246,9 @@ export function useSettings(): Settings {
     },
     () => state,
   );
+}
+
+/** The close-button action that applies (the old tray switch still counts for people who never chose). */
+export function closeActionOf(s: Pick<Settings, "closeAction" | "closeToTray">): "quit" | "tray" | "minimize" {
+  return s.closeAction === "tray" || s.closeAction === "minimize" || s.closeAction === "quit" ? s.closeAction : s.closeToTray ? "tray" : "quit";
 }
