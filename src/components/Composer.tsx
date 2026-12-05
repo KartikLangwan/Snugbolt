@@ -32,6 +32,10 @@ interface Props {
   browser?: { on: boolean; onToggle: () => void };
   thinking: string;
   onThinking: (m: "auto" | "on" | "off") => void;
+  /** The loaded model has a thinking switch (shown only then). */
+  canThink?: boolean;
+  /** Fast / Balanced / Deep: shown when the loaded model has a thinking switch or an effort setting. */
+  modes?: { value: "fast" | "balanced" | "deep" | "custom"; onPick: (m: "fast" | "balanced" | "deep") => void };
   /** Reasoning effort: shown only when the loaded model has the setting. */
   effort?: { value: string; onChange: (m: "auto" | "low" | "medium" | "high") => void };
   personas: Persona[];
@@ -258,10 +262,14 @@ export function Composer(p: Props) {
                       <option value="">{t("persona.none")}</option>
                       {p.personas.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
                     </select></div>
-                  <div className="menu-item static"><Icon name="bolt" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.thinking")}</div></div>
+                  {p.modes && <div className="menu-item static" data-testid="mode-row"><Icon name="bolt" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.mode")}</div><div className="mi-sub">{t(`tools.mode.${p.modes.value}.help` as Key)}</div></div>
+                    <div className="seg-mini" role="group" aria-label={t("tools.mode")}>
+                      {(["fast", "balanced", "deep"] as const).map((m) => <button key={m} className={p.modes!.value === m ? "on" : ""} onClick={() => p.modes!.onPick(m)} data-testid={"mode-" + m}>{t(`tools.mode.${m}` as Key)}</button>)}
+                    </div></div>}
+                  {p.canThink && <div className="menu-item static" data-testid="think-row"><Icon name="bolt" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.thinking")}</div></div>
                     <div className="seg-mini" role="group" aria-label={t("tools.thinking")}>
                       {(["auto", "on", "off"] as const).map((m) => <button key={m} className={p.thinking === m ? "on" : ""} onClick={() => p.onThinking(m)}>{t(`tools.thinking.${m}` as Key)}</button>)}
-                    </div></div>
+                    </div></div>}
                   {p.effort && <div className="menu-item static" data-testid="effort-row"><Icon name="bolt" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.effort")}</div></div>
                     <div className="seg-mini" role="group" aria-label={t("tools.effort")}>
                       {(["auto", "low", "medium", "high"] as const).map((m) => <button key={m} className={p.effort!.value === m ? "on" : ""} onClick={() => p.effort!.onChange(m)}>{t(`tools.effort.${m}` as Key)}</button>)}
@@ -274,7 +282,7 @@ export function Composer(p: Props) {
             {p.browser?.on && <button className="chip toggle-chip on icon-only" onClick={p.browser.onToggle} aria-pressed aria-label={t("tools.browser")} title={t("tools.browser")}><Icon name="browser" size={14} /><span className="chip-t">{t("chip.browser")}</span></button>}
             {p.interpreterOn && <button className="chip toggle-chip on icon-only" onClick={p.onToggleInterpreter} aria-pressed aria-label={t("tools.interpreter")} title={t("tools.interpreter")}><Icon name="code" size={14} /><span className="chip-t">{t("chip.interpreter")}</span></button>}
             {p.activePersona && p.personas.some((x) => x.id === p.activePersona) && <button className="chip toggle-chip on" onClick={() => p.onPersona("")} title={t("persona.menu")}><Icon name="chat" size={14} /><span className="chip-t">{p.personas.find((x) => x.id === p.activePersona)?.name}</span><Icon name="x" size={12} /></button>}
-            {p.thinking !== "auto" && <button className="chip toggle-chip on" onClick={() => p.onThinking("auto")} title={t("tools.thinking")}><Icon name="bolt" size={14} /><span className="chip-t">{p.thinking === "on" ? t("chip.think.on") : t("chip.think.off")}</span></button>}
+            {p.canThink && p.thinking !== "auto" && <button className="chip toggle-chip on" onClick={() => p.onThinking("auto")} title={t("tools.thinking")}><Icon name="bolt" size={14} /><span className="chip-t">{p.thinking === "on" ? t("chip.think.on") : t("chip.think.off")}</span></button>}
             {p.left}
           </div>
           <div className="cr-right">

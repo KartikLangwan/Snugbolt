@@ -17,10 +17,10 @@ const db = { chats: [] as Chat[], messages: [] as Message[], nc: 1, nm: 1 };
 const fresh = typeof location !== "undefined" && new URLSearchParams(location.search).has("fresh");
 let engineInstalled = !fresh;
 let models: LocalModel[] = fresh ? [] : [
-  { id: "Qwen3-4B-Instruct-Q4_K_M.gguf", path: "/models/Qwen3-4B-Instruct-Q4_K_M.gguf", size_bytes: 2.5 * GB, external: false },
+  { id: "Qwen3-4B-Instruct-Q4_K_M.gguf", path: "/models/Qwen3-4B-Instruct-Q4_K_M.gguf", size_bytes: 2.5 * GB, external: false, thinks: true },
   { id: "Llama-3.2-3B-Instruct-Q4_K_M.gguf", path: "/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf", size_bytes: 2.0 * GB, external: false },
   { id: "gemma-3-4b-it-Q4_K_M.gguf", path: "/models/gemma-3-4b-it-Q4_K_M.gguf", size_bytes: 2.5 * GB, external: false, vision: true },
-  { id: "gpt-oss-20b-mxfp4.gguf", path: "/models/gpt-oss-20b-mxfp4.gguf", size_bytes: 12.1 * GB, external: false, effort: true, tier: "high" },
+  { id: "gpt-oss-20b-mxfp4.gguf", path: "/models/gpt-oss-20b-mxfp4.gguf", size_bytes: 12.1 * GB, external: false, effort: true, thinks: true, tier: "high" },
 ];
 let loaded: string | null = null;
 let browserUrl = "";

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { parsePrefs, setPref } from "../lib/modelPrefs";
+import { parsePrefs, setPref, STYLES, styleOf, type StyleId } from "../lib/modelPrefs";
 import type { LocalModel, SelfTestReport, EngineStatus } from "../lib/types";
 import { getSettings, setSetting, useSettings } from "../lib/settings";
 import { parseScores } from "../lib/toolTest";
@@ -9,6 +9,7 @@ import { addImageFile, cancelDownload, deleteModel, dismissDownload, importModel
 import { Icon } from "../lib/icons";
 import { toast, cleanError } from "../lib/toast";
 import { useT } from "../lib/useT";
+import type { Key } from "../i18n";
 import { confirmDialog } from "../lib/confirm";
 import { ProgressDetails } from "./ProgressDetails";
 import { ModelCaps, useToolsOk } from "./ModelCaps";
@@ -34,16 +35,55 @@ function SelfTestView({ report, onClose }: { report: SelfTestReport; onClose: ()
   );
 }
 
-function ModelPrefsEditor({ id }: { id: string }) {
+function ModelPrefsEditor({ m }: { m: LocalModel }) {
   const t = useT();
+  const id = m.id;
   const s = useSettings(); // re-render when prefs change
-  const pref = parsePrefs(String(s.modelPrefs || "{}"))[id] ?? {};
+  const all = parsePrefs(String(s.modelPrefs || "{}"));
+  const pref = all[id] ?? {};
   const num = (v: string, min: number, max: number) => { const n = Number(v); return v === "" || Number.isNaN(n) ? undefined : Math.min(max, Math.max(min, n)); };
+  const style = styleOf(pref);
+  const field = (key: "temp" | "topP" | "topK" | "minP" | "repeat" | "maxTokens" | "ctx", label: Key, min: number, max: number, step: number, placeholder: string) => (
+    <label key={key}>{t(label)}<input type="number" min={min} max={max} step={step} placeholder={placeholder} value={pref[key] ?? ""} data-testid={"mp-" + key} onChange={(e) => setPref(id, { [key]: num(e.target.value, min, max) })} /></label>
+  );
   return (
-    <div className="model-prefs">
-      <label>{t("set.context")}<input type="number" min={1024} max={131072} step={1024} placeholder={String(s.context)} value={pref.ctx ?? ""} onChange={(e) => setPref(id, { ctx: num(e.target.value, 1024, 131072) })} /></label>
-      <label>{t("set.temperature")}<input type="number" min={0} max={2} step={0.1} placeholder={String(s.temperature)} value={pref.temp ?? ""} onChange={(e) => setPref(id, { temp: num(e.target.value, 0, 2) })} /></label>
-      <span className="muted">{t("mprefs.help")}</span>
+    <div className="model-prefs" data-testid="model-prefs">
+      <div className="mp-sec">
+        <div className="mp-title">{t("mprefs.style")}</div>
+        <div className="seg-mini" role="group" aria-label={t("mprefs.style")}>
+          {(Object.keys(STYLES) as StyleId[]).map((k) => <button key={k} className={style === k ? "on" : ""} onClick={() => setPref(id, { ...STYLES[k] })} data-testid={"mp-style-" + k}>{t(`mprefs.style.${k}` as Key)}</button>)}
+          <button onClick={() => setPref(id, { temp: undefined, topP: undefined, topK: undefined, minP: undefined, repeat: undefined })} data-testid="mp-style-reset">{t("mprefs.style.reset")}</button>
+        </div>
+        <div className="muted mp-help">{t(`mprefs.style.${style ?? "custom"}.help` as Key)}</div>
+      </div>
+      <div className="mp-grid">
+        {field("temp", "set.temperature", 0, 2, 0.1, String(s.temperature))}
+        {field("topP", "mprefs.topP", 0.05, 1, 0.05, "1")}
+        {field("topK", "mprefs.topK", 1, 200, 1, "40")}
+        {field("minP", "mprefs.minP", 0, 0.5, 0.01, "0.05")}
+        {field("repeat", "mprefs.repeat", 0.8, 2, 0.05, "1.0")}
+        {field("maxTokens", "mprefs.maxTokens", 16, 65536, 64, "∞")}
+        {field("ctx", "set.context", 1024, 131072, 1024, String(s.context))}
+      </div>
+      {(m.thinks || m.effort) && (
+        <div className="mp-sec" data-testid="mp-think">
+          <div className="mp-title">{t(m.effort ? "mprefs.effort" : "mprefs.think")}</div>
+          <div className="seg-mini" role="group">
+            {m.effort
+              ? (["auto", "low", "medium", "high"] as const).map((k) => <button key={k} className={(pref.effort ?? "auto") === k ? "on" : ""} onClick={() => setPref(id, { effort: k === "auto" ? undefined : k })}>{t(`tools.effort.${k}` as Key)}</button>)
+              : (["auto", "on", "off"] as const).map((k) => <button key={k} className={(pref.think ?? "auto") === k ? "on" : ""} onClick={() => setPref(id, { think: k === "auto" ? undefined : k })}>{t(`tools.thinking.${k}` as Key)}</button>)}
+          </div>
+          <div className="muted mp-help">{t("mprefs.think.help")}</div>
+        </div>
+      )}
+      <div className="mp-sec">
+        <div className="mp-title">{t("mprefs.note")}</div>
+        <textarea rows={2} maxLength={400} placeholder={t("mprefs.note.ph")} value={pref.note ?? ""} data-testid="mp-note" onChange={(e) => setPref(id, { note: e.target.value || undefined })} />
+      </div>
+      <div className="row gap" style={{ justifyContent: "space-between" }}>
+        <span className="muted">{t("mprefs.help")}</span>
+        {Object.keys(pref).length > 0 && <button className="btn sm" onClick={() => setPref(id, { ctx: undefined, temp: undefined, topP: undefined, topK: undefined, minP: undefined, repeat: undefined, maxTokens: undefined, think: undefined, effort: undefined, note: undefined })} data-testid="mp-reset-all">{t("mprefs.resetAll")}</button>}
+      </div>
     </div>
   );
 }
@@ -85,7 +125,7 @@ export function DownloadsNow() {
   );
 }
 
-function ModelCapsFor({ id, vision, tpl }: { id: string; vision?: boolean; tpl?: boolean | null }) { const tools = useToolsOk(id, tpl); return <ModelCaps tools={tools} vision={vision} />; }
+function ModelCapsFor({ id, vision, tpl, thinks, effort }: { id: string; vision?: boolean; tpl?: boolean | null; thinks?: boolean; effort?: boolean }) { const tools = useToolsOk(id, tpl); return <ModelCaps tools={tools} vision={vision} thinks={thinks} effort={effort} />; }
 
 /** Every model on this PC (downloaded and imported): load, unload, speed test, settings, show in folder, delete. */
 export function ModelList(p: Props) {
@@ -132,7 +172,7 @@ export function ModelList(p: Props) {
         return (
           <div key={m.path} className="card model-card" data-testid="model-card">
             <div className="row model-row">
-              <div className="mi-main"><div className="mi-title" title={m.path}>{prettyModel(m.id)}{isUncensored(m.id) && <span className="pill unc tiny">{t("model.uncensored")}</span>}<ModelCapsFor id={m.id} vision={m.vision} tpl={m.tools} /><ToolBadge id={m.id} /></div><div className="muted">{fmtBytes(m.size_bytes)} · {m.external ? t("models.imported") : t("models.downloaded")} · <span className="mono">{m.id}</span></div></div>
+              <div className="mi-main"><div className="mi-title" title={m.path}>{prettyModel(m.id)}{isUncensored(m.id) && <span className="pill unc tiny">{t("model.uncensored")}</span>}<ModelCapsFor id={m.id} vision={m.vision} tpl={m.tools} thinks={m.thinks} effort={m.effort} /><ToolBadge id={m.id} /></div><div className="muted">{fmtBytes(m.size_bytes)} · {m.external ? t("models.imported") : t("models.downloaded")} · <span className="mono">{m.id}</span></div></div>
               <div className="row gap">
                 {active ? <button className="btn sm" onClick={() => void p.onUnload()}>{t("models.unload")}</button>
                   : <button className="btn-primary sm" disabled={!p.engine.installed || p.loadingId !== null} onClick={() => p.onLoad(m)}>{p.loadingId === m.id ? t("picker.loading") : t("models.load")}</button>}
@@ -148,7 +188,7 @@ export function ModelList(p: Props) {
                 <button className="icon-btn" onClick={() => void remove(m)} aria-label={m.external ? t("models.remove") : t("models.delete")} title={m.external ? t("models.remove") : t("models.delete")} data-testid="model-delete"><Icon name="trash" size={16} /></button>
               </div>
             </div>
-            {prefsOpen === m.path && <ModelPrefsEditor id={m.id} />}
+            {prefsOpen === m.path && <ModelPrefsEditor m={m} />}
             {active && selfTest && "results" in selfTest && <SelfTestView report={selfTest} onClose={() => setSelfTest(null)} />}
           </div>
         );

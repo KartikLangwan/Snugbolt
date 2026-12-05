@@ -168,3 +168,10 @@ already used (page text, long command output) are now cut to about 500 character
 two newest, and the model is told it can run the tool again (`compact::clear_stale_results`; the older rule that shortens results at 80% stays).
 Unit-tested: five 3,000-character pages go from 3,791 to 1,967 estimated tokens. **Not measured on a real model**: the real tasks in this file are
 too short to reach half of the window, so the effect on answer quality in very long runs is unmeasured.
+
+## Model capabilities, answer styles and per-model settings (5 Dec 2026)
+The app reads the chat template in the model file: **thinking switch** (`enable_thinking`, `<think>`, a reasoning channel), **reasoning effort** (`reasoning_effort`, gpt-oss), tools, pictures. The chat menu shows only what the loaded model has:
+- **Answer style** Fast / Balanced / Deep (Fast: thinking off or effort low; Deep: thinking on or effort high; Balanced: the model's own default);
+- a **Thinking** row (Auto / On / Off) for a model with a switch; an **effort** row (Auto / Low / Medium / High) for a model with that setting (it always reasons, so it has no Thinking row); a model with neither shows none of these, and `/think` says so.
+Each model also has its own settings (Settings > AI & Models > the gear on a model): answer style presets (Precise / Balanced / Creative), temperature, Top P, Top K, Min P, repeat penalty, max answer length, context length, a default for thinking or effort (used when the chat says Auto), and a short note added to that model's start-up prompt (400 characters). Values are clamped before they reach the engine and are never sent to a cloud provider.
+Checked on a real engine (Qwen3.5 2B, `real_model_capabilities_thinking_switch_and_sampling`): the file header gives thinks=true, effort=false; thinking off produced 0 characters of reasoning and thinking on produced 675 for the same question; the engine accepted top_p, top_k, min_p and repeat_penalty, and top_k=1 gave the same answer twice (391). The effort path was not run on a real gpt-oss (see above).

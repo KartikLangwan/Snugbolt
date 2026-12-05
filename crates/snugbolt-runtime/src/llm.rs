@@ -7,6 +7,26 @@ use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Sampling {
+    pub top_p: Option<f32>,
+    pub top_k: Option<u32>,
+    pub min_p: Option<f32>,
+    pub repeat_penalty: Option<f32>,
+}
+
+impl Sampling {
+    /// Values from the page, kept inside what the engine accepts (anything else is dropped).
+    pub fn clamped(top_p: Option<f32>, top_k: Option<u32>, min_p: Option<f32>, repeat_penalty: Option<f32>) -> Self {
+        Self {
+            top_p: top_p.filter(|v| v.is_finite()).map(|v| v.clamp(0.05, 1.0)),
+            top_k: top_k.map(|v| v.clamp(1, 200)),
+            min_p: min_p.filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 0.5)),
+            repeat_penalty: repeat_penalty.filter(|v| v.is_finite()).map(|v| v.clamp(0.8, 2.0)),
+        }
+    }
+}
+
 pub struct ChatClient {
     pub base_url: String,
     pub api_key: Option<String>,
@@ -17,6 +37,8 @@ pub struct ChatClient {
     pub thinking: Option<bool>,
     /// "low" | "medium" | "high" for models whose template has a reasoning-effort setting (local engine only).
     pub effort: Option<String>,
+    /// Sampling choices for the local engine (top_p, top_k, min_p, repeat penalty); None = the engine's own default.
+    pub sampling: Sampling,
     /// Path appended to `base_url`. The local engine serves `/v1/...`; cloud base URLs already end in the version.
     pub path: String,
     /// Shown in network activity for cloud requests.
@@ -29,12 +51,12 @@ pub struct ChatClient {
 
 impl ChatClient {
     pub fn local(base_url: String, cancel: Arc<AtomicBool>) -> Self {
-        Self { base_url, api_key: Some(crate::engine::engine_key().to_string()), model: "local".into(), temperature: 0.7, cancel, thinking: None, effort: None, path: "/v1/chat/completions".into(), purpose: None, max_tokens: None, throttle: None }
+        Self { base_url, api_key: Some(crate::engine::engine_key().to_string()), model: "local".into(), temperature: 0.7, cancel, thinking: None, effort: None, sampling: Sampling::default(), path: "/v1/chat/completions".into(), purpose: None, max_tokens: None, throttle: None }
     }
 
     /// A cloud (or other remote) OpenAI-compatible endpoint with the user's own key.
     pub fn cloud(base_url: &str, key: String, model: String, cancel: Arc<AtomicBool>) -> Self {
-        Self { base_url: base_url.trim_end_matches('/').to_string(), api_key: Some(key), model, temperature: 0.7, cancel, thinking: None, effort: None, path: "/chat/completions".into(), purpose: Some(if crate::cloud::is_lan(base_url) { "Network chat".into() } else { "Cloud chat".into() }), max_tokens: None, throttle: None }
+        Self { base_url: base_url.trim_end_matches('/').to_string(), api_key: Some(key), model, temperature: 0.7, cancel, thinking: None, effort: None, sampling: Sampling::default(), path: "/chat/completions".into(), purpose: Some(if crate::cloud::is_lan(base_url) { "Network chat".into() } else { "Cloud chat".into() }), max_tokens: None, throttle: None }
     }
 }
 
@@ -126,6 +148,13 @@ impl Llm for ChatClient {
             body["max_tokens"] = json!(n);
         }
         // `purpose` is set only for servers that are not this app's own engine.
+        if self.purpose.is_none() {
+            let r = |v: f32| ((f64::from(v) * 1000.0).round()) / 1000.0; // 0.9, not 0.8999999761581421
+            if let Some(v) = self.sampling.top_p { body["top_p"] = json!(r(v)); }
+            if let Some(v) = self.sampling.top_k { body["top_k"] = json!(v); }
+            if let Some(v) = self.sampling.min_p { body["min_p"] = json!(r(v)); }
+            if let Some(v) = self.sampling.repeat_penalty { body["repeat_penalty"] = json!(r(v)); }
+        }
         if self.purpose.is_none() && (self.thinking.is_some() || self.effort.is_some()) {
             // Chat templates of reasoning models (Qwen3, gpt-oss and others) read these switches; others ignore them.
             let mut kw = serde_json::Map::new();
@@ -419,6 +448,25 @@ mod tests {
         let r = c.complete(&[ChatMsg::new("user", "hi")], None, &mut |_| {}).unwrap();
         assert!(r.content.is_empty());
         assert!(t0.elapsed() < std::time::Duration::from_secs(2), "stop took {:?}", t0.elapsed());
+    }
+
+    #[test]
+    fn sampling_choices_reach_the_local_engine_clamped_and_never_a_cloud_provider() {
+        let s = Sampling::clamped(Some(5.0), Some(0), Some(f32::NAN), Some(9.0));
+        assert_eq!((s.top_p, s.top_k, s.min_p, s.repeat_penalty), (Some(1.0), Some(1), None, Some(2.0)));
+        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n".to_string();
+        let (url, h) = serve_once("200 OK", "text/event-stream", sse.clone());
+        let mut c = ChatClient::local(url.trim_end_matches("/v1").to_string(), Arc::new(AtomicBool::new(false)));
+        c.sampling = Sampling::clamped(Some(0.9), Some(40), Some(0.05), Some(1.1));
+        let _ = c.complete(&[ChatMsg::new("user", "hi")], None, &mut |_| {});
+        let req = h.join().unwrap();
+        assert!(req.contains("\"top_p\":0.9") && req.contains("\"top_k\":40") && req.contains("\"min_p\":0.05") && req.contains("\"repeat_penalty\":1.1"), "{req}");
+        let (url, h) = serve_once("200 OK", "text/event-stream", sse);
+        let mut c = ChatClient::cloud(&url, "k".into(), "m".into(), Arc::new(AtomicBool::new(false)));
+        c.sampling = Sampling::clamped(Some(0.9), Some(40), Some(0.05), Some(1.1));
+        let _ = c.complete(&[ChatMsg::new("user", "hi")], None, &mut |_| {});
+        let req = h.join().unwrap();
+        assert!(!req.contains("top_k") && !req.contains("min_p") && !req.contains("repeat_penalty"), "local-only fields must not reach a provider");
     }
 
     #[test]

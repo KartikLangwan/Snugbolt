@@ -315,3 +315,36 @@ fn real_model_agent_flow() {
     eprintln!("AGENT own-app ok={ok3} tools={:?} answer_len={}", w3.cards, a3.len());
     eprintln!("AGENT-REPORT {score}/3 secs={:.0}", t0.elapsed().as_secs_f32());
 }
+
+/// Capabilities are read from the model file, the thinking switch really changes the model's behaviour, and the engine accepts the
+/// per-model sampling choices (top_k 1 makes the answer repeatable).
+#[test]
+fn real_model_capabilities_thinking_switch_and_sampling() {
+    use snugbolt_core::agent::{Delta, Llm};
+    let Some((bin, model)) = env() else { return };
+    let meta = snugbolt_runtime::gguf::read_meta(&model).expect("header is readable");
+    eprintln!("CAPS arch={:?} tools={} thinks={} effort={}", meta.arch, meta.tools, meta.thinks, meta.effort);
+    let logs = tempfile::tempdir().unwrap();
+    let eng = Engine::start(&bin, &model, &EngineOpts { ctx: 4096, ..Default::default() }, logs.path(), 300).expect("engine starts");
+    let ask = |thinking: Option<bool>, sampling: snugbolt_runtime::llm::Sampling| -> (String, usize) {
+        let mut c = ChatClient::local(eng.base_url(), Arc::new(AtomicBool::new(false)));
+        c.temperature = 0.0;
+        c.thinking = thinking;
+        c.sampling = sampling;
+        c.max_tokens = Some(400);
+        let mut think = 0usize;
+        let r = c.complete(&[ChatMsg::new("user", "What is 17 * 23? Answer with the number only.")], None, &mut |d| if let Delta::Think(t) = d { think += t.len() }).expect("answer");
+        (r.content.trim().to_string(), think)
+    };
+    let (a_off, t_off) = ask(Some(false), Default::default());
+    let (a_on, t_on) = ask(Some(true), Default::default());
+    eprintln!("THINK off: answer={a_off:?} thinking_chars={t_off}; on: answer={a_on:?} thinking_chars={t_on}");
+    assert_eq!(t_off, 0, "thinking off: no reasoning is produced");
+    if meta.thinks { assert!(t_on > 0, "thinking on: the model reasons first"); }
+    let s = snugbolt_runtime::llm::Sampling::clamped(Some(0.8), Some(1), Some(0.05), Some(1.05));
+    let (x, _) = ask(Some(false), s);
+    let (y, _) = ask(Some(false), s);
+    eprintln!("SAMPLING repeatable with top_k=1: {x:?} == {y:?}");
+    assert_eq!(x, y);
+    assert!(x.contains("391") || a_off.contains("391"), "the answer is right: {x:?}");
+}

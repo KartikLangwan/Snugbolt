@@ -30,7 +30,7 @@ import type { EngineStatus, Hardware, Item, LocalModel, Mode, Posture, StreamEve
 import type { Key } from "../i18n";
 import { useT } from "../lib/useT";
 import { titleFrom } from "../lib/title";
-import { effective } from "../lib/modelPrefs";
+import { effective, effortFor, responseModeOf, samplingFor, thinkFor } from "../lib/modelPrefs";
 import { isTesting, stopQuickTest, useToolTest } from "../lib/toolTest";
 import { estimateTokens } from "../lib/attachments";
 
@@ -137,6 +137,9 @@ export function ChatScreen(p: Props) {
   const usage = useSystemUsage(p.active && p.engine.running && !cloudSel);
   const thermal = useThermal(p.active && p.engine.running && !cloudSel);
   const loadedModel = p.models.find((x) => x.id === p.engine.model);
+  // What this model can be asked: a thinking switch, or a reasoning effort (gpt-oss: it always reasons, so only the effort).
+  const hasEffort = !cloudSel && !!loadedModel?.effort;
+  const canThink = !cloudSel && !!loadedModel?.thinks && !loadedModel?.effort;
   /** Restart the model with another context window size; the chat stays. */
   const setCtx = useCallback((n: number) => {
     if (!loadedModel) return;
@@ -303,7 +306,7 @@ export function ChatScreen(p: Props) {
         if (evs.length) live(() => setItems((x) => evs.reduce((acc, e) => applyEvent(acc, e, origin), x)));
       };
       await backend.chatSend(
-        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: cloudSel ? Number(s.temperature) || 0.7 : effective(p.engine.model).temp, web: s.webSearch, searchEngine: String(s.searchEngine), regenerate, editFrom: opts.edit?.from, maxSteps: isCode ? Number(s.maxSteps) || 40 : undefined, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, effort: (["auto", "low", "medium", "high"].includes(String(s.effort)) ? s.effort : "auto") as "auto" | "low" | "medium" | "high", think: (["auto", "on", "off"].includes(s.thinking) ? s.thinking : "auto") as "auto" | "on" | "off", interpreter: !!s.interpreter, browser: !!s.aiBrowser && !inWeb, helperModel: helperPath, browserWindow: !!s.browserWindow, maxRetries: Math.max(0, Math.min(10, Number(s.maxRetries) || 0)), cloud: cloudSel ? { provider: cloudSel.info.provider.id, model: cloudSel.model } : undefined, customInstructions: [buildInstructions({ customInstructions: String(s.customInstructions || ""), personas: String(s.personas || ""), activePersona: String(s.activePersona || ""), memoryOn: !!s.memoryOn, memory: String(s.memory || "[]") }), goal ? `The user's goal for this conversation: ${goal}. Work towards it and say when it is reached.` : ""].filter(Boolean).join("\n"), compactModel: String(s.compactModel || "") || undefined },
+        { chatId: cid, mode: p.mode, text: sendText, posture, date: new Date().toISOString().slice(0, 10), temperature: cloudSel ? Number(s.temperature) || 0.7 : effective(p.engine.model).temp, web: s.webSearch, searchEngine: String(s.searchEngine), regenerate, editFrom: opts.edit?.from, maxSteps: isCode ? Number(s.maxSteps) || 40 : undefined, cmdTimeoutSecs: Number(s.cmdTimeout) || 120, projectInstructions: !!s.projectInstructions, effort: effortFor(p.engine.model, String(s.effort)), think: thinkFor(p.engine.model, String(s.thinking)), ...(cloudSel ? {} : samplingFor(p.engine.model)), interpreter: !!s.interpreter, browser: !!s.aiBrowser && !inWeb, helperModel: helperPath, browserWindow: !!s.browserWindow, maxRetries: Math.max(0, Math.min(10, Number(s.maxRetries) || 0)), cloud: cloudSel ? { provider: cloudSel.info.provider.id, model: cloudSel.model } : undefined, customInstructions: [buildInstructions({ customInstructions: String(s.customInstructions || ""), personas: String(s.personas || ""), activePersona: String(s.activePersona || ""), memoryOn: !!s.memoryOn, memory: String(s.memory || "[]") }), goal ? `The user's goal for this conversation: ${goal}. Work towards it and say when it is reached.` : ""].filter(Boolean).join("\n"), compactModel: String(s.compactModel || "") || undefined },
         (ev) => {
           if (ev.type === "tool" && ev.card.status === "pending_approval" && !activeRef.current) live(() => toast.info(t("chat.approvalWaiting")));
           if (ev.type === "error") runFailed.current = true;
@@ -404,7 +407,11 @@ export function ChatScreen(p: Props) {
     else if (id === "files" || id === "changes") { openPanel(); setPanelTab(id); }
     else if (id === "undo") void undoAll();
     else if (id === "web") setSetting("webSearch", !s.webSearch);
-    else if (id === "think") { const order = ["auto", "on", "off"] as const; const next = order[(order.indexOf(s.thinking as "auto") + 1) % 3]; setSetting("thinking", next); toast.info(t("think.now", { mode: t(`tools.thinking.${next}` as Key) })); }
+    else if (id === "think") {
+      if (hasEffort) { const order = ["auto", "low", "medium", "high"] as const; const next = order[(order.indexOf(s.effort as "auto") + 1) % 4]; setSetting("effort", next); toast.info(t("effort.now", { mode: t(`tools.effort.${next}` as Key) })); }
+      else if (canThink) { const order = ["auto", "on", "off"] as const; const next = order[(order.indexOf(s.thinking as "auto") + 1) % 3]; setSetting("thinking", next); toast.info(t("think.now", { mode: t(`tools.thinking.${next}` as Key) })); }
+      else toast.info(t("think.none"));
+    }
     else if (id === "model" || id === "context") setTimeout(() => (document.querySelector(`.screen-slot:not([hidden]) ${id === "model" ? ".model-chip" : "[data-testid=ctx-meter]"}`) as HTMLElement | null)?.click(), 30);
     else if (id === "retry") { if (lastAiIdx >= 0 && !busy) void send({ regenerate: true }); }
     else if (id === "copy") { const last = [...items].reverse().find((i) => i.kind === "ai"); if (last && last.kind === "ai") void navigator.clipboard.writeText(last.text).then(() => toast.ok(t("copy.done"))).catch(() => {}); else toast.info(t("copy.none")); }
@@ -416,7 +423,7 @@ export function ChatScreen(p: Props) {
       if (busy) { toast.info(t("chat.otherBusy")); return; }
       void backend.compactChat(cid, p.mode, String(s.compactModel || "")).then(([n, text]) => setItems((x) => [...x, { kind: "summary", key: "c" + Date.now(), text, count: n }])).catch((e) => toast.error(cleanError(e)));
     }
-  }, [p, s.webSearch, s.thinking, s.aiBrowser, s.helperOn, helperM, items, busy, openPanel, undoAll, exportChat, send, t]);
+  }, [p, s.webSearch, s.thinking, s.effort, canThink, hasEffort, s.aiBrowser, s.helperOn, helperM, items, busy, openPanel, undoAll, exportChat, send, t]);
 
   const personas = useMemo(() => parsePersonas(String(s.personas || "")), [s.personas]);
 
@@ -494,7 +501,9 @@ export function ChatScreen(p: Props) {
       helper={helperM ? { on: !!s.helperOn, name: prettyModel(helperM.id), onToggle: () => setSetting("helperOn", !s.helperOn) } : undefined}
       browser={inWeb ? undefined : { on: !!s.aiBrowser, onToggle: () => setSetting("aiBrowser", !s.aiBrowser) }}
       thinking={String(s.thinking)} onThinking={(m) => setSetting("thinking", m)}
-      effort={!cloudSel && loadedModel?.effort ? { value: String(s.effort), onChange: (m) => setSetting("effort", m) } : undefined}
+      canThink={canThink}
+      effort={hasEffort ? { value: String(s.effort), onChange: (m) => setSetting("effort", m) } : undefined}
+      modes={canThink || hasEffort ? { value: responseModeOf(canThink, hasEffort, String(s.thinking), String(s.effort)), onPick: (m) => { setSetting("thinking", m === "fast" ? "off" : m === "deep" ? "on" : "auto"); setSetting("effort", m === "fast" ? "low" : m === "deep" ? "high" : "auto"); } } : undefined}
       personas={personas} activePersona={String(s.activePersona || "")} onPersona={(id) => setSetting("activePersona", id)}
       attachments={attachments} pictures={pictures} onPictures={(f) => void addPictures(f)} onRemovePicture={(i) => { setPictures((a) => a.filter((_, j) => j !== i)); picCount.current = Math.max(0, picCount.current - 1); }} onAttach={() => void attach()} onRemoveAttachment={(i) => setAttachments((a) => a.filter((_, j) => j !== i))}
       left={isCode ? <>

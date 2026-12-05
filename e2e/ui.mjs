@@ -52,7 +52,7 @@ await p.waitForSelector(".selftest", { timeout: 10000 });
 { const sc = await p.locator(".selftest .pill").innerText(); ok(sc.includes("75% right (3/4)"), "the self-test shows a score: " + sc); }
 ok((await p.locator(".selftest-misses").innerText()).includes("wanted fetch_page, got web_search"), "the self-test lists what the model got wrong");
 await activeCard.locator("button[aria-label='Settings for this model']").click();
-await activeCard.locator(".model-prefs input").first().fill("16384");
+await activeCard.locator("[data-testid=mp-ctx]").fill("16384");
 ok((await p.evaluate(() => JSON.parse(localStorage.getItem("snugbolt.settings.v1")).modelPrefs)).includes("16384"), "a per-model context length is saved");
 await activeCard.locator(".model-prefs input").first().fill("");
 await p.keyboard.press("Control+1"); await p.waitForSelector(".composer textarea");

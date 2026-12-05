@@ -193,7 +193,7 @@ fn engine_uninstall(st: tauri::State<AppState>) -> Res<()> {
 
 // ---------- local models ----------
 #[derive(Serialize)]
-struct LocalModel { id: String, path: String, size_bytes: u64, external: bool, vision: bool, /** "lite" | "mid" | "high" when this file is one of Snugbolt's own tiers. */ tier: Option<String>, /** The chat template has a reasoning-effort setting (low / medium / high). */ effort: bool, /** The model's chat template knows tools (read from its file header); None when unreadable. */ tools: Option<bool> }
+struct LocalModel { id: String, path: String, size_bytes: u64, external: bool, vision: bool, /** "lite" | "mid" | "high" when this file is one of Snugbolt's own tiers. */ tier: Option<String>, /** The chat template has a reasoning-effort setting (low / medium / high). */ effort: bool, /** The chat template has a thinking switch (or the model thinks by itself). */ thinks: bool, /** The model's chat template knows tools (read from its file header); None when unreadable. */ tools: Option<bool> }
 
 #[tauri::command(async)]
 fn list_models(st: tauri::State<AppState>) -> Vec<LocalModel> {
@@ -204,14 +204,14 @@ fn list_models(st: tauri::State<AppState>) -> Vec<LocalModel> {
             let fname = e.file_name().to_string_lossy().into_owned();
             if fname.to_lowercase().contains("mmproj") { continue; } // vision projector, shown with its model
             if p.extension().map(|x| x.eq_ignore_ascii_case("gguf")).unwrap_or(false) {
-                out.push(LocalModel { tier: snugbolt_core::tiers::tier_for_file(&fname).map(|t| t.id.to_string()), id: fname, path: p.display().to_string(), size_bytes: std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0), external: false, vision: snugbolt_runtime::engine::mmproj_for(&p).is_some(), effort: snugbolt_runtime::gguf::read_meta(&p).map(|m| m.effort).unwrap_or(false), tools: snugbolt_runtime::gguf::read_meta(&p).map(|m| m.tools) });
+                out.push(LocalModel { tier: snugbolt_core::tiers::tier_for_file(&fname).map(|t| t.id.to_string()), id: fname, path: p.display().to_string(), size_bytes: std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0), external: false, vision: snugbolt_runtime::engine::mmproj_for(&p).is_some(), effort: snugbolt_runtime::gguf::read_meta(&p).map(|m| m.effort).unwrap_or(false), thinks: snugbolt_runtime::gguf::read_meta(&p).map(|m| m.thinks).unwrap_or(false), tools: snugbolt_runtime::gguf::read_meta(&p).map(|m| m.tools) });
             }
         }
     }
     for p in st.external_models() {
         let pb = PathBuf::from(&p);
         if pb.exists() {
-            out.push(LocalModel { id: pb.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(p.clone()), size_bytes: pb.metadata().map(|m| m.len()).unwrap_or(0), tier: snugbolt_core::tiers::tier_for_file(&pb.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).map(|t| t.id.to_string()), vision: snugbolt_runtime::engine::mmproj_for(&pb).is_some(), effort: snugbolt_runtime::gguf::read_meta(&pb).map(|m| m.effort).unwrap_or(false), tools: snugbolt_runtime::gguf::read_meta(&pb).map(|m| m.tools), path: p, external: true });
+            out.push(LocalModel { id: pb.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(p.clone()), size_bytes: pb.metadata().map(|m| m.len()).unwrap_or(0), tier: snugbolt_core::tiers::tier_for_file(&pb.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).map(|t| t.id.to_string()), vision: snugbolt_runtime::engine::mmproj_for(&pb).is_some(), effort: snugbolt_runtime::gguf::read_meta(&pb).map(|m| m.effort).unwrap_or(false), thinks: snugbolt_runtime::gguf::read_meta(&pb).map(|m| m.thinks).unwrap_or(false), tools: snugbolt_runtime::gguf::read_meta(&pb).map(|m| m.tools), path: p, external: true });
         }
     }
     out.sort_by_key(|a| a.id.to_lowercase());
@@ -710,6 +710,20 @@ struct SendOpts {
     /// "low" | "medium" | "high": for a model whose template has a reasoning-effort setting (None or "auto" = the model's own default).
     #[serde(default)]
     effort: Option<String>,
+    /// Sampling choices (per model, from Settings): top_p, top_k, min_p, repeat penalty, and a cap on the answer length. Local engine only.
+    #[serde(default)]
+    top_p: Option<f32>,
+    #[serde(default)]
+    top_k: Option<u32>,
+    #[serde(default)]
+    min_p: Option<f32>,
+    #[serde(default)]
+    repeat_penalty: Option<f32>,
+    #[serde(default)]
+    max_tokens: Option<u32>,
+    /// A short note for this model only (added to its start-up prompt).
+    #[serde(default)]
+    model_note: Option<String>,
     #[serde(default = "yes")]
     interpreter: bool,
     /// The AI browser (Settings > Connections): its tools are offered to the model.
@@ -928,6 +942,9 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     let mut sys = snugbolt_core::prompt::build_system_prompt_full(&opts.date, m, flags, &model_name);
     // A picture is in the message: the answer comes from looking at it (small models otherwise search the web for "what colour is this").
     if image_cost > 0 { sys.push_str("\nThe user sent a picture: answer from what you see in it; do not search the web for it."); }
+    if let Some(note) = opts.model_note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        sys.push_str(&format!("\nNotes for you (the user's settings for this model):\n{}", note.chars().take(400).collect::<String>()));
+    }
     if posture == Posture::Locked && m == Mode::Code {
         sys.push_str(snugbolt_core::prompt::SANDBOX_PROMPT_LINE);
     }
@@ -954,6 +971,11 @@ fn chat_send(app: AppHandle, opts: SendOpts, on_event: Channel<StreamEvent>) -> 
     client.temperature = if m == Mode::Code { opts.temperature.clamp(0.0, 0.4) } else { opts.temperature.clamp(0.0, 2.0) };
     if !is_cloud { client.throttle = Some(st.throttle.clone()); } // the temperature guard may slow the local model down
     if !is_cloud { client.thinking = match opts.think.as_deref() { Some("on") => Some(true), Some("off") => Some(false), _ => None }; }
+    // Sampling choices and the answer-length cap: local engine only, kept inside what it accepts.
+    if !is_cloud {
+        client.sampling = snugbolt_runtime::llm::Sampling::clamped(opts.top_p, opts.top_k, opts.min_p, opts.repeat_penalty);
+        client.max_tokens = opts.max_tokens.map(|n| n.clamp(16, 65536));
+    }
     // Reasoning effort only for a loaded model whose template has the setting; any other model runs as before.
     if !is_cloud {
         let has_effort = st.engine.lock().unwrap().as_ref().and_then(|e| snugbolt_runtime::gguf::read_meta(&e.model)).map(|m| m.effort).unwrap_or(false);

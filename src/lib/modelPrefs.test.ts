@@ -16,3 +16,26 @@ describe("per-model settings", () => {
     expect(effective("a.gguf").ctx).toBe(8192);
   });
 });
+
+import { responseModeOf, samplingFor, styleOf, STYLES } from "./modelPrefs";
+
+describe("answer styles and capabilities", () => {
+  it("recognises the ready-made styles and nothing else", () => {
+    expect(styleOf({ ...STYLES.precise })).toBe("precise");
+    expect(styleOf({ ...STYLES.creative })).toBe("creative");
+    expect(styleOf({ temp: 0.3 })).toBeNull();
+    expect(styleOf({})).toBeNull();
+  });
+  it("derives fast / balanced / deep from what the model can do", () => {
+    expect(responseModeOf(true, false, "off", "auto")).toBe("fast");
+    expect(responseModeOf(true, false, "on", "auto")).toBe("deep");
+    expect(responseModeOf(true, false, "auto", "auto")).toBe("balanced");
+    expect(responseModeOf(false, true, "auto", "low")).toBe("fast");
+    expect(responseModeOf(false, true, "auto", "high")).toBe("deep");
+    expect(responseModeOf(false, true, "auto", "medium")).toBe("custom");
+    expect(responseModeOf(true, false, "auto", "low")).toBe("balanced"); // effort means nothing without the setting
+  });
+  it("sends only what was set", () => {
+    expect(samplingFor("nobody.gguf")).toEqual({});
+  });
+});

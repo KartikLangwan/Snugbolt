@@ -14,6 +14,8 @@ pub struct Meta {
     pub tools: bool,
     /// The chat template reads a `reasoning_effort` setting (low / medium / high), like gpt-oss: the app then offers the choice.
     pub effort: bool,
+    /// The chat template has a thinking switch or thinks by itself (`enable_thinking`, `<think>`, a reasoning channel): the app offers Thinking.
+    pub thinks: bool,
 }
 
 fn rd<const N: usize, R: Read>(r: &mut R) -> Option<[u8; N]> { let mut b = [0u8; N]; r.read_exact(&mut b).ok()?; Some(b) }
@@ -60,7 +62,7 @@ pub fn parse(r: &mut (impl Read + Seek)) -> Option<Meta> {
         let t = u32_(r)?;
         match (key.as_str(), t) {
             ("general.architecture", 8) => meta.arch = Some(string(r, 64)?),
-            ("tokenizer.chat_template", 8) => { let tpl = string(r, 256 * 1024)?.to_lowercase(); meta.tools = tpl.contains("tools") || tpl.contains("tool_call") || tpl.contains("<tool"); meta.effort = tpl.contains("reasoning_effort"); }
+            ("tokenizer.chat_template", 8) => { let tpl = string(r, 256 * 1024)?.to_lowercase(); meta.tools = tpl.contains("tools") || tpl.contains("tool_call") || tpl.contains("<tool"); meta.effort = tpl.contains("reasoning_effort"); meta.thinks = meta.effort || tpl.contains("enable_thinking") || tpl.contains("<think>") || tpl.contains("reasoning_content") || tpl.contains("thinking"); }
             _ => skip(r, t)?,
         }
     }
@@ -101,7 +103,9 @@ mod tests {
         let m = parse(&mut Cursor::new(file("{% if tools %}<tool_call>{% endif %}"))).unwrap();
         assert_eq!((m.arch.as_deref(), m.tools), (Some("qwen35"), true));
         let m = parse(&mut Cursor::new(file("{{ messages }}"))).unwrap();
-        assert!(!m.tools && !m.effort);
+        assert!(!m.tools && !m.effort && !m.thinks);
+        let q = parse(&mut Cursor::new(file("{% if enable_thinking %}<think>{% endif %}{% if tools %}x{% endif %}"))).unwrap();
+        assert!(q.thinks && !q.effort, "a thinking switch without an effort setting");
         let e = parse(&mut Cursor::new(file("{{ reasoning_effort | default(\"medium\") }} {% if tools %}x{% endif %}"))).unwrap();
         assert!(e.effort && e.tools, "a template with reasoning_effort offers the effort choice");
     }
