@@ -64,6 +64,18 @@ await p.click("[data-testid=model-card]:has-text('Qwen3 4B') button[aria-label='
 await p.click("[data-testid=mp-reset-all]");
 ok((await p.inputValue("[data-testid=mp-topK]")) === "" && (await p.inputValue("[data-testid=mp-note]")) === "", "Reset this model clears them all");
 ok((await p.locator("[data-testid=model-card]:has-text('Llama') [data-testid=mp-think]").count()) === 0, "a model without a thinking switch offers no default for it");
+// A narrow window: the sidebar is a drawer over the chat, closed until asked for, and the message box keeps its buttons.
+const n = await b.newPage({ viewport: { width: 480, height: 860 } });
+await n.goto(URL); await n.waitForSelector(".empty-hero");
+ok((await n.locator(".sidebar").count()) === 0, "in a narrow window the sidebar starts closed");
+const box = await n.locator(".composer").boundingBox();
+ok(box && box.x >= 0 && box.x + box.width <= 480, "and the message box fits the window");
+await n.click(".floating-bar .icon-btn.floating");
+await n.waitForSelector(".app.narrow .sidebar");
+ok((await n.locator(".drawer-back").count()) === 1, "the sidebar opens as a drawer over the chat");
+await n.click(".drawer-back", { position: { x: 440, y: 400 } });
+ok((await n.locator(".sidebar").count()) === 0, "a click outside closes it");
+await n.close();
 ok(errors.length === 0, "no console errors" + (errors.length ? ": " + errors[0] : ""));
 await b.close();
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");

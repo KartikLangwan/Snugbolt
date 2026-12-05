@@ -423,9 +423,21 @@ export default function App() {
 
   const activeId = active[mode];
 
+  // A narrow window (a phone, a half-screen window): the sidebar is a drawer on top of the chat, closed until it is asked for.
+  const [narrow, setNarrow] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 760px)").matches);
+  const [drawer, setDrawer] = useState(false);
+  useEffect(() => {
+    const m = window.matchMedia("(max-width: 760px)");
+    const f = () => { setNarrow(m.matches); if (!m.matches) setDrawer(false); };
+    m.addEventListener("change", f);
+    return () => m.removeEventListener("change", f);
+  }, []);
+  const sidebarShown = narrow ? drawer : !!settings.sidebarOpen;
+  useEffect(() => { if (narrow) setDrawer(false); }, [activeId, mode, screen, narrow]);
   return (
-    <div className={"app" + (settings.sidebarOpen ? "" : " no-sidebar")} style={settings.sidebarOpen ? { gridTemplateColumns: `${Number(settings.sidebarWidth) || 276}px 1fr` } : undefined}>
-      {settings.sidebarOpen && (
+    <div className={"app" + (sidebarShown ? "" : " no-sidebar") + (narrow ? " narrow" : "")} style={sidebarShown && !narrow ? { gridTemplateColumns: `${Number(settings.sidebarWidth) || 276}px 1fr` } : undefined}>
+      {narrow && drawer && <div className="drawer-back" onClick={() => setDrawer(false)} aria-hidden />}
+      {sidebarShown && (
         <Sidebar
           mode={mode} chats={chats} activeId={screen === "main" ? activeId : null}
           engineRunning={engine.running} engineModel={engine.model}
@@ -449,13 +461,13 @@ export default function App() {
           }}
           onRename={async (id, ti) => { try { await backend.renameChat(id, ti); } catch (e) { toast.error(String(e)); } await refreshChats(); }}
           onSettings={() => openSettings()} onModels={() => setScreen("models")} web={inWeb}
-          onCollapse={() => setSetting("sidebarOpen", false)}
+          onCollapse={() => (narrow ? setDrawer(false) : setSetting("sidebarOpen", false))}
           update={update && settings.updateCheck ? { version: update.latest, onOpen: () => void openExternal(update.url) } : null}
         />
       )}
-      {settings.sidebarOpen && <Resizer setting="sidebarWidth" side="left" min={220} max={440} fallback={276} label={t("nav.resize")} style={{ left: (Number(settings.sidebarWidth) || 276) - 3 }} />}
+      {sidebarShown && !narrow && <Resizer setting="sidebarWidth" side="left" min={220} max={440} fallback={276} label={t("nav.resize")} style={{ left: (Number(settings.sidebarWidth) || 276) - 3 }} />}
       <main className="main">
-        {!settings.sidebarOpen && <div className="floating-bar"><AppMenu groups={menuGroups} /><button className="icon-btn floating" onClick={() => setSetting("sidebarOpen", true)} aria-label={t("nav.expand")} title={t("nav.expand")}><Icon name="sidebar" /></button></div>}
+        {!sidebarShown && <div className="floating-bar"><AppMenu groups={menuGroups} /><button className="icon-btn floating" onClick={() => (narrow ? setDrawer(true) : setSetting("sidebarOpen", true))} aria-label={t("nav.expand")} title={t("nav.expand")}><Icon name="sidebar" /></button></div>}
         {(["chat", "code"] as const).flatMap((m) => [
           ...(mode === m || busy[m] !== null ? [{ m, key: fresh[m], chatId: active[m], fg: true }] : []),
           ...(parked[m] ? [{ m, key: parked[m]!.key, chatId: parked[m]!.chatId as number | null, fg: false }] : []),

@@ -245,7 +245,7 @@ export function Composer(p: Props) {
         <input ref={picInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden data-testid="pic-input" onChange={(e) => { const f = Array.from(e.target.files ?? []); e.target.value = ""; if (f.length) p.onPictures(f); }} />
         <div className="composer-row">
           <div className="cr-left">
-            <Popover up width={310} trigger={({ open, toggle }) => (
+            <Popover up width={350} trigger={({ open, toggle }) => (
               <button className={"icon-btn" + (open ? " active" : "")} onClick={toggle} title={t("chat.attach")} aria-label={t("chat.attach")} aria-haspopup="menu"><Icon name="plus" /></button>
             )}>
               {(close) => (
@@ -253,6 +253,20 @@ export function Composer(p: Props) {
                   <button className="menu-item" onClick={() => { close(); picInput.current?.click(); }}><Icon name="image" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.picture")}</div><div className="mi-sub">{t("tools.picture.help")}</div></div></button>
                   <button className="menu-item" onClick={() => { close(); p.onAttach(); }}><Icon name="paperclip" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.attach")}</div><div className="mi-sub">{t("tools.attach.help")}</div></div></button>
                   <div className="menu-sep" />
+                  {(p.modes || p.canThink || p.effort) && <div className="menu-head" data-testid="menu-answer-head">{t("menu.answer")}</div>}
+                  {p.modes && <div className="menu-item static stack" data-testid="mode-row"><Icon name="bolt" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.mode")}</div><div className="mi-sub">{t(`tools.mode.${p.modes.value}.help` as Key)}</div></div>
+                    <div className="seg-mini" role="group" aria-label={t("tools.mode")}>
+                      {(["fast", "balanced", "deep"] as const).map((m) => <button key={m} className={p.modes!.value === m ? "on" : ""} onClick={() => p.modes!.onPick(m)} data-testid={"mode-" + m}>{t(`tools.mode.${m}` as Key)}</button>)}
+                    </div></div>}
+                  {p.canThink && <div className="menu-item static stack" data-testid="think-row"><Icon name="bolt" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.thinking")}</div></div>
+                    <div className="seg-mini" role="group" aria-label={t("tools.thinking")}>
+                      {(["auto", "on", "off"] as const).map((m) => <button key={m} className={p.thinking === m ? "on" : ""} onClick={() => p.onThinking(m)}>{t(`tools.thinking.${m}` as Key)}</button>)}
+                    </div></div>}
+                  {p.effort && <div className="menu-item static stack" data-testid="effort-row"><Icon name="bolt" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.effort")}</div></div>
+                    <div className="seg-mini" role="group" aria-label={t("tools.effort")}>
+                      {(["auto", "low", "medium", "high"] as const).map((m) => <button key={m} className={p.effort!.value === m ? "on" : ""} onClick={() => p.effort!.onChange(m)}>{t(`tools.effort.${m}` as Key)}</button>)}
+                    </div></div>}
+                  <div className="menu-head" data-testid="menu-tools-head">{t("menu.tools")}</div>
                   <button className="menu-item" role="menuitemcheckbox" aria-checked={p.webOn} onClick={p.onToggleWeb}><Icon name="search" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.web")}</div></div><span className={"switch" + (p.webOn ? " on" : "")} /></button>
                   <button className="menu-item" role="menuitemcheckbox" aria-checked={p.interpreterOn} onClick={p.onToggleInterpreter}><Icon name="code" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.interpreter")}</div><div className="mi-sub">{t("tools.interpreter.help")}</div></div><span className={"switch" + (p.interpreterOn ? " on" : "")} /></button>
                   {p.browser && <button className="menu-item" role="menuitemcheckbox" aria-checked={p.browser.on} onClick={p.browser.onToggle} data-testid="menu-browser"><Icon name="browser" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.browser")}</div><div className="mi-sub">{t("tools.browser.help")}</div></div><span className={"switch" + (p.browser.on ? " on" : "")} /></button>}
@@ -262,18 +276,6 @@ export function Composer(p: Props) {
                       <option value="">{t("persona.none")}</option>
                       {p.personas.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
                     </select></div>
-                  {p.modes && <div className="menu-item static" data-testid="mode-row"><Icon name="bolt" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.mode")}</div><div className="mi-sub">{t(`tools.mode.${p.modes.value}.help` as Key)}</div></div>
-                    <div className="seg-mini" role="group" aria-label={t("tools.mode")}>
-                      {(["fast", "balanced", "deep"] as const).map((m) => <button key={m} className={p.modes!.value === m ? "on" : ""} onClick={() => p.modes!.onPick(m)} data-testid={"mode-" + m}>{t(`tools.mode.${m}` as Key)}</button>)}
-                    </div></div>}
-                  {p.canThink && <div className="menu-item static" data-testid="think-row"><Icon name="bolt" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.thinking")}</div></div>
-                    <div className="seg-mini" role="group" aria-label={t("tools.thinking")}>
-                      {(["auto", "on", "off"] as const).map((m) => <button key={m} className={p.thinking === m ? "on" : ""} onClick={() => p.onThinking(m)}>{t(`tools.thinking.${m}` as Key)}</button>)}
-                    </div></div>}
-                  {p.effort && <div className="menu-item static" data-testid="effort-row"><Icon name="bolt" size={16} /><div className="mi-main"><div className="mi-title">{t("tools.effort")}</div></div>
-                    <div className="seg-mini" role="group" aria-label={t("tools.effort")}>
-                      {(["auto", "low", "medium", "high"] as const).map((m) => <button key={m} className={p.effort!.value === m ? "on" : ""} onClick={() => p.effort!.onChange(m)}>{t(`tools.effort.${m}` as Key)}</button>)}
-                    </div></div>}
                 </div>
               )}
             </Popover>

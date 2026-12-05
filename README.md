@@ -50,6 +50,8 @@ may ask you to confirm the first time.
 
 **Code** (in the spirit of Claude Code)
 - **Projects** like Claude Code: each session works in one project folder; the sidebar lists projects with their sessions, a chip next to the message box switches projects, deleting a project deletes its history (never its files)
+- Answer styles (Fast, Balanced, Deep) and per-model settings: the chat shows thinking and reasoning-effort choices only for models that have them (read from the model file); every model has its own presets, sampling values and note.
+- The close button (X) closes the app, keeps it in the tray, or minimises: your choice.
 - Sessions keep running in the background while you open another one (approvals wait for you there); five permission modes: Plan, Ask, Accept edits, Full access and Fully restricted (the AI works only inside the project folder)
 - Read, search, edit, write and run commands; every edit is a diff you approve; undo one edit or the whole session
 - Files, Changes (with git; open any changed file or show it in Explorer), a real-feeling Terminal and a Browser side panel; slash commands, `@file` mentions, a live task list

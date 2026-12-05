@@ -89,7 +89,7 @@ button[disabled] { cursor: not-allowed; }
 .pop { position: absolute; z-index: 30; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-pop); padding: 6px; max-width: calc(100vw - 24px); }
 .pop.up { bottom: calc(100% + 8px); } .pop.down { top: calc(100% + 8px); }
 .pop.left { left: 0; } .pop.right { right: 0; }
-.menu { display: flex; flex-direction: column; gap: 2px; max-height: 60vh; overflow: auto; }
+.menu { display: flex; flex-direction: column; gap: 2px; max-height: var(--pop-max, 60vh); overflow: auto; }
 .menu-item { display: flex; align-items: center; gap: 10px; text-align: left; width: 100%; border: 0; background: transparent; padding: 9px 10px; border-radius: 10px; }
 .menu-item:hover:not([disabled]) { background: var(--hover); }
 .menu-item.active { background: var(--blue-soft); }
@@ -871,3 +871,22 @@ body.resizing { cursor: col-resize; user-select: none; }
 .model-prefs .mp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px 14px; }
 .model-prefs .mp-grid label { display: grid; gap: 4px; font-size: 12.5px; color: var(--muted); }
 .model-prefs textarea { width: 100%; resize: vertical; }
+
+/* Rows of the + menu that hold a choice (answer style, thinking, effort): the name on top, the choice below it, full width. */
+.menu-item.static.stack { flex-wrap: wrap; row-gap: 6px; }
+.menu-item.static.stack .mi-main { flex: 1 1 calc(100% - 40px); }
+.menu-item.static.stack .seg-mini { margin-left: 26px; flex: 1 1 100%; max-width: calc(100% - 26px); }
+.menu-item.static.stack .seg-mini button { flex: 1 1 0; }
+.menu .menu-head { padding: 10px 10px 2px; text-transform: uppercase; letter-spacing: 0.04em; font-size: 11px; }
+.model-prefs .mp-grid label { display: flex; flex-direction: column; justify-content: flex-end; }
+/* A narrow window: the sidebar is a drawer over the chat, and the message box keeps all its buttons. */
+.drawer-back { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); z-index: 39; }
+.app.narrow { grid-template-columns: 1fr; }
+.app.narrow .sidebar { position: fixed; z-index: 40; inset: 0 auto 0 0; width: min(310px, 88vw); box-shadow: var(--shadow-pop); }
+@media (max-width: 760px) {
+  .composer-row { flex-wrap: wrap; row-gap: 6px; }
+  .cr-right { margin-left: auto; }
+  .model-chip { max-width: 60vw; }
+  .model-chip .chip-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .empty-hero h1 { font-size: 26px; }
+}

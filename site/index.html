@@ -174,8 +174,9 @@
       <div class="cell"><span class="mono">05 / NETWORK</span><h3>Ollama and friends</h3><p>Use models from Ollama, LM Studio or llama-server on this PC or another one at home. No key needed.</p></div>
       <div class="cell"><span class="mono">06 / BROWSER</span><h3>Open it in a browser</h3><p>Like Ollama's local server: chat from your phone on the same Wi-Fi. Off by default, token protected.</p></div>
       <div class="cell"><span class="mono">07 / UPDATES</span><h3>Updates inside the app</h3><p>A new release shows up at start. Update now, later, or skip that version. Nothing installs without you.</p></div>
-      <div class="cell"><span class="mono">08 / STARTUP</span><h3>Ready when you are</h3><p>Starts quietly with Windows in the system tray and loads no model until you chat. The close button minimises to the taskbar (or hides in the tray if you prefer); the tray icon shows what the engine is doing.</p></div>
-      <div class="cell"><span class="mono">09 / AI BROWSER</span><h3>A browser the AI can use</h3><p>Pages open beside the chat, in tabs: the AI reads, clicks, types, scrolls and looks at screenshots, and you can use the page too. It uses your Edge or Chrome with an empty profile. Off by default.</p></div>
+      <div class="cell"><span class="mono">08 / STARTUP</span><h3>Ready when you are</h3><p>Starts quietly with Windows in the system tray and loads no model until you chat. The close button does what you choose: close the app, keep it in the tray, or minimise; the tray icon shows what the engine is doing.</p></div>
+      <div class="cell"><span class="mono">09 / AI BROWSER</span><h3>A browser the AI can use</h3><p>Ask it to open a page and it works in the background with your Edge or Chrome (an empty profile). Screenshots show small in the chat, like in Claude, and open full size on a click. Off by default.</p></div>
+      <div class="cell"><span class="mono">15 / STYLES</span><h3>Fast, Balanced or Deep</h3><p>The app reads each model file: if it has a thinking switch or a reasoning effort, you get the choice in the chat. Every model also has its own settings: Precise, Balanced or Creative, Top P, Top K, a short note and more.</p></div>
       <div class="cell"><span class="mono">14 / MENU</span><h3>Feels like a desktop app</h3><p>A File / Edit / View / Go / Help menu, full screen, zoom, keyboard shortcuts and / commands like /goal and /compact.</p></div>
       <div class="cell"><span class="mono">10 / AGENT</span><h3>Does not give up half way</h3><p>Empty, looping or unfinished answers are re-prompted, failed steps are retried, and long chats are compacted into a summary so the goal is never lost. Plan mode has an Approve button; tests run after edits.</p></div>
       <div class="cell"><span class="mono">11 / CONTEXT</span><h3>Context you can slide</h3><p>10k to 20k by default, chosen for your PC. A slider in the chat and in Settings goes up to 128k and shows the memory it needs.</p></div>
@@ -194,6 +195,7 @@
           <li><span><b>Every change is a diff you approve.</b> Undo one edit or the whole session.</span></li>
           <li><span><b>Five permission modes</b>: Plan, Ask, Accept edits, Full access and Fully restricted (only the project folder).</span></li>
           <li><span><b>Files, Changes and a Terminal</b> next to the chat, with git status and a live task list.</span></li>
+          <li><span><b>Fully restricted mode.</b> The AI sees and uses only the project folder, even with node, python or git installed: installs and caches stay inside, commands that name anything outside are refused before you see them, and every command shows its full path and details.</span></li>
           <li><span><b>Safe by design.</b> Paths cannot leave the project and dangerous commands never run.</span></li>
         </ul>
       </div>
@@ -204,18 +206,18 @@
   <section id="models" class="reveal">
     <div class="kicker">Models</div>
     <h2>Picked for your PC, not for a benchmark.</h2>
-    <p class="sub">Snugbolt looks at your graphics card and memory and suggests three that run well, then lets you browse every category. Search Hugging Face or import any .gguf too.</p>
+    <p class="sub">Three Snugbolt models with their own tuned prompts (the weights are not changed; each one says which open model it is based on). Snugbolt marks the best one for your graphics card and memory, then lets you browse every category. Search Hugging Face or import any .gguf too.</p>
     <div class="tiers">
-      <div class="tier"><span class="mono">LIGHT</span><h3>Everyday</h3><p>Fast on a 6 GB graphics card, good with tools, sees pictures.</p><span class="tag">recommended</span></div>
-      <div class="tier"><span class="mono">LIGHT</span><h3>Uncensored</h3><p>The same size without refusals, clearly marked as such.</p><span class="tag unc">uncensored</span></div>
-      <div class="tier"><span class="mono">MEDIUM</span><h3>Mixture of Experts</h3><p>Big-model answers, only a few billion parameters active per word.</p><span class="tag">MoE</span></div>
-      <div class="tier"><span class="mono">MEDIUM</span><h3>MoE, uncensored</h3><p>The medium tier without refusals, for people who want that.</p><span class="tag unc">uncensored</span></div>
+      <div class="tier"><span class="mono">LITE</span><h3>Snugbolt Lite</h3><p>Quick answers on almost any PC. Small and dependable with tools. Based on Ministral 3 3B.</p><span class="tag">fast</span></div>
+      <div class="tier"><span class="mono">MID</span><h3>Snugbolt Mid</h3><p>Clear, careful answers with reasoning and pictures. Based on Qwen3.5 9B.</p><span class="tag">balanced</span></div>
+      <div class="tier"><span class="mono">HIGH</span><h3>Snugbolt High</h3><p>Big-model answers, only a few billion parameters active per word. Based on gpt-oss 20B.</p><span class="tag">MoE</span></div>
+      <div class="tier"><span class="mono">MORE</span><h3>Uncensored and more</h3><p>Uncensored builds, vision and coding models, clearly marked. Every model was checked on real multi-step tasks.</p><span class="tag unc">uncensored</span></div>
     </div>
     <div class="split rev" style="margin-top:48px">
       <div class="text">
         <ul class="list">
           <li><span><b>One-click engine install</b> matched to your GPU (CUDA, Vulkan or CPU), with resumable downloads.</span></li>
-          <li><span><b>Per-model settings</b> for context length and temperature.</span></li>
+          <li><span><b>Per-model settings</b>: presets, temperature, Top P / Top K, context length and a note for each model.</span></li>
           <li><span><b>An honest context meter</b> using the engine's own token counts.</span></li>
         </ul>
       </div>

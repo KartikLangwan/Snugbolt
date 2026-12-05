@@ -162,8 +162,8 @@ fn candidates(word: &str) -> Vec<String> {
             push(q);
             if !is_drive(q) { for r in q.split(':') { push(r); } }
             // `-I/usr/include`, `-o../x`: a single-dash flag with its value glued on.
-            let b = q.as_bytes();
-            if b.len() > 2 && b[0] == b'-' && b[1] != b'-' { push(&q[2..]); }
+            let mut ch = q.char_indices();
+            if let (Some((_, '-')), Some((_, c1)), Some((i2, _))) = (ch.next(), ch.next(), ch.next()) { if c1 != '-' { push(&q[i2..]); } }
         }
     }
     out
@@ -490,6 +490,27 @@ mod tests {
         for c in ["npm install -g left-pad", "pip install requests", "python3 -m venv .venv", ".venv/bin/pip install requests", "npm install --save-dev vitest", "git config user.name Me"] {
             assert!(check_command(c, &w).is_ok(), "{c}: {:?}", check_command(c, &w));
         }
+    }
+
+    /// The check reads text from a model: whatever it contains, it must answer Ok or Err and never panic (a panic would end the run).
+    #[test]
+    fn the_check_never_panics_on_odd_text() {
+        let (d, w) = ws();
+        std::fs::write(d.path().join("é.py"), "print('é')\n").unwrap();
+        let pieces = ["-", "--", "é", "日本", "😀", "\\", "/", "'", "\"", "$", "{", "}", "(", ")", ";", "&", "|", "<", ">", "=", ",", ":", "~", "*", "?", "[", "]", "^", "`", " ", "\n", "\t", "python3", "-c", "node", "-e", "npm", "run", "cat", "ls", "..", ".", "C:", "\\\\", "@", "é.py", "%", "!", "#", "\u{0}", "\u{202e}"];
+        let mut x: u64 = 0x2545F4914F6CDD1D;
+        for _ in 0..30_000 {
+            let mut cmd = String::new();
+            for _ in 0..(1 + (x % 9)) {
+                x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+                cmd.push_str(pieces[(x % pieces.len() as u64) as usize]);
+                if x.is_multiple_of(3) { cmd.push(' '); }
+            }
+            let _ = check_command(&cmd, &w);
+            let _ = script_reaches_out(&cmd);
+        }
+        for c in ["-é/etc", "-é", "-日本語 x", "python3 -c \"é\"", "cat é.py", "python3 é.py", "echo 😀 > out.txt"] { let _ = check_command(c, &w); }
+        assert!(check_command("cat -é/etc/passwd", &w).is_err(), "a path glued to a multibyte flag is still found");
     }
 
     #[test]
